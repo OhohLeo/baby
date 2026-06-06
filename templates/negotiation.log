@@ -1,0 +1,7 @@
+# Negotiation Log — feat-xxxx
+# Append-only. One line per action. Never edit or delete prior lines.
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = main | feature | esp32 | ui | hitl
+#   action = created | proposed | objection_raised | resolved | agreed | validated | blocked | resumed
+
+[YYYY-MM-DDTHH:MM:SSZ] main created: feature.md + esp32_spec.md + ui_spec.md from templates (status=under_review)
