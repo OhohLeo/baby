@@ -39,12 +39,23 @@ case "$feat_status" in
   *)                err "feature.md status='$feat_status' (expected: agreed or validated)" ;;
 esac
 
-# Each domain spec must be agreed with zero open objections.
+# Each domain spec must be agreed with zero open objections, and carry an
+# implementation plan + commit plan that implement-feature can execute.
 for spec in esp32_spec.md ui_spec.md; do
   s="$(fm "$spec" status || true)"
   c="$(fm "$spec" objection_count || true)"
   if [ "$s" = "agreed" ]; then ok "$spec status=agreed"; else err "$spec status='${s:-<none>}' (expected: agreed)"; fi
   if [ "$c" = "0" ];      then ok "$spec objection_count=0"; else err "$spec objection_count='${c:-<none>}' (expected: 0)"; fi
+  if grep -qE '^##[[:space:]]+4\.[[:space:]]+Implementation Plan' "$spec"; then
+    ok "$spec has the '## 4. Implementation Plan' section"
+  else
+    err "$spec is missing the '## 4. Implementation Plan' section"
+  fi
+  if grep -qE '^##[[:space:]]+5\.[[:space:]]+Commit Plan' "$spec"; then
+    ok "$spec has the '## 5. Commit Plan' section"
+  else
+    err "$spec is missing the '## 5. Commit Plan' section"
+  fi
 done
 
 if [ "$fail" -ne 0 ]; then

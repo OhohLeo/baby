@@ -23,6 +23,9 @@ description: "Start a new feature: scaffold the blackboard files from templates 
    - `features/<feature-name>/esp32_spec.md`    (inspired by `features/templates/esp32_spec.md`)
    - `features/<feature-name>/ui_spec.md`       (inspired by `features/templates/ui_spec.md`)
    - `features/<feature-name>/negotiation.log`  (inspired by `features/templates/negotiation.log`)
+
+   Each spec file must include the §4 *Implementation Plan* and §5 *Commit Plan* headers as
+   empty placeholders — `@esp32` / `@ui` fill them once review reaches agreement (see step 6).
 3. Fill `features/<feature-name>/feature.md` frontmatter (`id`, `title`, `created`) and set `status: under_review`.
 4. Invoke `@feature` to draft §2 *Shared Contract*.
 5. If the draft requires new or changed contract definitions, edit the files under

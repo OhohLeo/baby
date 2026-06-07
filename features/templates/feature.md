@@ -1,6 +1,6 @@
 ---
 id: feat-xxxx
-title: <feature name>
+title: Display firmware & hardware revisions in the middle of the screen using React Native Paper
 status: under_review   # under_review | objection_raised | agreed | validated | blocked
 created: <YYYY-MM-DD>
 ---
@@ -8,7 +8,7 @@ created: <YYYY-MM-DD>
 # Feature:
 
 ## 1. Summary
-<One paragraph: the problem this solves and the goal. No implementation detail.>
+This feature aims to display the firmware and hardware revisions of the device in the middle of the screen using React Native Paper. The goal is to provide users with clear and accessible information about the device's current firmware and hardware versions.
 
 ## 2. Shared Contract (firmware ↔ app)
 The single source of truth for what the ESP32 and the UI exchange. Prose for now
@@ -19,12 +19,12 @@ The single source of truth for what the ESP32 and the UI exchange. Prose for now
   - e.g. `interval_ms` (uint16, ms) — telemetry cadence; 100..60000
 
 ### Transport
-- Protocol: <BLE GATT | Wi-Fi/MQTT | HTTP/REST | serial>
-- Direction: <device→app | app→device | bidirectional>
-- Cadence / trigger: <e.g. 1 Hz telemetry, or on-change>
+- Protocol: BLE GATT
+- Direction: device→app
+- Cadence / trigger: on-change
 
 ## 3. Acceptance Criteria
-- [ ] <observable behaviour that proves the feature works end-to-end>
+- [ ] The firmware and hardware revisions are displayed in the middle of the screen using React Native Paper.
 
 ## 4. Open Questions
-- <unresolved points for the negotiation>
+- Are there any unresolved points regarding the display of firmware and hardware revisions?

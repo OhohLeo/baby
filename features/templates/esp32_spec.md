@@ -25,3 +25,30 @@ objection_count: 0
 <!-- move a block here (Status: resolved) once feature.md addresses it -->
 
 <!-- When no open objections remain: set frontmatter status: agreed, objection_count: 0 -->
+
+## 4. Implementation Plan
+> Filled by `@esp32` once §2 objections are resolved, before setting `status: agreed`.
+> Describe the device-side work concretely so it can be executed without re-deriving it.
+> Respect the constraints: ≤512 KB RAM per feature, no >100 mA continuous draw, ESP32-WROOM-32.
+
+- Files / modules: <which source files in `esp32-s3/` get created or changed>
+- GATT / HTTP surface: <callbacks/handlers to add, with exact UUIDs / endpoints from `/contracts`>
+- Data & memory: <buffers, types, RAM footprint vs the 512 KB budget>
+- Tests: <Unity host tests under `esp32-s3/test/` to add>
+
+<!-- example:
+- Files: esp32-s3/src/device_info.cpp (new), esp32-s3/src/ble_gatt.cpp (wire up service)
+- GATT: register read chars 0x2A26 (Firmware Rev) & 0x2A27 (Hardware Rev) on service 0x180A.
+- Data: two const char* from build flags; negligible RAM.
+- Tests: esp32-s3/test/test_device_info/ asserts values & read-only properties.
+-->
+
+## 5. Commit Plan
+> Ordered list of the commits `implement-feature` should produce, each a Conventional Commit
+> subject (≤50 chars) plus one sentence on what it contains. Keep commits atomic.
+
+<!-- example:
+1. `feat(ble): add device information service` — register the 0x180A service skeleton.
+2. `feat(ble): expose firmware & hardware revisions` — add read chars 0x2A26/0x2A27.
+3. `test(ble): cover revision characteristic reads` — Unity host tests for values/properties.
+-->

@@ -10,9 +10,9 @@ description: "Validate an agreed feature's blackboard files structurally, then m
    ```bash
    ./scripts/validate-feature.sh
    ```
-   It verifies the blackboard files exist, contain the required sections, and that all
-   statuses / objection counts are consistent. The contract is prose, so there is **no**
-   JSON-Schema/ajv step yet.
+   It verifies the blackboard files exist, contain the required sections (including each spec's
+   §4 *Implementation Plan* and §5 *Commit Plan*), and that all statuses / objection counts are
+   consistent. The contract is prose, so there is **no** JSON-Schema/ajv step yet.
 3. If it passes, set `feature.md` `status: validated` and append a `validated:` line to `negotiation.log`.
 4. If it fails, return to **negotiate-feature**.
 
