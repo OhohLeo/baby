@@ -5,7 +5,7 @@ status: under_review   # under_review | objection_raised | agreed | validated | 
 created: <YYYY-MM-DD>
 ---
 
-# Feature: <name>
+# Feature:
 
 ## 1. Summary
 <One paragraph: the problem this solves and the goal. No implementation detail.>
