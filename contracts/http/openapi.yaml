@@ -12,8 +12,44 @@ info:
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
+tags:
+  - name: Device
+    description: Device information and status endpoints
 servers:
   - url: http://baby.local
     description: ESP32-S3 device on the local network
-paths: {}
-components: {}
+paths:
+  /revisions:
+    get:
+      operationId: getRevisions
+      summary: Get firmware and hardware revisions
+      description: Returns the current firmware and hardware revisions of the device.
+      tags:
+        - Device
+      responses:
+        '200':
+          description: Firmware and hardware revisions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Revisions'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  schemas:
+    Revisions: { type: object, properties: { firmware_revision: { type: string, description: "Current firmware revision (format: vX.Y.Z)", pattern: '^v[0-9]+\.[0-9]+\.[0-9]+$', example: "v1.2.3" }, hardware_revision: { type: string, description: "Hardware revision identifier (format: vX.Y.Z)", pattern: '^v[0-9]+\.[0-9]+\.[0-9]+$', example: "v1.0.0" } }, required: [firmware_revision, hardware_revision], additionalProperties: false }
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Error message
+      required:
+        - error
+      additionalProperties: false
