@@ -19,8 +19,9 @@ Two isolated sandboxes let each side run with a simulated peer — no hardware, 
   state machine simulated UI commands.
 
 ## Workflow
-1. **Confirm scope.** `feature.md` should be `status: validated` (or implemented). Read §2
-   *Shared Contract* and the relevant `/contracts/http/openapi.yaml` / `/contracts/ble/gatt-profile.yaml`.
+1. **Confirm scope.** `features/<feature-name>/feature.md` should be `status: validated` (or
+   implemented). Read §2 *Shared Contract* and the relevant `/contracts/http/openapi.yaml` /
+   `/contracts/ble/gatt-profile.yaml`.
 2. **Invoke `@qa`** to enumerate hostile cases per field/characteristic/endpoint and write tests:
    - BLE disconnect mid-payload, MTU/payload overflow, malformed JSON, latency, range boundaries.
    - Battery decay / `LOW_BATTERY_WARN`, `CAMERA_FAILURE_ERR`, Wi-Fi drop during a 2 MB stream.
@@ -39,7 +40,8 @@ Two isolated sandboxes let each side run with a simulated peer — no hardware, 
    npm --prefix contracts run validate-all
    ```
 4. **Report.** Surface any failure with the offending payload and the contract line it violates.
-   Append a `tested:` line to `negotiation.log` (via `main`).
+   Testing follows implementation, so `main` appends a `tested:` line to
+   `features/<feature-name>/negotiation.log` summarising the run (pass, or the failing case).
 
 ## Rules
 - `@qa` **never** edits production logic — only test suites, mocks, and the `playground` route.

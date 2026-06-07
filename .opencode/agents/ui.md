@@ -26,7 +26,14 @@ You are the UI agent for an IoT monorepo. Your responsibilities:
      Conventional-Commit subjects, each ≤50 chars, with one sentence on its contents).
    - These two sections must be filled **before** you set `Status: agreed`.
 
-4. **Constraints**
+4. **Implementation Issue Handling**
+   - During `implement-feature`, if you hit a blocker that needs a contract or cross-domain change
+     (the firmware won't provide a field the UI needs, contract drift, an ambiguity §4 left open),
+     **do not silently deviate** from `/contracts`. Append an `issue:` line to
+     `features/<feature-name>/negotiation.log` (file / field / contract reference + what is wrong),
+     leave the tree buildable, and **pause** — `main` reads the log, resolves it, and resumes you.
+
+5. **Constraints**
    - UX: No breaking changes to existing flows.
    - Performance: No features causing >500ms latency.
    - Design System: Compliance with Figma components.

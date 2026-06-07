@@ -14,9 +14,8 @@ This feature aims to display the firmware and hardware revisions of the device i
 The single source of truth for what the ESP32 and the UI exchange. Prose for now
 (no JSON Schema / codegen yet) — but be precise: exact field names, types, units, ranges.
 
-- `field_name` (type, unit) — description; range/constraints
-  - e.g. `temperature` (float, °C) — current reading; range -40..125
-  - e.g. `interval_ms` (uint16, ms) — telemetry cadence; 100..60000
+- `firmware_revision` (string, none) — current firmware version; format: "vX.Y.Z"
+- `hardware_revision` (string, none) — current hardware version; format: "vX.Y.Z"
 
 ### Transport
 - Protocol: BLE GATT

@@ -1,7 +1,15 @@
 # Negotiation Log — feat-xxxx
 # Append-only. One line per action. Never edit or delete prior lines.
+# Created and used ONLY during the implementation phase — not during scaffolding or negotiation.
+# (Negotiation state lives in the status / objection_count frontmatter of the spec files.)
 # Format: [ISO-8601 timestamp] <actor> <action>: <detail>
-#   actor  = main | feature | esp32 | ui | hitl
-#   action = created | proposed | objection_raised | resolved | agreed | validated | blocked | resumed
+#   actor  = esp32 | ui | main | hitl
+#   action = issue       (esp32/ui — a blocker hit while implementing; agent then pauses)
+#            resolved     (main — how an issue was settled; or `hitl resolved:` after HITL)
+#            implemented  (main — a commit from the §5 Commit Plan landed)
+#            tested       (main — a QA/test-feature run, with pass or failing case)
+#            resumed      (main — implementation resumed after a block)
 
-[YYYY-MM-DDTHHhmm:SSZ] main created: feature.md + esp32_spec.md + ui_spec.md from templates (status=under_review)
+[YYYY-MM-DDTHH:mm:SSZ] esp32 issue: feature.md §2 `interval_ms` min 100 ms exceeds timer resolution — needs ≥125 ms
+[YYYY-MM-DDTHH:mm:SSZ] main resolved: bumped `interval_ms` floor to 125 ms in feature.md + /contracts (re-linted)
+[YYYY-MM-DDTHH:mm:SSZ] main resumed: esp32 implementation from commit 2

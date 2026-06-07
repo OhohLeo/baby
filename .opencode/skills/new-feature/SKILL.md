@@ -4,35 +4,72 @@ description: "Start a new feature: scaffold the blackboard files from templates 
 ---
 # New Feature
 
+## Ownership (who writes what)
+Each file has a single owner — never let an agent write a file it does not own:
+- `feature.md` + `/contracts` — `main` / `@feature` (the shared contract is the source of truth).
+- `esp32_spec.md` — `@esp32` only, authored **from** `feature.md`.
+- `ui_spec.md` — `@ui` only, authored **from** `feature.md`.
+- `negotiation.log` — append-only, used **only during the implementation phase**: while
+  implementing, `@esp32` and `@ui` each append the issues they hit (mismatches with the
+  contract, blockers, deviations). `main` **reads** it during implementation and, when an issue
+  is logged, **halts** the implementing `@esp32` / `@ui` agents, works out a solution (amending
+  `feature.md` / `/contracts` or re-opening negotiation as needed), then resumes them. It is
+  **not** used during scaffolding or negotiation.
+
+So `main` does **not** pre-create the spec files: it scaffolds only what it owns, then each
+domain agent authors its own spec.
+
 ## Workflow
-1. Ensure you are on a `features/{YYYY-MM-DD-HHhmm}-<short-uuid>-<slug>` branch (create it if needed).
-   Generate the `{YYYY-MM-DD-HHhmm}-<short-uuid>` prefix with:
+1. Ensure you are on a `features/{YYYY-MM-DD-HHmm}-<short-uuid>-<slug>` branch (create it if needed).
+   The time is `HHmm` with **no colon** — `:` is not a valid character in a git branch name.
+   Generate the `{YYYY-MM-DD-HHmm}-<short-uuid>` prefix with:
 
    ```
-   python3 -c "import datetime, uuid; print(f'{datetime.datetime.now():%Y-%m-%d-%H:%M}-{uuid.uuid4().hex[:8]}')"
+   python3 -c "import datetime, uuid; print(f'{datetime.datetime.now():%Y-%m-%d-%H%M}-{uuid.uuid4().hex[:8]}')"
    ```
 
    Then append `-<slug>` to form the full branch name. The `<slug>` is a few short, concise,
    kebab-case words that remind what the feature targets (not a full sentence),
-   e.g. `features/2026-06-07-14:30-a1b2c3d4-temp-monitor`.
-2. Create a new feature directory `features/<feature-name>/` (where `<feature-name>` is the
-   kebab-cased slug). Use the blueprints in `features/templates/` as **inspiration** — read
-   them to understand the expected structure, then author fresh files tailored to this
-   feature rather than copying them verbatim:
-   - `features/<feature-name>/feature.md`       (inspired by `features/templates/feature.md`)
-   - `features/<feature-name>/esp32_spec.md`    (inspired by `features/templates/esp32_spec.md`)
-   - `features/<feature-name>/ui_spec.md`       (inspired by `features/templates/ui_spec.md`)
-   - `features/<feature-name>/negotiation.log`  (inspired by `features/templates/negotiation.log`)
+   e.g. `features/2026-06-07-1430-a1b2c3d4-temp-monitor`.
+2. **`main` scaffolds the blackboard files it owns.** Create the feature directory
+   `features/<feature-name>/` (where `<feature-name>` is the kebab-cased slug) and author
+   `features/<feature-name>/feature.md`, using `features/templates/feature.md` as **inspiration**
+   (read it for structure, then write a fresh file tailored to this feature rather than copying
+   verbatim).
 
-   Each spec file must include the §4 *Implementation Plan* and §5 *Commit Plan* headers as
-   empty placeholders — `@esp32` / `@ui` fill them once review reaches agreement (see step 6).
+   Do **not** create `esp32_spec.md` / `ui_spec.md` here — those are authored by their owning
+   agents in step 5. Do **not** create `negotiation.log` here either — it belongs to the
+   implementation phase (see Ownership) and is created/appended only then.
 3. Fill `features/<feature-name>/feature.md` frontmatter (`id`, `title`, `created`) and set `status: under_review`.
-4. Invoke `@feature` to draft §2 *Shared Contract*.
-5. If the draft requires new or changed contract definitions, edit the files under
+4. **`main`/`@feature` define the contract.** Invoke `@feature` to draft §2 *Shared Contract* in
+   `feature.md`. If the draft requires new or changed contract definitions, edit the files under
    `/contracts` (HTTP: `contracts/http/openapi.yaml`; BLE: `contracts/ble/gatt-profile.yaml`),
-   then **lint them before continuing** (see below).
-6. Invoke `@esp32` and `@ui` to review.
-7. Append a `created:` line to `features/<feature-name>/negotiation.log`.
+   then **lint them before continuing** (see below). `feature.md` + `/contracts` are now the
+   single source of truth both domain agents build against.
+5. **Domain agents author their specs from `feature.md`.** Invoke `@esp32` and `@ui` (in
+   parallel — they review independently):
+   - `@esp32` authors `features/<feature-name>/esp32_spec.md` from `feature.md` + `/contracts`,
+     validating device-side feasibility (memory/power/hardware) and the §1 *Verdict*.
+   - `@ui` authors `features/<feature-name>/ui_spec.md` from `feature.md` + `/contracts`,
+     validating frontend feasibility (UX/performance/design system) and the §1 *Verdict*.
+
+   Each spec includes the §4 *Implementation Plan* and §5 *Commit Plan* headers as empty
+   placeholders — the owning agent fills them only once negotiation reaches agreement.
+6. **Negotiation phase — reconcile the two specs.** The point of having both specs is to surface
+   whether the ESP32 and UI views of the feature are mutually compatible. Each agent reviews the
+   *other's* spec against its own and against `feature.md`, and raises, as §2 objections in its
+   **own** spec file:
+   - **Incompatibilities** — e.g. the device emits a type/unit/cadence the UI cannot consume, or
+     the UI expects a field/characteristic the firmware will not provide.
+   - **Implementation questions** — anything underspecified in `feature.md` that blocks a concrete
+     plan (ranges, error states, triggers, fallback behaviour, ownership of a value).
+
+   While any objection is open, set the spec's `status: objection_raised`. `main` then drives the
+   **negotiate-feature** skill: resolve each objection in `feature.md` / `/contracts` (re-lint),
+   relay to the agents, and loop until both specs are `agreed` with `objection_count: 0`. This
+   skill ends once the initial specs and objections are on the blackboard and the negotiation loop
+   has been kicked off. Negotiation state is tracked through the `status` / `objection_count`
+   frontmatter fields — **not** `negotiation.log`, which stays untouched until implementation.
 
 ## Linting contracts
 Any time you create or modify a file under `/contracts`, run the linters and fix every

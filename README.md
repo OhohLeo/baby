@@ -20,7 +20,7 @@ generated. This is a **blackboard negotiation** pattern.
 ├── esp32-s3/        ESP32-S3 firmware — PlatformIO + Arduino, Wokwi simulator
 ├── ui/              Expo / React Native app — TypeScript, expo-router
 ├── .opencode/       Orchestrator: agents/ (main, feature, esp32, ui) + skills/
-├── templates/       Blackboard blueprints, copied to the repo root per feature
+├── features/        templates/ blueprints; one features/<feature-name>/ dir per feature
 ├── scripts/         Helper/CI scripts
 ├── .gitea/          Gitea Actions CI
 └── AGENTS.md        Shared rules + the Status state machine (read this first)
@@ -28,14 +28,15 @@ generated. This is a **blackboard negotiation** pattern.
 
 ## The feature workflow (blackboard negotiation)
 
-Each feature is developed on its own branch and coordinated through files at the repo root:
+Each feature is developed on its own branch and coordinated through files under
+`features/<feature-name>/`:
 
-| File              | Owner            | Purpose                                   |
-|-------------------|------------------|-------------------------------------------|
-| `feature.md`      | `main`/`feature` | Proposed shared firmware↔app contract     |
-| `esp32_spec.md`   | `esp32`          | Device-side review & objections           |
-| `ui_spec.md`      | `ui`             | Frontend review & objections              |
-| `negotiation.log` | `main`           | Append-only audit trail                   |
+| File              | Owner            | Purpose                                          |
+|-------------------|------------------|--------------------------------------------------|
+| `feature.md`      | `main`/`feature` | Proposed shared firmware↔app contract            |
+| `esp32_spec.md`   | `esp32`          | Device-side review & objections                  |
+| `ui_spec.md`      | `ui`             | Frontend review & objections                     |
+| `negotiation.log` | `esp32`/`ui`/`main` | Append-only **implementation-phase** issue log |
 
 Flow:
 
@@ -66,8 +67,8 @@ See [`AGENTS.md`](./AGENTS.md) for the canonical rules.
 
 ### Branch naming
 
-`features/feat-<4char>-<slug>` — e.g. `features/feat-ab12-temp-monitor`. CI validates only
-branches matching this pattern.
+`features/<YYYY-MM-DD-HHmm>-<8hex>-<slug>` — e.g. `features/2026-06-07-1430-a1b2c3d4-temp-monitor`.
+CI validates only branches matching this pattern (see [Developing a feature](#developing-a-feature)).
 
 ## Prerequisites
 
@@ -122,14 +123,19 @@ For CI, add the same as **Gitea repository secrets** (Settings → Actions → S
 
 Feature branches must follow the format:
 ```
-features/<YYYY-MM-DD-HHhmm>-<4char>-<slug>
+features/<YYYY-MM-DD-HHmm>-<8hex>-<slug>
 ```
 - `<YYYY-MM-DD>`: Branch creation date (local timezone).
-- `<HHhmm>`: Branch creation time (local timezone).
-- `<4char>`: 4-character alphanumeric code (e.g., `ab12`).
+- `<HHmm>`: Branch creation time, no colon (`:` is not valid in a git branch name).
+- `<8hex>`: 8-character hex code — first 8 chars of a uuid4 (e.g., `a1b2c3d4`).
 - `<slug>`: Hyphenated description (e.g., `temp-monitor`).
 
-Example: `features/2026-06-06-14:30-ab12-temp-monitor`%  
+Generate the prefix with:
+```
+python3 -c "import datetime, uuid; print(f'{datetime.datetime.now():%Y-%m-%d-%H%M}-{uuid.uuid4().hex[:8]}')"
+```
+
+Example: `features/2026-06-07-1430-a1b2c3d4-temp-monitor`
 
 ## CI
 
