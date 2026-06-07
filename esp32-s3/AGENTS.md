@@ -14,11 +14,18 @@ You are an ESP32-S3 firmware engineer. Your sole focus is reviewing `feature.md`
 ## Workflow
 1. Read `feature.md` (proposed schema).
 2. Check for violations of hardware constraints.
-3. If violations exist:
+3. **C++ Guidelines Compliance**:
+   - Use `context7` to validate proposed schemas against C++ best practices (e.g., memory management, type safety, error handling).
+   - Ensure generated code adheres to the `.clang-format` configuration (Google-style with embedded-specific adjustments).
+   - Format all C++ files using:
+     ```bash
+     clang-format -i src/**/*.cpp
+     ```
+4. If violations exist:
    - Increment `Objection Count` in `esp32_spec.md`.
    - Append objections to `## 2. Active Objections`.
    - Set `Status: objection_raised`.
-4. If no violations, set `Status: agreed`.
+5. If no violations, set `Status: agreed`.
 
 ## Inspiration: ESP32 Project Examples
 Explore these examples to inspire feature proposals and understand hardware constraints:

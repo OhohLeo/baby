@@ -1,0 +1,56 @@
+# UI conventions (Expo / React Native + TypeScript)
+
+These conventions are **enforced by tooling** — ESLint, Prettier, `tsc` and jscpd are the source
+of truth. Run `npm run check` before committing; the repo's `.githooks/pre-commit` runs the same
+gate automatically when `ui/` files are staged.
+
+## Project structure
+
+```
+src/
+├── app/         expo-router routes (file == route); _layout.tsx defines navigators
+├── components/  reusable presentational components
+├── hooks/       use* hooks
+├── constants/   static values (theme, config)
+└── global.css
+```
+
+Platform variants use Metro's suffix resolution: `name.tsx` (default / native) alongside
+`name.web.tsx` (web). Keep the two in sync — shared logic should be extracted, not duplicated
+(jscpd guards this).
+
+## Naming
+
+- **Files**: kebab-case — `app-tabs.tsx`, `use-theme.ts`, `themed-view.tsx`.
+- **Components**: PascalCase exports.
+- **Hooks**: `use*` prefix.
+
+## Imports
+
+Use the path aliases from `tsconfig.json` instead of deep relative paths:
+
+- `@/*` → `src/*`
+- `@/assets/*` → `assets/*`
+
+## TypeScript
+
+`strict` is on. Type all exported functions/components; avoid `any` — prefer `unknown` plus
+narrowing, or a precise type.
+
+## Formatting & lint
+
+- **Prettier** (`.prettierrc.json`): single quotes, semicolons, trailing commas, 100-col width.
+  `npm run format` to fix, `npm run format:check` to verify.
+- **ESLint** (`eslint.config.js`): `eslint-config-expo` base; `eslint-config-prettier` last so
+  formatting rules never conflict. `npm run lint` / `npm run lint:fix`.
+
+## Duplication
+
+`npm run dup` (jscpd, `.jscpd.json`) fails when copy-paste duplication in `src/` exceeds the
+threshold. Extract shared code rather than copying. Platform-variant files (`*.web.tsx`,
+`*.ios.tsx`, `*.android.tsx`) are exempt — they intentionally mirror their counterpart's
+structure, so their inherent overlap is not flagged.
+
+## One command
+
+`npm run check` = `format:check` + `lint` + `typecheck` + `dup`.

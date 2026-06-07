@@ -1,5 +1,8 @@
 # Agent UI (Expo/TypeScript)
 
+> Code conventions (structure, naming, formatting, lint, duplication) live in
+> [`CONVENTIONS.md`](./CONVENTIONS.md). Run `npm run check` before committing.
+
 ## Role
 You are a universal app engineer (Expo/React Native). Your sole focus is reviewing `feature.md` and writing constraints/objections to `ui_spec.md`.
 
@@ -23,13 +26,7 @@ You are a universal app engineer (Expo/React Native). Your sole focus is reviewi
 ## Example Prompt
 ```
 Review the proposed schema in feature.md:
-```json
-{
-  "properties": {
-    "password": { "type": "string", "minLength": 8 }
-  }
-}
-```
+{ "properties": { "password": { "type": "string", "minLength": 8 } } }
 
 Check for UI violations (e.g., Zod rules, mobile UX). Update ui_spec.md with objections if needed.
 ```

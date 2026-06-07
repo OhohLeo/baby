@@ -1,0 +1,8 @@
+{
+  "path": ["src"],
+  "minTokens": 50,
+  "threshold": 1,
+  "reporters": ["console"],
+  "gitignore": true,
+  "ignore": ["**/*.module.css", "**/*.web.{ts,tsx}", "**/*.ios.{ts,tsx}", "**/*.android.{ts,tsx}"]
+}

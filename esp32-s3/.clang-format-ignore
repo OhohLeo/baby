@@ -1,0 +1,5 @@
+# firmware-esp32/.clang-format-ignore
+.pio/
+.devkit/
+build/
+managed_components/

@@ -33,8 +33,10 @@
     "@typescript-eslint/parser": "^8.60.1",
     "eslint": "^9.39.4",
     "eslint-config-expo": "^56.0.4",
+    "eslint-config-prettier": "^9.1.0",
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-native": "^5.0.0",
+    "jscpd": "^4.0.5",
     "prettier": "^3.8.3",
     "typescript": "~6.0.3"
   },
@@ -44,8 +46,13 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "lint:fix": "expo lint --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc --noEmit",
+    "dup": "jscpd",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run dup"
   },
-  "private": true,
-  "packageManager": "yarn@1.22.22+sha512.a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e"
+  "private": true
 }

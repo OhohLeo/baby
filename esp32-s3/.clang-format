@@ -1,0 +1,23 @@
+BasedOnStyle: Google
+Language: Cpp
+
+# Alignements et espaces
+IndentWidth: 4
+ColumnLimit: 100
+UseTab: Never
+
+# Gestion des accolades (Style Attaché / Custom)
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterClass: false
+  AfterControlStatement: Never
+  AfterFunction: false
+  AfterNamespace: false
+  AfterStruct: false
+
+# Améliorations de lisibilité pour l'embarqué
+AlignAfterOpenBracket: Align
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+FixNamespaceComments: true
+IncludeBlocks: Regroup

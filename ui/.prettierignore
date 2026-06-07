@@ -1,0 +1,11 @@
+node_modules/
+.expo/
+dist/
+web-build/
+*.tsbuildinfo
+expo-env.d.ts
+package-lock.json
+assets/
+
+# Hand-maintained prose docs — Prettier mangles nested code fences.
+*.md
