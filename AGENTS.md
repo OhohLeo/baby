@@ -17,8 +17,8 @@ Each feature lives on its own branch and is coordinated through files at the rep
 - `negotiation.log` — append-only audit trail (owned by `main`).
 
 Flow: `@main` runs **new-feature** → `@feature` drafts the contract → `@esp32` and `@ui` review
-→ `@main` runs **negotiate-feature** to resolve or escalate → **validate-feature** →
-**implement-feature**. Use **resume-blocked** after a human (HITL) unblocks a deadlock.
+→ `@main` runs **negotiate-feature** to resolve or escalate → **implement-feature**.
+Use **resume-blocked** after a human (HITL) unblocks a deadlock.
 
 ## Status state machine (single source of truth)
 `feature.md` and each `*_spec.md` carry a `status:` field in their frontmatter:
@@ -29,15 +29,15 @@ Flow: `@main` runs **new-feature** → `@feature` drafts the contract → `@esp3
          └──────────────► agreed ◄──────────────┘
                             │
                             ▼
-                        validated      (feature.md only, set by validate-feature)
+                        validated      (feature.md only, set by main)
 ```
 
 - `blocked` — set by `main` when a conflict is escalated to HITL after 3 rounds.
 - Only `main` may set `validated`, and only when both specs are `agreed` with `objection_count: 0`.
 
 ## Conventions
-- **Branch names:** `features/<YYYY-MM-DD-HH:mm>-<4char>-<slug>` (e.g., `features/2026-06-06-14:30-ab12-temp-monitor`). CI validates only branches matching this pattern.
-  - `<YYYY-MM-DD>` and `<HH:mm>` reflect the branch creation time in the local timezone.
+- **Branch names:** `features/<YYYY-MM-DD-HHhmm>-<4char>-<slug>` (e.g., `features/2026-06-06-14:30-ab12-temp-monitor`). CI validates only branches matching this pattern.
+  - `<YYYY-MM-DD>` and `<HHhmm>` reflect the branch creation time in the local timezone.
   - `<4char>` is a 4-character alphanumeric code (e.g., `ab12`).
   - `<slug>` is a hyphenated description (e.g., `temp-monitor`).
 - **Ownership:** each subagent writes **only** its own file — `esp32`→`esp32_spec.md`, `ui`→`ui_spec.md`; `main`/`feature` own `feature.md`; `main` owns `negotiation.log`.

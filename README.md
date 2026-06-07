@@ -21,7 +21,7 @@ generated. This is a **blackboard negotiation** pattern.
 ├── ui/              Expo / React Native app — TypeScript, expo-router
 ├── .opencode/       Orchestrator: agents/ (main, feature, esp32, ui) + skills/
 ├── templates/       Blackboard blueprints, copied to the repo root per feature
-├── scripts/         Helper/CI scripts (validate-feature.sh)
+├── scripts/         Helper/CI scripts
 ├── .gitea/          Gitea Actions CI
 └── AGENTS.md        Shared rules + the Status state machine (read this first)
 ```
@@ -45,7 +45,7 @@ Flow:
         │            @main negotiate-feature  ◄────────┘  (resolve / escalate)
         └──────── loop until both specs `agreed` ───────┐
                                                         ▼
-                            validate-feature ─► implement-feature
+                                               implement-feature
 ```
 
 ### Status state machine
@@ -58,7 +58,7 @@ under_review ─► objection_raised ─► under_review … (loop)
      └───────────► agreed ◄──────────────┘
                      │
                      ▼
-                 validated     (feature.md only; set by validate-feature)
+                 validated     (feature.md only; set by main)
 ```
 
 `blocked` is set by `main` when a conflict is escalated to a human (HITL) after 3 rounds.
@@ -122,27 +122,19 @@ For CI, add the same as **Gitea repository secrets** (Settings → Actions → S
 
 Feature branches must follow the format:
 ```
-features/<YYYY-MM-DD-HH:mm>-<4char>-<slug>
+features/<YYYY-MM-DD-HHhmm>-<4char>-<slug>
 ```
 - `<YYYY-MM-DD>`: Branch creation date (local timezone).
-- `<HH:mm>`: Branch creation time (local timezone).
+- `<HHhmm>`: Branch creation time (local timezone).
 - `<4char>`: 4-character alphanumeric code (e.g., `ab12`).
 - `<slug>`: Hyphenated description (e.g., `temp-monitor`).
 
 Example: `features/2026-06-06-14:30-ab12-temp-monitor`%  
 
-Validate the blackboard locally at any time:
-
-```bash
-bash scripts/validate-feature.sh
-```
-
 ## CI
 
-`.gitea/workflows/validate-feature.yml` runs on push. On `features/feat-*` branches it executes
-`scripts/validate-feature.sh`, which checks the blackboard files exist, contain the required
-sections, and that both specs are `agreed` with `objection_count: 0`. Real firmware/UI
-build & test (PlatformIO compile, Wokwi simulation, `expo lint`/`tsc`) are planned next steps.
+Gitea Actions run on push. Real firmware/UI build & test (PlatformIO compile, Wokwi
+simulation, `expo lint`/`tsc`) are planned next steps.
 
 ## License
 

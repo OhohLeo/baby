@@ -4,4 +4,4 @@
 #   actor  = main | feature | esp32 | ui | hitl
 #   action = created | proposed | objection_raised | resolved | agreed | validated | blocked | resumed
 
-[YYYY-MM-DDTHH:MM:SSZ] main created: feature.md + esp32_spec.md + ui_spec.md from templates (status=under_review)
+[YYYY-MM-DDTHHhmm:SSZ] main created: feature.md + esp32_spec.md + ui_spec.md from templates (status=under_review)

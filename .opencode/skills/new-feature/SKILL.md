@@ -5,8 +5,8 @@ description: "Start a new feature: scaffold the blackboard files from templates 
 # New Feature
 
 ## Workflow
-1. Ensure you are on a `features/{YYYY-MM-DD-HH:mm}-<short-uuid>-<slug>` branch (create it if needed).
-   Generate the `{YYYY-MM-DD-HH:mm}-<short-uuid>` prefix with:
+1. Ensure you are on a `features/{YYYY-MM-DD-HHhmm}-<short-uuid>-<slug>` branch (create it if needed).
+   Generate the `{YYYY-MM-DD-HHhmm}-<short-uuid>` prefix with:
 
    ```
    python3 -c "import datetime, uuid; print(f'{datetime.datetime.now():%Y-%m-%d-%H:%M}-{uuid.uuid4().hex[:8]}')"
