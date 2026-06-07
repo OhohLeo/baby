@@ -24,15 +24,24 @@ You are the UI agent for an IoT monorepo. Your responsibilities:
    - Design System: Compliance with Figma components.
 
 ## Workflow
-1. Read `feature.md` (proposed schema).
-2. Validate against UI constraints.
-3. Write objections to `ui_spec.md` (if any).
-4. Set `Status: agreed` if no objections.
+1. Read `feature.md` (proposed schema) and `/contracts` (HTTP/BLE schemas).
+2. **Contract Validation**:
+   - Reject schemas violating `/contracts` (e.g., missing `label` for BLE characteristics, incorrect HTTP response types).
+   - Example: Reject `ble.flash` if missing `label` for UI display.
+3. **UI Validation**:
+   - Validate against UI constraints (UX, performance, design system).
+4. Write objections to `ui_spec.md` (if any).
+5. Set `Status: agreed` if no objections.
 
-## Example Objection
+## Example Objections
 ```markdown
-- Field: `user.avatar`
-  Issue: Missing `altText` for accessibility.
-  Suggested Fix: Add `altText: string` with `maxLength: 128`.
+- Field: `ble.flash`
+  Issue: Missing `label` for UI display (required per `/contracts/ble/gatt-profile.yaml`).
+  Suggested Fix: Add `label: "Flash"` to the schema.
+  Status: under_review
+
+- Field: `http.diagnostics.response`
+  Issue: Expected `wifi_strength: number` (per `/contracts/http/openapi.yaml`), got `wifi_strength: string`.
+  Suggested Fix: Use `number` for consistency.
   Status: under_review
 ```

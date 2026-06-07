@@ -42,10 +42,10 @@ Flow:
 ```
 @main new-feature ─► @feature drafts contract ─► @esp32 + @ui review
         ▲                                              │
-        │            @main negotiate-spec  ◄───────────┘  (resolve / escalate)
+        │            @main negotiate-feature  ◄────────┘  (resolve / escalate)
         └──────── loop until both specs `agreed` ───────┐
                                                         ▼
-                            validate-feature ─► implement-spec
+                            validate-feature ─► implement-feature
 ```
 
 ### Status state machine

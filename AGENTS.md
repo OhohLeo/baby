@@ -17,8 +17,8 @@ Each feature lives on its own branch and is coordinated through files at the rep
 - `negotiation.log` — append-only audit trail (owned by `main`).
 
 Flow: `@main` runs **new-feature** → `@feature` drafts the contract → `@esp32` and `@ui` review
-→ `@main` runs **negotiate-spec** to resolve or escalate → **validate-feature** →
-**implement-spec**. Use **resume-blocked** after a human (HITL) unblocks a deadlock.
+→ `@main` runs **negotiate-feature** to resolve or escalate → **validate-feature** →
+**implement-feature**. Use **resume-blocked** after a human (HITL) unblocks a deadlock.
 
 ## Status state machine (single source of truth)
 `feature.md` and each `*_spec.md` carry a `status:` field in their frontmatter:

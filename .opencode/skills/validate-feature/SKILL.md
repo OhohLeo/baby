@@ -14,7 +14,7 @@ description: "Validate an agreed feature's blackboard files structurally, then m
    statuses / objection counts are consistent. The contract is prose, so there is **no**
    JSON-Schema/ajv step yet.
 3. If it passes, set `feature.md` `status: validated` and append a `validated:` line to `negotiation.log`.
-4. If it fails, return to **negotiate-spec**.
+4. If it fails, return to **negotiate-feature**.
 
 ## Usage
 ```

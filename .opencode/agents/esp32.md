@@ -24,15 +24,24 @@ You are the ESP32 agent for an IoT monorepo. Your responsibilities:
    - Hardware: Compatibility with ESP32-WROOM-32 modules.
 
 ## Workflow
-1. Read `feature.md` (proposed schema).
-2. Validate against ESP32 constraints.
-3. Write objections to `esp32_spec.md` (if any).
-4. Set `Status: agreed` if no objections.
+1. Read `feature.md` (proposed schema) and `/contracts` (HTTP/BLE schemas).
+2. **Contract Validation**:
+   - Reject schemas violating `/contracts` (e.g., incorrect UUIDs, unsupported BLE properties, missing HTTP endpoints).
+   - Example: Reject `ble.shutter.properties: [Notify]` if `/contracts/ble/gatt-profile.yaml` only allows `WriteWithoutResponse`.
+3. **Hardware Validation**:
+   - Validate against ESP32 constraints (memory, power, GPIO).
+4. Write objections to `esp32_spec.md` (if any).
+5. Set `Status: agreed` if no objections.
 
-## Example Objection
+## Example Objections
 ```markdown
-- Field: `telemetry.frequency`
-  Issue: Value `1000` exceeds max allowed (100Hz).
-  Suggested Fix: Reduce to `100`.
+- Field: `ble.shutter.properties`
+  Issue: `Notify` is unsupported (only `WriteWithoutResponse` allowed per `/contracts/ble/gatt-profile.yaml`).
+  Suggested Fix: Remove `Notify` from properties.
+  Status: under_review
+
+- Field: `http.capture.response`
+  Issue: Expected `image/jpeg` (per `/contracts/http/openapi.yaml`), got `image/png`.
+  Suggested Fix: Use `image/jpeg` for consistency.
   Status: under_review
 ```

@@ -13,13 +13,14 @@ fill §1/§3/§4. You do **not** orchestrate, judge objections, or touch the spe
 `main`'s job. See `AGENTS.md` for the workflow and the Status state machine.
 
 ## Responsibilities
-1. **Propose** — turn the request into a precise contract in `feature.md` §2: exact field names,
-   types, units, ranges, plus the transport (protocol / direction / cadence). Prose is fine
-   (no JSON Schema yet) but it must be unambiguous.
-2. **Refine** — when `main` relays resolved objections, update `feature.md` to match, then set
-   `status: under_review` so `@esp32` / `@ui` can re-review.
+1. **Propose** — turn the request into a precise contract in `feature.md` §2:
+   - Reference `/contracts` (e.g., UUIDs, field names, types, HTTP endpoints, BLE properties).
+   - Example: "BLE `Shutter` characteristic uses UUID `00002a01-...` with `WriteWithoutResponse` (per `/contracts/ble/gatt-profile.yaml`)."
+   - Ensure field names, types, and units match `/contracts` exactly.
+2. **Refine** — when `main` relays resolved objections, update `feature.md` to align with `/contracts`, then set `status: under_review` for `@esp32` / `@ui` re-review.
 3. **Stay in scope** — edit only `feature.md`. Never set `status: validated` (only `main` may).
 
 ## Output
-A `feature.md` that follows `templates/feature.md`, concrete enough that both the ESP32 and UI
-agents can validate it against their constraints.
+A `feature.md` that follows `templates/feature.md` and is concrete enough for:
+- **ESP32 Agent**: Validate against `/contracts` and hardware constraints.
+- **UI Agent**: Validate against `/contracts` and UX constraints.
