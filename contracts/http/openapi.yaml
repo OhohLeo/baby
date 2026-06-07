@@ -1,0 +1,19 @@
+openapi: 3.1.0
+info:
+  title: baby HTTP contract
+  version: 0.1.0
+  description: >-
+    Shared HTTP contract between the ESP32-S3 firmware and the Expo/React Native app.
+    No routes are defined yet — paths are added per feature once negotiated on the
+    blackboard (see the feature workflow in the root AGENTS.md).
+  contact:
+    name: baby
+    url: https://github.com/lmartin/baby
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+servers:
+  - url: http://baby.local
+    description: ESP32-S3 device on the local network
+paths: {}
+components: {}

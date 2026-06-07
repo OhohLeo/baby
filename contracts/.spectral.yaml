@@ -1,0 +1,19 @@
+# Spectral ruleset for the HTTP/OpenAPI contract.
+# Extends the Stoplight OpenAPI ruleset (recommended set) and adds project rules
+# that keep the contract REST-clean. Run via: npm --prefix contracts run lint:http
+extends: [[spectral:oas, recommended]]
+rules:
+  # Every operation must document what it does.
+  operation-description: error
+
+  # URL paths must be kebab-case (e.g. /camera-settings, not /cameraSettings).
+  # Path-template segments like /{id} are allowed.
+  path-keys-kebab-case:
+    description: Path keys must be kebab-case
+    message: "{{property}} is not kebab-case (use /camera-settings, /devices/{id})"
+    severity: error
+    given: $.paths[*]~
+    then:
+      function: pattern
+      functionOptions:
+        match: "^(/([a-z0-9]+(-[a-z0-9]+)*|\\{[a-zA-Z0-9_]+\\}))+$"

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Validate the firmware<->app contracts before a commit lands.
+# Runs the HTTP/OpenAPI (Spectral) and BLE GATT (ajv/JSON Schema) linters.
+# Only fires when files under contracts/ are staged, so unrelated commits stay fast.
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+contracts_dir="$repo_root/contracts"
+
+# Skip if no staged changes touch the contracts.
+if git diff --cached --name-only --diff-filter=ACMR | grep -q '^contracts/'; then
+  echo "▶ contracts changed — validating…"
+else
+  exit 0
+fi
+
+if [ ! -d "$contracts_dir/node_modules" ]; then
+  echo "  Installing contract linters (first run)…"
+  ( cd "$contracts_dir" && npm install --no-audit --no-fund --silent )
+fi
+
+if ! ( cd "$contracts_dir" && npm run --silent validate-all ); then
+  echo "✗ Contract validation failed — commit aborted." >&2
+  echo "  Fix the errors above, then re-stage and commit." >&2
+  exit 1
+fi
+
+echo "✓ Contracts valid."

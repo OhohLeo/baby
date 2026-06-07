@@ -1,0 +1,15 @@
+{
+  "name": "iot-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared firmware<->app contracts (HTTP/OpenAPI + BLE GATT) and their linters.",
+  "scripts": {
+    "lint:http": "spectral lint http/openapi.yaml",
+    "lint:ble": "ajv validate -s ble/gatt-schema.json -d ble/gatt-profile.yaml",
+    "validate-all": "npm run lint:http && npm run lint:ble"
+  },
+  "devDependencies": {
+    "@stoplight/spectral-cli": "^6.11.0",
+    "ajv-cli": "^5.0.0"
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "baby BLE GATT profile",
+  "description": "Strict blueprint for the firmware↔app BLE contract (services, characteristics, UUIDs).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["device_name", "services"],
+  "properties": {
+    "device_name": { "type": "string", "minLength": 1 },
+    "services": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "uuid", "characteristics"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "uuid": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+          },
+          "characteristics": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "uuid", "properties", "format"],
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "uuid": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                },
+                "properties": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "enum": ["read", "write", "write-without-response", "notify", "indicate"]
+                  }
+                },
+                "format": {
+                  "type": "string",
+                  "enum": ["uint8", "uint16", "int32", "boolean", "string"]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
