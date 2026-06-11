@@ -1,0 +1,30 @@
+services:
+  ui:
+    build:
+      context: ./ui
+      dockerfile: Dockerfile
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./ui/src:/project/src
+      - ./ui/assets:/project/assets
+    environment:
+      - EXPO_PUBLIC_API_URL=http://esp32:3001
+    depends_on:
+      - esp32
+    networks:
+      - baby-net
+
+  esp32:
+    image: mockoon/cli:9.1.0
+    command: ["--data", "/contracts/openapi.yaml", "--port", "3001", "--hostname", "0.0.0.0"]
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./contracts/http/openapi.yaml:/contracts/openapi.yaml:ro
+    networks:
+      - baby-net
+
+networks:
+  baby-net:
+    driver: bridge
