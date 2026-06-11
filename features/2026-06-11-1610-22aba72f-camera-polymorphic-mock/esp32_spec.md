@@ -118,13 +118,13 @@ Both sensors are supported by `esp_camera`. The differences are:
 
 | platformio.ini env | `CAMERA_SENSOR` | Camera Path | Deep Sleep |
 |---------------------|------------------|-------------|------------|
-| `[env:esp32-s3-devkitc-1]` | *(unset)* | Mock | Real |
+| `[base]` *(shared config, not a build target)* | — | — | — |
 | `[env:wokwi]` | `WOKWI_SIMULATION` | Mock | Simulated |
-| `[env:esp32s3_wokwi_ci]` | `WOKWI_SIMULATION` | Mock | Simulated |
-| `[env:esp32s3_hardware_real]` | `OV2640` (or `OV5640`) | Real | Real |
+| `[env:realhw]` | `OV2640` (or `OV5640`) | Real | Real |
 
-- `[env:esp32s3_wokwi_ci]` extends `[env:wokwi]` with CI-specific settings (e.g., stricter warnings, coverage flags).
-- `[env:esp32s3_hardware_real]` extends `[env:esp32-s3-devkitc-1]` with `-DCAMERA_SENSOR=OV2640 -DBOARD_HAS_PSRAM`.
+- `[base]` is a non-target section holding the shared platform/board/framework/build flags/linters; the concrete envs pull it in via `extends = base` and `${base.build_flags}`.
+- `[env:wokwi]` extends `[base]` with `-DCAMERA_SENSOR=WOKWI_SIMULATION -Werror` (warnings-as-errors for the simulator/CI build). Default for e2e and the CI test stage.
+- `[env:realhw]` extends `[base]` with `-DCAMERA_SENSOR=OV2640 -DBOARD_HAS_PSRAM`. The repo's `default_envs`, so a bare `pio run` / `./test.sh run` targets it.
 - Compile-time dispatch:
   - Camera: `#if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION` → real path; `#else` → mock path.
   - Deep sleep: `#if defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION` → simulated; `#else` → real.
@@ -141,7 +141,7 @@ Both sensors are supported by `esp_camera`. The differences are:
 | `esp32-s3/src/CameraReal.cpp` | **Create** | Real implementation: `esp_camera_init()`, `esp_camera_fb_get()`, `esp_camera_fb_return()`. Guarded by `#if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION`. |
 | `esp32-s3/src/main.cpp` | **Modify** | Remove `MOCK_JPEG` array and inline capture logic. Call `camera::init()` in `setup()`, `camera::capture()` in `capturePhoto()`, `camera::release()` after save. |
 | `esp32-s3/include/Config.h` | **Modify** | Make `MAX_JPEG_SIZE` conditional on `CAMERA_SENSOR`. Add camera-related constants (e.g., `CAMERA_XCLK_FREQ`). |
-| `esp32-s3/platformio.ini` | **Modify** | Add `[env:esp32s3_wokwi_ci]` and `[env:esp32s3_hardware_real]` environments with appropriate build flags. |
+| `esp32-s3/platformio.ini` | **Modify** | Add a `[base]` shared-config section plus `[env:wokwi]` and `[env:realhw]` environments with appropriate build flags. |
 | `esp32-s3/include/Logger.h` | **Modify** | Add `TAG_CAM` if not already present (already present — no change needed). |
 
 ### Data & Memory
@@ -207,7 +207,7 @@ After implementation, run `./test.sh all` to validate (main firmware build + tes
 4. `feat(camera): add CameraHandler dispatch module` — Create `CameraHandler.cpp` with compile-time `CAMERA_SENSOR` dispatch.
 5. `refactor(main): use CameraHandler for photo capture` — Update `main.cpp` to call `camera::init()`, `camera::capture()`, `camera::release()`.
 6. `feat(config): conditional MAX_JPEG_SIZE per build target` — Update `Config.h` with build-flag-conditional `MAX_JPEG_SIZE`.
-7. `feat(build): add wokwi_ci and hardware_real envs` — Add `[env:esp32s3_wokwi_ci]` and `[env:esp32s3_hardware_real]` to `platformio.ini`.
+7. `feat(build): add wokwi and realhw envs` — Add a `[base]` shared-config section plus `[env:wokwi]` (with `-Werror`) and `[env:realhw]` to `platformio.ini`.
 8. `test(camera): add CameraHandler unit tests` — Unity host tests for mock capture, interface contract, build-flag config.
 9. `test(e2e): add camera simulation boot test` — E2E test verifying `CAMERA_SIMULATED` telemetry on Wokwi boot.
 

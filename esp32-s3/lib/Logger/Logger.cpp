@@ -92,11 +92,15 @@ void log(LogLevel level, const char* tag, const char* fmt, ...) {
 #endif
 
 #if LOG_ENABLE_FILE
+    // File logging is best-effort / lossy: if SD isn't ready, a flush is in
+    // progress, the mutex can't be taken within 10 ms, or the ring buffer lacks
+    // room for the whole line, the entry is silently dropped rather than blocking
+    // the caller or partially writing. Serial output above is unaffected.
     if (s_sd_ready && !s_is_flushing && s_ring_buffer.mutex) {
         if (xSemaphoreTake(s_ring_buffer.mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
             size_t available = (s_ring_buffer.head - s_ring_buffer.tail + LOG_RING_BUFFER_SIZE) % LOG_RING_BUFFER_SIZE;
             size_t free_space = LOG_RING_BUFFER_SIZE - available - 1;
-            
+
             if (free_space >= static_cast<size_t>(len)) {
                 for (int i = 0; i < len; ++i) {
                     s_ring_buffer.data[s_ring_buffer.head] = json_line[static_cast<size_t>(i)];

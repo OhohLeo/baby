@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <SD.h>
 #include <SPI.h>
+#include <unity.h>
 #include "Config.h"
 
 static const uint8_t TEST_JPEG[] = {
@@ -9,81 +10,53 @@ static const uint8_t TEST_JPEG[] = {
 };
 
 void testSDInit() {
-    Serial.println("=== TEST: SD Card Initialization ===");
     bool result = SD.begin(cfg::SpiPins::SPI_CS);
-    if (result) {
-        Serial.println("[PASS] SD card initialized successfully");
-        uint8_t cardType = SD.cardType();
-        if (cardType != CARD_NONE) {
-            Serial.printf("[PASS] Card type detected: %u\n", cardType);
-        } else {
-            Serial.println("[WARN] No card type detected");
-        }
-    } else {
-        Serial.println("[FAIL] SD card initialization failed");
-    }
+    TEST_ASSERT_TRUE(result);
 }
 
 void testFileWrite() {
-    Serial.println("\n=== TEST: File Write ===");
     File file = SD.open("/test_img.jpg", FILE_WRITE);
-    if (!file) {
-        Serial.println("[FAIL] Cannot open file for writing");
-        return;
-    }
+    TEST_ASSERT_TRUE(file);
     size_t written = file.write(TEST_JPEG, sizeof(TEST_JPEG));
     file.close();
-    if (written == sizeof(TEST_JPEG)) {
-        Serial.printf("[PASS] File written: %zu bytes\n", written);
-    } else {
-        Serial.printf("[FAIL] Partial write: %zu/%zu bytes\n", written, sizeof(TEST_JPEG));
-    }
+    TEST_ASSERT_EQUAL(sizeof(TEST_JPEG), written);
 }
 
 void testFileRead() {
-    Serial.println("\n=== TEST: File Read ===");
     File file = SD.open("/test_img.jpg");
-    if (!file) {
-        Serial.println("[FAIL] Cannot open file for reading");
-        return;
-    }
+    TEST_ASSERT_TRUE(file);
     size_t size = file.size();
     file.close();
-    if (size == sizeof(TEST_JPEG)) {
-        Serial.printf("[PASS] File size matches: %zu bytes\n", size);
-    } else {
-        Serial.printf("[FAIL] File size mismatch: %zu (expected %zu)\n", size, sizeof(TEST_JPEG));
-    }
+    TEST_ASSERT_EQUAL(sizeof(TEST_JPEG), size);
 }
 
 void testInvalidPath() {
-    Serial.println("\n=== TEST: Invalid Path Handling ===");
+    // SD.open(FILE_WRITE) does not create missing parent directories, so a write
+    // under a nonexistent directory must fail to open.
     File file = SD.open("/nonexistent_dir/test.jpg", FILE_WRITE);
-    if (!file) {
-        Serial.println("[PASS] Correctly rejected invalid path");
-    } else {
+    bool opened = static_cast<bool>(file);
+    if (opened) {
         file.close();
-        Serial.println("[WARN] Accepted invalid path (directory may have been created)");
+        SD.remove("/nonexistent_dir/test.jpg");
     }
+    TEST_ASSERT_FALSE(opened);
 }
+
+void setUp(void) {}
+void tearDown(void) {}
 
 void setup() {
     Serial.begin(115200);
     delay(1000);
-    Serial.println("\n========================================");
-    Serial.println("SD Card Operations Test Suite");
-    Serial.println("========================================\n");
 
-    testSDInit();
-    testFileWrite();
-    testFileRead();
-    testInvalidPath();
-
-    Serial.println("\n========================================");
-    Serial.println("Tests complete");
-    Serial.println("========================================");
+    UNITY_BEGIN();
+    RUN_TEST(testSDInit);
+    RUN_TEST(testFileWrite);
+    RUN_TEST(testFileRead);
+    RUN_TEST(testInvalidPath);
+    UNITY_END();
 }
 
 void loop() {
-    delay(10000);
+    delay(1000);
 }

@@ -16,10 +16,8 @@ enum ButtonPins : uint8_t {
     BUTTON = 4,
 };
 
-enum Timing : uint32_t {
-    SD_INIT_RETRY_COUNT = 3,
-    SD_INIT_RETRY_DELAY_MS = 200,
-};
+constexpr uint32_t SD_INIT_RETRY_COUNT = 3;
+constexpr uint32_t SD_INIT_RETRY_DELAY_MS = 200;
 
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
 constexpr size_t MAX_JPEG_SIZE = 262144;

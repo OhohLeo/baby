@@ -9,12 +9,18 @@ success() { echo -e "\033[1;32m[PASS]\033[0m $*"; }
 error() { echo -e "\033[1;31m[FAIL]\033[0m $*" >&2; }
 
 build() {
+    local env="${1:-}"
+    local env_flag=""
+    if [[ -n "$env" ]]; then
+        env_flag="-e $env"
+    fi
+
     info "Building main firmware..."
-    pio run -d "$SCRIPT_DIR"
+    pio run -d "$SCRIPT_DIR" $env_flag
     success "Main firmware built"
 
     info "Building test suites..."
-    pio test -d "$SCRIPT_DIR" --without-testing --without-uploading
+    pio test -d "$SCRIPT_DIR" $env_flag --without-testing --without-uploading
     success "All test suites compiled"
 }
 
@@ -52,19 +58,20 @@ all() {
 }
 
 case "$MODE" in
-    build) build ;;
+    build) build "${2:-}" ;;
     run) run ;;
     lint) lint ;;
     e2e) e2e ;;
     all) all ;;
     *)
         error "Unknown mode: $MODE"
-        echo "Usage: $0 {build|run|lint|e2e|all}"
+        echo "Usage: $0 {build|run|lint|e2e|all} [env]"
         echo "  build - Compile firmware and tests (default)"
         echo "  run   - Upload firmware to hardware"
         echo "  lint  - Run static analysis (fail on HIGH defects)"
         echo "  e2e   - Run E2E tests via Wokwi CLI"
         echo "  all   - Build + lint (full CI gate)"
+        echo "  [env] - Optional environment (wokwi or realhw)"
         exit 1
         ;;
 esac

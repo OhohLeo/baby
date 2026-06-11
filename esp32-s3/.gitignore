@@ -1,5 +1,8 @@
 .pio
 
+# Vendored Arduino-ESP32 core / example projects (reference only, not built)
+examples/
+
 # Python / pytest artifacts (E2E harness)
 __pycache__/
 *.pyc

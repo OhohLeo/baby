@@ -47,7 +47,7 @@ void deinitWatchdogIfActive() {
 
 void capturePhoto() {
     if (!storage::initStorage()) {
-        LOG_ERROR(TAG_STRG, "[ERROR] SD init failed");
+        LOG_ERROR(TAG_STRG, "SD init failed");
     } else {
 #if LOG_ENABLE_FILE
         logger::start();
@@ -57,7 +57,7 @@ void capturePhoto() {
 
         camera::CaptureResult result = camera::capture();
         if (!result.valid) {
-            LOG_ERROR(TAG_CAM, "[ERROR] Capture failed");
+            LOG_ERROR(TAG_CAM, "Capture failed");
             return;
         }
 
@@ -65,7 +65,7 @@ void capturePhoto() {
         if (success) {
             LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), result.length);
         } else {
-            LOG_ERROR(TAG_CAM, "[ERROR] Photo save failed");
+            LOG_ERROR(TAG_CAM, "Photo save failed");
         }
 
         camera::release();

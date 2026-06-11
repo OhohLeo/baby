@@ -33,7 +33,7 @@ camera_fb_t* current_fb = nullptr;
 namespace camera_real {
 
 auto init() -> bool {
-    camera_config_t config;
+    camera_config_t config = {};  // zero-init so unset fields (grab_mode, etc.) are defined
     config.ledc_channel = LEDC_CHANNEL_0;
     config.ledc_timer = LEDC_TIMER_0;
     config.pin_d0 = Y2_GPIO_NUM;

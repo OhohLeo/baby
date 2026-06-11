@@ -1,78 +1,50 @@
 #include <Arduino.h>
-
-#include <cstdio>
-
+#include <unity.h>
 #include "CameraHandler.h"
 #include "Config.h"
 
 void testMaxJpegSize() {
-    Serial.println("\n=== Test: MAX_JPEG_SIZE Configuration ===");
-
-    Serial.printf("MAX_JPEG_SIZE: %zu bytes\n", cfg::MAX_JPEG_SIZE);
-
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
-    if (cfg::MAX_JPEG_SIZE == 262144) {
-        Serial.println("[PASS] MAX_JPEG_SIZE is 256 KB for real camera");
-    } else {
-        Serial.printf("[FAIL] MAX_JPEG_SIZE is %zu, expected 262144 for real camera\n",
-                      cfg::MAX_JPEG_SIZE);
-    }
+    TEST_ASSERT_EQUAL(262144, cfg::MAX_JPEG_SIZE);
 #else
-    if (cfg::MAX_JPEG_SIZE == 4096) {
-        Serial.println("[PASS] MAX_JPEG_SIZE is 4 KB for mock/simulation");
-    } else {
-        Serial.printf("[FAIL] MAX_JPEG_SIZE is %zu, expected 4096 for mock/simulation\n",
-                      cfg::MAX_JPEG_SIZE);
-    }
+    TEST_ASSERT_EQUAL(4096, cfg::MAX_JPEG_SIZE);
 #endif
 }
 
 void testCameraSensorFlag() {
-    Serial.println("\n=== Test: CAMERA_SENSOR Flag ===");
-
-#if defined(CAMERA_SENSOR)
-#if CAMERA_SENSOR == WOKWI_SIMULATION
-    Serial.println("[PASS] CAMERA_SENSOR is WOKWI_SIMULATION");
-#elif CAMERA_SENSOR == OV2640
-    Serial.println("[PASS] CAMERA_SENSOR is OV2640");
-#elif CAMERA_SENSOR == OV5640
-    Serial.println("[PASS] CAMERA_SENSOR is OV5640");
+    // Verify the compiled CAMERA_SENSOR flag selects the matching backend by
+    // checking the profile name it reports, rather than asserting a constant.
+    camera::init();
+    const char* name = camera::profileName();
+    TEST_ASSERT_NOT_NULL(name);
+#if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
+#if CAMERA_SENSOR == OV5640
+    TEST_ASSERT_EQUAL_STRING("OV5640", name);
 #else
-    Serial.println("[FAIL] CAMERA_SENSOR has unexpected value");
+    TEST_ASSERT_EQUAL_STRING("OV2640", name);
 #endif
 #else
-    Serial.println("[PASS] CAMERA_SENSOR is not defined (default mock)");
+    TEST_ASSERT_EQUAL_STRING("SIMULATED", name);
 #endif
 }
 
 void testCaptureResultSize() {
-    Serial.println("\n=== Test: CaptureResult Struct Size ===");
-
-    Serial.printf("sizeof(CaptureResult): %zu bytes\n", sizeof(camera::CaptureResult));
-    if (sizeof(camera::CaptureResult) <= 16) {
-        Serial.println("[PASS] CaptureResult size is reasonable");
-    } else {
-        Serial.println("[FAIL] CaptureResult size is unexpectedly large");
-    }
+    TEST_ASSERT_LESS_OR_EQUAL(16, sizeof(camera::CaptureResult));
 }
+
+void setUp(void) {}
+void tearDown(void) {}
 
 void setup() {
     Serial.begin(115200);
-    while (!Serial) {
-        delay(10);
-    }
+    while (!Serial) delay(10);
+    delay(1000);
 
-    Serial.println("\n========================================");
-    Serial.println("Camera Config Unit Tests");
-    Serial.println("========================================");
-
-    testMaxJpegSize();
-    testCameraSensorFlag();
-    testCaptureResultSize();
-
-    Serial.println("\n========================================");
-    Serial.println("All tests completed");
-    Serial.println("========================================");
+    UNITY_BEGIN();
+    RUN_TEST(testMaxJpegSize);
+    RUN_TEST(testCameraSensorFlag);
+    RUN_TEST(testCaptureResultSize);
+    UNITY_END();
 }
 
 void loop() {

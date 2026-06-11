@@ -1,5 +1,7 @@
 #include "CameraHandler.h"
 
+// Select the backend implementation at compile time, then alias it as `impl` so
+// the public dispatch below stays free of repeated #if ladders.
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
 namespace camera_real {
 auto init() -> bool;
@@ -7,6 +9,7 @@ auto capture() -> camera::CaptureResult;
 auto release() -> void;
 auto profileName() -> const char*;
 }
+namespace impl = camera_real;
 #else
 namespace camera_mock {
 auto init() -> bool;
@@ -14,40 +17,17 @@ auto capture() -> camera::CaptureResult;
 auto release() -> void;
 auto profileName() -> const char*;
 }
+namespace impl = camera_mock;
 #endif
 
 namespace camera {
 
-auto init() -> bool {
-#if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
-    return camera_real::init();
-#else
-    return camera_mock::init();
-#endif
-}
+auto init() -> bool { return impl::init(); }
 
-auto capture() -> CaptureResult {
-#if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
-    return camera_real::capture();
-#else
-    return camera_mock::capture();
-#endif
-}
+auto capture() -> CaptureResult { return impl::capture(); }
 
-auto release() -> void {
-#if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
-    camera_real::release();
-#else
-    camera_mock::release();
-#endif
-}
+auto release() -> void { impl::release(); }
 
-auto profileName() -> const char* {
-#if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
-    return camera_real::profileName();
-#else
-    return camera_mock::profileName();
-#endif
-}
+auto profileName() -> const char* { return impl::profileName(); }
 
 }
