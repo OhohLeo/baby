@@ -1,0 +1,5 @@
+name: missing_sd_boot
+version: 1
+
+steps:
+  - wait-serial: 'Setup complete'

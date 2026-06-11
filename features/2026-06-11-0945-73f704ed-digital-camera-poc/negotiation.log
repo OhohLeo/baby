@@ -1,0 +1,6 @@
+implemented: feat(esp32): add Config.h for pin definitions — SPI pins (MISO=13, MOSI=11, SCK=12, CS=10), button GPIO 4, debounce/timing constants
+implemented: feat(esp32): add Storage.h/Storage.cpp for SD card ops — SPI init with 3x retry, saveFile with byte-count verification, error logging
+implemented: feat(esp32): add main.ino with button logic — non-blocking debounce (falling edge), RTC timestamp filenames, mock JPEG in Flash, isWriting state flag
+implemented: test(esp32): validate SD card ops in Wokwi — diagram.json updated with SD card + button, test_sd_card.cpp validates init/write/read/errors
+implemented: test(esp32): validate button debouncing — test_button.cpp validates debounce logic and loop timing (<1ms)
+implemented: docs(esp32): update Wokwi config — documented hardware setup, pin connections, validation results, and test sketches

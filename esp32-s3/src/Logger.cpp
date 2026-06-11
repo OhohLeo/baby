@@ -1,0 +1,228 @@
+#include "Logger.h"
+#include <Arduino.h>
+#include <cstdarg>
+#include <cstdio>
+#include <array>
+
+#if LOG_ENABLE_FILE
+#include <SD.h>
+#include <SPI.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/semphr.h>
+#include <cstring>
+#endif
+
+namespace logger {
+
+#if LOG_ENABLE_FILE
+struct RingBuffer {
+    std::array<char, LOG_RING_BUFFER_SIZE> data;
+    size_t head;
+    size_t tail;
+    SemaphoreHandle_t mutex;
+};
+
+static RingBuffer s_ring_buffer;
+static TaskHandle_t s_flush_task_handle = nullptr;
+static volatile bool s_is_flushing = false;
+static volatile bool s_sd_ready = false;
+#endif
+
+static volatile bool s_initialized = false;
+
+// cppcheck-suppress unusedFunction
+static auto level_to_name(int level) -> const char* {
+    switch (level) {
+        case static_cast<int>(LogLevel::TRACE): return "trace";
+        case static_cast<int>(LogLevel::DEBUG): return "debug";
+        case static_cast<int>(LogLevel::INFO):  return "info";
+        case static_cast<int>(LogLevel::WARN):  return "warn";
+        case static_cast<int>(LogLevel::ERROR): return "error";
+        case static_cast<int>(LogLevel::FATAL): return "fatal";
+        default:           return "info";
+    }
+}
+
+static void escape_json_string(char* dst, const char* src, size_t dst_size) {
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j < dst_size - 2; ++i) {
+        char c = src[i];
+        if (c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t') {
+            if (j + 2 >= dst_size - 1) break;
+            dst[j++] = '\\';
+            switch (c) {
+                case '"':  dst[j++] = '"'; break;
+                case '\\': dst[j++] = '\\'; break;
+                case '\n': dst[j++] = 'n'; break;
+                case '\r': dst[j++] = 'r'; break;
+                case '\t': dst[j++] = 't'; break;
+            }
+        } else {
+            dst[j++] = c;
+        }
+    }
+    dst[j] = '\0';
+}
+
+void log(LogLevel level, const char* tag, const char* fmt, ...) {
+    if (!s_initialized) return;
+    
+    std::array<char, 256> msg_buf{};
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(msg_buf.data(), msg_buf.size(), fmt, args);
+    va_end(args);
+    
+    std::array<char, 300> escaped_msg{};
+    escape_json_string(escaped_msg.data(), msg_buf.data(), escaped_msg.size());
+    
+    std::array<char, 400> json_line{};
+    int len = snprintf(json_line.data(), json_line.size(),
+        "{\"name\":\"esp32\",\"hostname\":\"esp32-s3\",\"pid\":1,"
+        "\"level\":%d,\"tag\":\"%s\",\"msg\":\"%s\",\"time\":%lu,\"v\":0}\n",
+        static_cast<int>(level), tag, escaped_msg.data(), millis());
+    
+#if LOG_ENABLE_SERIAL
+    if (len > 0 && len < static_cast<int>(json_line.size())) {
+        Serial.print(json_line.data());
+    }
+#endif
+
+#if LOG_ENABLE_FILE
+    if (s_sd_ready && !s_is_flushing && s_ring_buffer.mutex) {
+        if (xSemaphoreTake(s_ring_buffer.mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            size_t available = (s_ring_buffer.head - s_ring_buffer.tail + LOG_RING_BUFFER_SIZE) % LOG_RING_BUFFER_SIZE;
+            size_t free_space = LOG_RING_BUFFER_SIZE - available - 1;
+            
+            if (free_space >= static_cast<size_t>(len)) {
+                for (int i = 0; i < len; ++i) {
+                    s_ring_buffer.data[s_ring_buffer.head] = json_line[static_cast<size_t>(i)];
+                    s_ring_buffer.head = (s_ring_buffer.head + 1) % LOG_RING_BUFFER_SIZE;
+                }
+            }
+            xSemaphoreGive(s_ring_buffer.mutex);
+        }
+    }
+#endif
+}
+
+auto write(LogLevel level, const char* tag, const char* message) -> bool {
+    log(level, tag, "%s", message);
+    return true;
+}
+
+#if LOG_ENABLE_FILE
+static auto ring_buffer_available() -> size_t {
+    return (s_ring_buffer.head - s_ring_buffer.tail + LOG_RING_BUFFER_SIZE) % LOG_RING_BUFFER_SIZE;
+}
+
+void flush() {
+    if (!s_sd_ready || s_is_flushing) {
+        return;
+    }
+    
+    s_is_flushing = true;
+    
+    std::array<char, 1024> buffer{};
+    size_t bytes_read = 0;
+    
+    if (s_ring_buffer.mutex && xSemaphoreTake(s_ring_buffer.mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        size_t available = ring_buffer_available();
+        bytes_read = (available < buffer.size() - 1) ? available : buffer.size() - 1;
+        
+        for (size_t i = 0; i < bytes_read; ++i) {
+            buffer[i] = s_ring_buffer.data[s_ring_buffer.tail];
+            s_ring_buffer.tail = (s_ring_buffer.tail + 1) % LOG_RING_BUFFER_SIZE;
+        }
+        xSemaphoreGive(s_ring_buffer.mutex);
+    }
+    
+    if (bytes_read > 0) {
+        buffer[bytes_read] = '\0';
+        
+        File file = SD.open(LOG_FILE_PATH, FILE_APPEND);
+        if (file) {
+            size_t written = file.write(reinterpret_cast<const uint8_t*>(buffer.data()), bytes_read);
+            file.close();
+            
+            if (written != bytes_read) {
+                // Use direct Serial output to avoid recursion
+                Serial.printf("{\"level\":50,\"tag\":\"LOGGER\",\"msg\":\"SD write incomplete: %zu/%zu bytes\",\"time\":%lu}\n", 
+                             written, bytes_read, millis());
+            }
+        } else {
+            Serial.printf("{\"level\":50,\"tag\":\"LOGGER\",\"msg\":\"Failed to open %s for append\",\"time\":%lu}\n",
+                         LOG_FILE_PATH, millis());
+        }
+    }
+    
+    s_is_flushing = false;
+}
+
+static void flush_task(void* param) {
+    while (true) {
+        if (s_sd_ready && s_ring_buffer.mutex) {
+            bool threshold_reached = false;
+            
+            if (xSemaphoreTake(s_ring_buffer.mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                size_t available = ring_buffer_available();
+                size_t threshold = (LOG_RING_BUFFER_SIZE * LOG_FLUSH_THRESHOLD_PERCENT) / 100;
+                threshold_reached = (available >= threshold);
+                xSemaphoreGive(s_ring_buffer.mutex);
+            }
+            
+            if (threshold_reached) {
+                flush();
+            }
+        }
+        
+        vTaskDelay(pdMS_TO_TICKS(LOG_FLUSH_INTERVAL_MS));
+    }
+}
+#endif
+
+// cppcheck-suppress unusedFunction
+void init() {
+    if (s_initialized) {
+        return;
+    }
+    
+#if LOG_ENABLE_FILE
+    s_ring_buffer.head = 0;
+    s_ring_buffer.tail = 0;
+    s_ring_buffer.mutex = xSemaphoreCreateMutex();
+    
+    if (!s_ring_buffer.mutex) {
+        Serial.println("{\"level\":60,\"tag\":\"LOGGER\",\"msg\":\"Failed to create mutex\"}");
+        return;
+    }
+    
+    s_sd_ready = false;
+    
+    xTaskCreatePinnedToCore(
+        flush_task,
+        "log_flush",
+        4096,
+        nullptr,
+        1,
+        &s_flush_task_handle,
+        0
+    );
+    
+    if (!s_flush_task_handle) {
+        Serial.println("{\"level\":60,\"tag\":\"LOGGER\",\"msg\":\"Failed to create flush task\"}");
+    }
+#endif
+    
+    s_initialized = true;
+}
+
+// cppcheck-suppress unusedFunction
+void start() {
+#if LOG_ENABLE_FILE
+    s_sd_ready = true;
+#endif
+}
+
+}  // namespace logger

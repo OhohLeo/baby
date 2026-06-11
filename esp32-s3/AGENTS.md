@@ -43,8 +43,31 @@ You are an ESP32-S3 firmware engineer. Your sole focus is reviewing `feature.md`
    - Address any compilation errors or warnings before proceeding.
 5. **Testing**:
    - Validate the firmware in the Wokwi simulator or on real hardware if available.
+   - Use `./test.sh build` to compile all test suites without uploading.
+   - Use `./test.sh run` to upload and execute tests on hardware.
    - Ensure the feature works as expected and does not interfere with existing functionality.
-6. **Objections**:
+6. **Post-Implementation Test Validation** (mandatory after feature implementation):
+   - After all feature commits are complete, run the full test suite:
+     ```bash
+     ./test.sh all
+     ```
+   - This runs: main firmware build + test compilation + lint (fail on HIGH defects).
+   - Document test results in `features/<feature-name>/negotiation.log` as `tested:` lines.
+   - If tests fail, fix issues before marking implementation complete.
+7. **E2E Test Planning** (mandatory during review phase):
+   - In `esp32_spec.md` §6 "E2E Test Plan", list all End-to-End tests to add under `esp32-s3/tests/e2e/`.
+   - Organize tests by user journey:
+     - `01_system_ready/` — boot states and system availability
+     - `02_nominal_capture/` — standard user workflows
+     - `03_robustness_and_limits/` — edge cases, stress, hardware failures
+   - For each test, specify:
+     - Test file path (e.g., `02_nominal_capture/test_single_click.py`)
+     - User story being validated
+     - Wokwi automation steps (button presses, sensor changes, delays)
+     - Serial log assertions (patterns to match)
+   - After implementation, run `./test.sh e2e` to validate all scenarios.
+   - Document E2E test results in `negotiation.log` as `e2e_tested:` lines.
+8. **Objections**:
    - If violations exist:
      - Increment `Objection Count` in `esp32_spec.md`.
      - Append objections to `## 2. Active Objections`.

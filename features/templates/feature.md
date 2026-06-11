@@ -1,8 +1,8 @@
 ---
-id: feat-2026-06-07-2152-db8c5f6a
-title: Display firmware & hardware revisions in the middle of the screen using React Native Paper
+id: feat-$(python3 -c "import uuid; print(uuid.uuid4())")
+title: 
 status: under_review   # under_review | objection_raised | agreed | validated | blocked
-created: 2026-06-07
+created: $(date +%Y-%m-%d)
 ---
 
 # Feature:

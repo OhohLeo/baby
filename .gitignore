@@ -6,6 +6,7 @@
 # --- ESP32 / PlatformIO ---
 esp32-s3/.pio/
 esp32-s3/examples
+**/*.log
 
 # --- UI / Expo / Node (ui/ also ships its own .gitignore) ---
 node_modules/
