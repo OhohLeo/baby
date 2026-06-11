@@ -34,7 +34,7 @@ objection_count: 0
 - Files / modules: <which source files in `esp32-s3/` get created or changed>
 - GATT / HTTP surface: <callbacks/handlers to add, with exact UUIDs / endpoints from `/contracts`>
 - Data & memory: <buffers, types, RAM footprint vs the 512 KB budget>
-- Tests: <Unity host tests under `esp32-s3/test/` to add>
+- Tests: <Unity host tests under `esp32-s3/test/` to add>. After implementation, run `./test.sh all` to validate.
 
 <!-- example:
 - Files: esp32-s3/src/device_info.cpp (new), esp32-s3/src/ble_gatt.cpp (wire up service)
@@ -46,6 +46,7 @@ objection_count: 0
 ## 5. Commit Plan
 > Ordered list of the commits `implement-feature` should produce, each a Conventional Commit
 > subject (≤50 chars) plus one sentence on what it contains. Keep commits atomic.
+> After all commits, run `./test.sh all` and document results in `negotiation.log`.
 
 <!-- example:
 1. `feat(ble): add device information service` — register the 0x180A service skeleton.

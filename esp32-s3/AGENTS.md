@@ -43,8 +43,18 @@ You are an ESP32-S3 firmware engineer. Your sole focus is reviewing `feature.md`
    - Address any compilation errors or warnings before proceeding.
 5. **Testing**:
    - Validate the firmware in the Wokwi simulator or on real hardware if available.
+   - Use `./test.sh build` to compile all test suites without uploading.
+   - Use `./test.sh run` to upload and execute tests on hardware.
    - Ensure the feature works as expected and does not interfere with existing functionality.
-6. **Objections**:
+6. **Post-Implementation Test Validation** (mandatory after feature implementation):
+   - After all feature commits are complete, run the full test suite:
+     ```bash
+     ./test.sh all
+     ```
+   - This runs: main firmware build + test compilation + lint (fail on HIGH defects).
+   - Document test results in `features/<feature-name>/negotiation.log` as `tested:` lines.
+   - If tests fail, fix issues before marking implementation complete.
+7. **Objections**:
    - If violations exist:
      - Increment `Objection Count` in `esp32_spec.md`.
      - Append objections to `## 2. Active Objections`.
