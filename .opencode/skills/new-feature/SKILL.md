@@ -31,27 +31,36 @@ domain agent authors its own spec.
    Then append `-<slug>` to form the full branch name. The `<slug>` is a few short, concise,
    kebab-case words that remind what the feature targets (not a full sentence),
    e.g. `features/2026-06-07-1430-a1b2c3d4-temp-monitor`.
-2. **`main` scaffolds the blackboard files it owns.** Create the feature directory
-   `features/<feature-name>/` (where `<feature-name>` is the kebab-cased slug) and author
-   `features/<feature-name>/feature.md`, using `features/templates/feature.md` as **inspiration**
-   (read it for structure, then write a fresh file tailored to this feature rather than copying
-   verbatim).
+2. **`main` scaffolds the blackboard files it owns.** The feature directory name **matches the branch name** — it includes the full `{YYYY-MM-DD-HHmm}-<short-uuid>-<slug>` prefix, not just the slug. Create the directory `features/<branch-name>/` (e.g., `features/2026-06-07-1430-a1b2c3d4-temp-monitor/`) and author `features/<branch-name>/feature.md`, using `features/templates/feature.md` as **inspiration** (read it for structure, then write a fresh file tailored to this feature rather than copying verbatim).
+
+   **`feature.md` contains high-level requirements only** — what the feature does, not how:
+   - User-facing behavior (e.g., "device wakes on button press")
+   - Data formats and naming conventions (e.g., "photo files named `photo_<N>.jpg`")
+   - Error handling requirements (e.g., "log failures, proceed gracefully")
+   - Acceptance criteria
+
+   **`feature.md` must NOT contain technical details** — these belong in `esp32_spec.md` / `ui_spec.md`:
+   - GPIO pin numbers, memory types, or hardware attributes
+   - API function names, code snippets, or execution flow diagrams
+   - Baud rates, timeouts, or other low-level constants
+   - Implementation-specific details (e.g., RTC memory layout, watchdog handling)
 
    Do **not** create `esp32_spec.md` / `ui_spec.md` here — those are authored by their owning
    agents in step 5. Do **not** create `negotiation.log` here either — it belongs to the
    implementation phase (see Ownership) and is created/appended only then.
-3. Fill `features/<feature-name>/feature.md` frontmatter (`id`, `title`, `created`) and set `status: under_review`.
+3. Fill `features/<branch-name>/feature.md` frontmatter (`id`, `title`, `created`) and set `status: under_review`.
+   The `id` field must match the branch name (e.g., `2026-06-07-1430-a1b2c3d4-temp-monitor`).
 4. **`main`/`@feature` define the contract.** Invoke `@feature` to draft §2 *Shared Contract* in
-   `feature.md`. If the draft requires new or changed contract definitions, edit the files under
-   `/contracts` (HTTP: `contracts/http/openapi.yaml`; BLE: `contracts/ble/gatt-profile.yaml`),
-   then **lint them before continuing** (see below). `feature.md` + `/contracts` are now the
-   single source of truth both domain agents build against.
+    `features/<branch-name>/feature.md`. If the draft requires new or changed contract definitions, edit the files under
+    `/contracts` (HTTP: `contracts/http/openapi.yaml`; BLE: `contracts/ble/gatt-profile.yaml`),
+    then **lint them before continuing** (see below). `feature.md` + `/contracts` are now the
+    single source of truth both domain agents build against.
 5. **Domain agents author their specs from `feature.md`.** Invoke `@esp32` and `@ui` (in
-   parallel — they review independently):
-   - `@esp32` authors `features/<feature-name>/esp32_spec.md` from `feature.md` + `/contracts`,
-     validating device-side feasibility (memory/power/hardware) and the §1 *Verdict*.
-   - `@ui` authors `features/<feature-name>/ui_spec.md` from `feature.md` + `/contracts`,
-     validating frontend feasibility (UX/performance/design system) and the §1 *Verdict*.
+    parallel — they review independently):
+    - `@esp32` authors `features/<branch-name>/esp32_spec.md` from `feature.md` + `/contracts`,
+      validating device-side feasibility (memory/power/hardware) and the §1 *Verdict*.
+    - `@ui` authors `features/<branch-name>/ui_spec.md` from `feature.md` + `/contracts`,
+      validating frontend feasibility (UX/performance/design system) and the §1 *Verdict*.
 
    Each spec includes the §4 *Implementation Plan* and §5 *Commit Plan* headers as empty
    placeholders — the owning agent fills them only once negotiation reaches agreement.
