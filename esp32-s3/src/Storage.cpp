@@ -5,7 +5,7 @@
 #include <SD.h>
 #include <SPI.h>
 
-bool storage::initStorage() {
+auto storage::initStorage() -> bool {
     for (uint8_t attempt = 1; attempt <= cfg::SD_INIT_RETRY_COUNT; ++attempt) {
         Serial.printf("[%lu] [INFO] SD init attempt %u/%u\n", millis(), attempt, cfg::SD_INIT_RETRY_COUNT);
         if (SD.begin(cfg::SpiPins::SPI_CS)) {
@@ -21,7 +21,7 @@ bool storage::initStorage() {
     return false;
 }
 
-bool storage::saveFile(const char* path, const uint8_t* buf, size_t len) {
+auto storage::saveFile(const char* path, const uint8_t* buf, size_t len) -> bool {
     if (!buf || len == 0) {
         Serial.printf("[%lu] [ERROR] saveFile: invalid buffer (buf=%p, len=%zu)\n", millis(), buf, len);
         return false;

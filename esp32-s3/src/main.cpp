@@ -1,5 +1,6 @@
 #include <Arduino.h>
-#include <time.h>
+#include <ctime>
+#include <array>
 #include "Config.h"
 #include "Storage.h"
 
@@ -48,16 +49,14 @@ void handleButtonPress() {
                 isWriting = true;
                 Serial.printf("[%lu] [INFO] Button disabled during write\n", millis());
 
-                char filename[cfg::FILENAME_BUF_SIZE];
-                generateFilename(filename, sizeof(filename));
-                Serial.printf("[%lu] [INFO] Generating filename: %s\n", millis(), filename);
+                std::array<char, cfg::FILENAME_BUF_SIZE> filename{};
+                generateFilename(filename.data(), filename.size());
+                Serial.printf("[%lu] [INFO] Generating filename: %s\n", millis(), filename.data());
 
-                bool success = storage::saveFile(filename, MOCK_JPEG, sizeof(MOCK_JPEG));
-                if (success) {
-                    Serial.printf("[%lu] [INFO] Photo saved successfully\n", millis());
-                } else {
-                    Serial.printf("[%lu] [ERROR] Photo save failed\n", millis());
-                }
+                bool success = storage::saveFile(filename.data(), MOCK_JPEG, sizeof(MOCK_JPEG));
+                const char* level = success ? "INFO" : "ERROR";
+                const char* msg = success ? "Photo saved successfully" : "Photo save failed";
+                Serial.printf("[%lu] [%s] %s\n", millis(), level, msg);
 
                 isWriting = false;
                 Serial.printf("[%lu] [INFO] Button re-enabled\n", millis());
