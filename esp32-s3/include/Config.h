@@ -21,10 +21,13 @@ enum Timing : uint32_t {
     SD_INIT_RETRY_DELAY_MS = 200,
 };
 
-enum Storage : size_t {
-    MAX_JPEG_SIZE = 4096,
-    FILENAME_BUF_SIZE = 32,
-};
+#if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
+constexpr size_t MAX_JPEG_SIZE = 262144;
+#else
+constexpr size_t MAX_JPEG_SIZE = 4096;
+#endif
+
+constexpr size_t FILENAME_BUF_SIZE = 32;
 
 // Directory on the SD card where captured photos are stored. Created on demand
 // by the storage layer (SD.open does not auto-create parent directories).
