@@ -2,23 +2,23 @@
 
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
 namespace camera_real {
-bool init();
-camera::CaptureResult capture();
-void release();
-const char* profileName();
+auto init() -> bool;
+auto capture() -> camera::CaptureResult;
+auto release() -> void;
+auto profileName() -> const char*;
 }
 #else
 namespace camera_mock {
-bool init();
-camera::CaptureResult capture();
-void release();
-const char* profileName();
+auto init() -> bool;
+auto capture() -> camera::CaptureResult;
+auto release() -> void;
+auto profileName() -> const char*;
 }
 #endif
 
 namespace camera {
 
-bool init() {
+auto init() -> bool {
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
     return camera_real::init();
 #else
@@ -26,7 +26,7 @@ bool init() {
 #endif
 }
 
-CaptureResult capture() {
+auto capture() -> CaptureResult {
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
     return camera_real::capture();
 #else
@@ -34,7 +34,7 @@ CaptureResult capture() {
 #endif
 }
 
-void release() {
+auto release() -> void {
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
     camera_real::release();
 #else
@@ -42,7 +42,7 @@ void release() {
 #endif
 }
 
-const char* profileName() {
+auto profileName() -> const char* {
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
     return camera_real::profileName();
 #else

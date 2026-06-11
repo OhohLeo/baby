@@ -29,6 +29,7 @@ void initLogger() {
     LOG_INFO(TAG_SYS, "Logger initialized");
 }
 
+// cppcheck-suppress unusedFunction
 void configureExt1Wakeup() {
     rtc_gpio_pullup_en(BUTTON_GPIO);
     rtc_gpio_pulldown_dis(BUTTON_GPIO);
@@ -36,6 +37,7 @@ void configureExt1Wakeup() {
     LOG_INFO(TAG_SYS, "EXT1 wakeup configured on GPIO %u", cfg::ButtonPins::BUTTON);
 }
 
+// cppcheck-suppress unusedFunction
 void deinitWatchdogIfActive() {
     esp_err_t err = esp_task_wdt_deinit();
     if (err == ESP_OK) {

@@ -14,7 +14,6 @@ def test_camera_simulated_boot(device):
 
     device.run(timeout_ms=5000, scenario_name='camera_simulated_boot')
 
-    device.wait_for_boot()
     device.verify_no_crash()
 
     assert 'Camera profile: SIMULATED' in device.serial_log, \

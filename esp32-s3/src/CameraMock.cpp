@@ -17,20 +17,24 @@ static const uint8_t MOCK_JPEG[] = {
 
 namespace camera_mock {
 
-bool init() {
+// cppcheck-suppress unusedFunction
+auto init() -> bool {
     LOG_INFO(TAG_CAM, "Camera profile: SIMULATED");
     return true;
 }
 
-camera::CaptureResult capture() {
+// cppcheck-suppress unusedFunction
+auto capture() -> camera::CaptureResult {
     LOG_INFO(TAG_CAM, "Photo captured successfully! Simulated size: %zu bytes", sizeof(MOCK_JPEG));
     return {MOCK_JPEG, sizeof(MOCK_JPEG), true};
 }
 
-void release() {
+// cppcheck-suppress unusedFunction
+auto release() -> void {
 }
 
-const char* profileName() {
+// cppcheck-suppress unusedFunction
+auto profileName() -> const char* {
     return "SIMULATED";
 }
 

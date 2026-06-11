@@ -32,7 +32,7 @@ camera_fb_t* current_fb = nullptr;
 
 namespace camera_real {
 
-bool init() {
+auto init() -> bool {
     camera_config_t config;
     config.ledc_channel = LEDC_CHANNEL_0;
     config.ledc_timer = LEDC_TIMER_0;
@@ -69,7 +69,7 @@ bool init() {
     return true;
 }
 
-camera::CaptureResult capture() {
+auto capture() -> camera::CaptureResult {
     if (current_fb != nullptr) {
         LOG_WARNING(TAG_CAM, "Previous frame not released, releasing now");
         esp_camera_fb_return(current_fb);
@@ -86,14 +86,14 @@ camera::CaptureResult capture() {
     return {current_fb->buf, current_fb->len, true};
 }
 
-void release() {
+auto release() -> void {
     if (current_fb != nullptr) {
         esp_camera_fb_return(current_fb);
         current_fb = nullptr;
     }
 }
 
-const char* profileName() {
+auto profileName() -> const char* {
 #if CAMERA_SENSOR == OV5640
     return "OV5640";
 #else
