@@ -11,7 +11,7 @@
       }
     },
     {
-      "type": "wokwi-sd-card",
+      "type": "wokwi-microsd-card",
       "id": "sd1",
       "attrs": {}
     },
@@ -19,19 +19,18 @@
       "type": "wokwi-pushbutton",
       "id": "btn1",
       "attrs": {
-        "color": "green",
-        "normalLabel": "SHOOT"
+        "color": "green"
       }
     }
   ],
   "connections": [
     ["esp:TX", "$serialMonitor:RX", ""],
     ["esp:RX", "$serialMonitor:TX", ""],
-    ["sd1:MISO", "esp:13", "green"],
-    ["sd1:MOSI", "esp:11", "green"],
+    ["sd1:DO", "esp:13", "green"],
+    ["sd1:DI", "esp:11", "green"],
     ["sd1:SCK", "esp:12", "green"],
     ["sd1:CS", "esp:10", "green"],
-    ["sd1:VCC", "esp:3V3", "red"],
+    ["sd1:VCC", "esp:3V3.1", "red"],
     ["sd1:GND", "esp:GND.1", "black"],
     ["btn1:1.l", "esp:GND.2", "black"],
     ["btn1:2.l", "esp:4", "green"]

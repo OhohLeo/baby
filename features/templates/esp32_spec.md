@@ -53,3 +53,26 @@ objection_count: 0
 2. `feat(ble): expose firmware & hardware revisions` — add read chars 0x2A26/0x2A27.
 3. `test(ble): cover revision characteristic reads` — Unity host tests for values/properties.
 -->
+
+## 6. E2E Test Plan
+> List the End-to-End tests to add under `esp32-s3/tests/e2e/` organized by user journey.
+> Each entry must specify the test file path, the user story it validates, and the
+> Wokwi automation steps (button presses, sensor changes, serial assertions).
+> Use the existing directory structure:
+> - `01_system_ready/` — boot states and system availability
+> - `02_nominal_capture/` — standard user workflows
+> - `03_robustness_and_limits/` — edge cases, stress, hardware failures
+>
+> After implementation, run `./test.sh e2e` to validate all scenarios.
+
+<!-- example:
+### 01_system_ready/test_boot_with_sd.py
+- **User Story**: System boots with valid SD card and enters ready state.
+- **Steps**: wait-serial "Setup complete"
+- **Assertions**: "SD card initialized" in serial log
+
+### 02_nominal_capture/test_single_click.py
+- **User Story**: Single button press triggers photo capture.
+- **Steps**: wait-serial "Setup complete" → delay 1000ms → press btn1 200ms → wait-serial "Button re-enabled"
+- **Assertions**: "Button pressed", "written", "Button re-enabled" in serial log
+-->

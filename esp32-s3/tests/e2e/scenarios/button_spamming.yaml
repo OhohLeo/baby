@@ -1,0 +1,66 @@
+name: button_spamming
+version: 1
+
+steps:
+  - wait-serial: 'Setup complete'
+  - delay: 1000ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 1
+  - delay: 200ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 0
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 1
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 0
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 1
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 0
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 1
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 0
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 1
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 0
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 1
+  - delay: 50ms
+  - set-control:
+      part-id: btn1
+      control: pressed
+      value: 0
+  - wait-serial: 'Button re-enabled'

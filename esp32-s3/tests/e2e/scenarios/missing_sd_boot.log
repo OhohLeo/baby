@@ -1,0 +1,49 @@
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fce3808,len:0x370
+load:0x403c9700,len:0x900
+load:0x403cc700,len:0x2364
+entry 0x403c98ac
+[    77][I][main.cpp:81] setup(): [SYS] ESP32-S3 Digital Camera PoC starting
+[    84][I][Storage.cpp:12] initStorage(): [STRG] SD init attempt 1/3
+[    95][W][sd_diskio.cpp:174] sdCommand(): no token received
+[   202][W][sd_diskio.cpp:174] sdCommand(): no token received
+[   309][W][sd_diskio.cpp:174] sdCommand(): no token received
+[   416][E][sd_diskio.cpp:199] sdCommand(): Card Failed! cmd: 0x00
+[   422][W][sd_diskio.cpp:516] ff_sd_initialize(): GO_IDLE_STATE failed
+[   429][E][sd_diskio.cpp:806] sdcard_mount(): f_mount failed: (3) The physical drive cannot work
+[   439][W][sd_diskio.cpp:174] sdCommand(): no token received
+[   546][W][sd_diskio.cpp:174] sdCommand(): no token received
+[   652][W][sd_diskio.cpp:174] sdCommand(): no token received
+[   758][E][sd_diskio.cpp:199] sdCommand(): Card Failed! cmd: 0x00
+[   764][W][Storage.cpp:17] initStorage(): [STRG] SD init attempt 1 failed
+[   973][I][Storage.cpp:12] initStorage(): [STRG] SD init attempt 2/3
+[   983][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  1089][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  1196][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  1303][E][sd_diskio.cpp:199] sdCommand(): Card Failed! cmd: 0x00
+[  1309][W][sd_diskio.cpp:516] ff_sd_initialize(): GO_IDLE_STATE failed
+[  1317][E][sd_diskio.cpp:806] sdcard_mount(): f_mount failed: (3) The physical drive cannot work
+[  1326][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  1433][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  1539][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  1645][E][sd_diskio.cpp:199] sdCommand(): Card Failed! cmd: 0x00
+[  1651][W][Storage.cpp:17] initStorage(): [STRG] SD init attempt 2 failed
+[  1860][I][Storage.cpp:12] initStorage(): [STRG] SD init attempt 3/3
+[  1870][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  1976][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  2083][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  2190][E][sd_diskio.cpp:199] sdCommand(): Card Failed! cmd: 0x00
+[  2196][W][sd_diskio.cpp:516] ff_sd_initialize(): GO_IDLE_STATE failed
+[  2204][E][sd_diskio.cpp:806] sdcard_mount(): f_mount failed: (3) The physical drive cannot work
+[  2213][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  2320][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  2426][W][sd_diskio.cpp:174] sdCommand(): no token received
+[  2532][E][sd_diskio.cpp:199] sdCommand(): Card Failed! cmd: 0x00
+[  2538][W][Storage.cpp:17] initStorage(): [STRG] SD init attempt 3 failed
+[  2546][E][Storage.cpp:22] initStorage(): [STRG] SD card initialization failed after 3 attempts
+[  2556][E][main.cpp:86] setup(): [STRG] Storage initialization failed
+[  2564][I][main.cpp:93] setup(): [SYS] Setup complete

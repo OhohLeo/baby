@@ -44,3 +44,11 @@ Use **resume-blocked** after a human (HITL) unblocks a deadlock.
   - `<slug>` is a hyphenated description (e.g., `temp-monitor`).
 - **Ownership:** each subagent writes **only** its own file — `esp32`→`esp32_spec.md`, `ui`→`ui_spec.md`; `main`/`feature` own `feature.md`. `negotiation.log` is written by `esp32`/`ui` (`issue:` lines) and `main` (`resolved:`/`implemented:`) during implementation only.
 - **Objection format:** defined in `templates/esp32_spec.md` — `Field / Issue / Proposal / Location / Status`.
+- **Separation of Concerns**:
+  - `feature.md` must **only** contain high-level requirements (e.g., "timestamp-based filenames", "non-blocking button press detection").
+  - **All technical details** (e.g., pinouts, memory constraints, defensive programming, logging levels) must be documented in `esp32_spec.md` or `ui_spec.md`.
+
+- **Examples Section**:
+  - All `esp32_spec.md` and `ui_spec.md` files **must** include an **Examples** section listing relevant examples with descriptions and paths.
+  - The `@esp32` and `@ui` agents are responsible for populating this section during the review phase.
+  - The `@main` and `@feature` agents must ensure this section is present in the templates and enforce its inclusion in all new features.

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "author": "opencode",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-s3-devkitc-1",
+      "id": "esp",
+      "attrs": {
+        "serialInterface": "USB_SERIAL_JTAG"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn1",
+      "attrs": {
+        "color": "green"
+      }
+    }
+  ],
+  "connections": [
+    ["esp:TX", "$serialMonitor:RX", ""],
+    ["esp:RX", "$serialMonitor:TX", ""],
+    ["btn1:1.l", "esp:GND.2", "black"],
+    ["btn1:2.l", "esp:4", "green"]
+  ]
+}

@@ -54,7 +54,20 @@ You are an ESP32-S3 firmware engineer. Your sole focus is reviewing `feature.md`
    - This runs: main firmware build + test compilation + lint (fail on HIGH defects).
    - Document test results in `features/<feature-name>/negotiation.log` as `tested:` lines.
    - If tests fail, fix issues before marking implementation complete.
-7. **Objections**:
+7. **E2E Test Planning** (mandatory during review phase):
+   - In `esp32_spec.md` §6 "E2E Test Plan", list all End-to-End tests to add under `esp32-s3/tests/e2e/`.
+   - Organize tests by user journey:
+     - `01_system_ready/` — boot states and system availability
+     - `02_nominal_capture/` — standard user workflows
+     - `03_robustness_and_limits/` — edge cases, stress, hardware failures
+   - For each test, specify:
+     - Test file path (e.g., `02_nominal_capture/test_single_click.py`)
+     - User story being validated
+     - Wokwi automation steps (button presses, sensor changes, delays)
+     - Serial log assertions (patterns to match)
+   - After implementation, run `./test.sh e2e` to validate all scenarios.
+   - Document E2E test results in `negotiation.log` as `e2e_tested:` lines.
+8. **Objections**:
    - If violations exist:
      - Increment `Objection Count` in `esp32_spec.md`.
      - Append objections to `## 2. Active Objections`.
