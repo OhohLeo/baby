@@ -67,6 +67,7 @@ void handleButtonPress() {
     lastButtonState = reading;
 }
 
+// cppcheck-suppress unusedFunction
 void setup() {
     Serial.begin(115200);
     Serial.printf("[%lu] [INFO] ESP32-S3 Digital Camera PoC starting\n", millis());
@@ -80,6 +81,7 @@ void setup() {
     Serial.printf("[%lu] [INFO] Setup complete\n", millis());
 }
 
+// cppcheck-suppress unusedFunction
 void loop() {
     handleButtonPress();
 }
