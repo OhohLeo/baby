@@ -14,7 +14,7 @@ Two isolated sandboxes let each side run with a simulated peer — no hardware, 
 - **Expo UI Playground** (`ui/src/app/playground.tsx` + `ui/src/playground/**`) — a hidden route
   that swaps the real BLE/HTTP transport for `ble-mock-service.ts`. Simulate an MJPEG stream,
   inject hardware errors (`CAMERA_FAILURE_ERR`, `LOW_BATTERY_WARN`), and dial network latency.
-- **ESP32 Native Host Playground** (`esp32-s3/test/**`, `[env:native]`) — compiles the C++ core
+- **ESP32 Native Host Playground** (`esp32-s3/tests/unit/**`, `[env:native]`) — compiles the C++ core
   logic with GCC/Clang on the host, mocking the HAL/camera with dummy buffers and feeding the
   state machine simulated UI commands.
 

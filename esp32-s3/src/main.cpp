@@ -3,6 +3,7 @@
 #include <array>
 #include "Config.h"
 #include "Storage.h"
+#include "Logger.h"
 
 static const uint8_t MOCK_JPEG[] PROGMEM = {
     0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
@@ -45,21 +46,23 @@ void handleButtonPress() {
         if (reading != currentButtonState) {
             currentButtonState = reading;
             if (currentButtonState == LOW && !isWriting) {
-                Serial.printf("[%lu] [INFO] Button pressed (falling edge)\n", millis());
+                LOG_INFO(TAG_BTN, "Button pressed (falling edge)");
                 isWriting = true;
-                Serial.printf("[%lu] [INFO] Button disabled during write\n", millis());
+                LOG_INFO(TAG_BTN, "Button disabled during write");
 
                 std::array<char, cfg::FILENAME_BUF_SIZE> filename{};
                 generateFilename(filename.data(), filename.size());
-                Serial.printf("[%lu] [INFO] Generating filename: %s\n", millis(), filename.data());
+                LOG_INFO(TAG_CAM, "Generating filename: %s", filename.data());
 
                 bool success = storage::saveFile(filename.data(), MOCK_JPEG, sizeof(MOCK_JPEG));
-                const char* level = success ? "INFO" : "ERROR";
-                const char* msg = success ? "Photo saved successfully" : "Photo save failed";
-                Serial.printf("[%lu] [%s] %s\n", millis(), level, msg);
+                if (success) {
+                    LOG_INFO(TAG_CAM, "Photo saved successfully");
+                } else {
+                    LOG_ERROR(TAG_CAM, "Photo save failed");
+                }
 
                 isWriting = false;
-                Serial.printf("[%lu] [INFO] Button re-enabled\n", millis());
+                LOG_INFO(TAG_BTN, "Button re-enabled");
             }
         }
     }
@@ -70,15 +73,24 @@ void handleButtonPress() {
 // cppcheck-suppress unusedFunction
 void setup() {
     Serial.begin(115200);
-    Serial.printf("[%lu] [INFO] ESP32-S3 Digital Camera PoC starting\n", millis());
+    
+    #if LOG_ENABLE_FILE
+    logger::init();
+    #endif
+    
+    LOG_INFO(TAG_SYS, "ESP32-S3 Digital Camera PoC starting");
 
     pinMode(cfg::ButtonPins::BUTTON, INPUT_PULLUP);
 
     if (!storage::initStorage()) {
-        Serial.printf("[%lu] [ERROR] Storage initialization failed\n", millis());
+        LOG_ERROR(TAG_STRG, "Storage initialization failed");
+    } else {
+        #if LOG_ENABLE_FILE
+        logger::start();
+        #endif
     }
 
-    Serial.printf("[%lu] [INFO] Setup complete\n", millis());
+    LOG_INFO(TAG_SYS, "Setup complete");
 }
 
 // cppcheck-suppress unusedFunction

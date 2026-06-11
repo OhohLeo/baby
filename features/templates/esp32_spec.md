@@ -34,13 +34,13 @@ objection_count: 0
 - Files / modules: <which source files in `esp32-s3/` get created or changed>
 - GATT / HTTP surface: <callbacks/handlers to add, with exact UUIDs / endpoints from `/contracts`>
 - Data & memory: <buffers, types, RAM footprint vs the 512 KB budget>
-- Tests: <Unity host tests under `esp32-s3/test/` to add>. After implementation, run `./test.sh all` to validate.
+- Tests: <Unity host tests under `esp32-s3/tests/unit/` to add>. After implementation, run `./test.sh all` to validate.
 
 <!-- example:
 - Files: esp32-s3/src/device_info.cpp (new), esp32-s3/src/ble_gatt.cpp (wire up service)
 - GATT: register read chars 0x2A26 (Firmware Rev) & 0x2A27 (Hardware Rev) on service 0x180A.
 - Data: two const char* from build flags; negligible RAM.
-- Tests: esp32-s3/test/test_device_info/ asserts values & read-only properties.
+- Tests: esp32-s3/tests/unit/test_device_info/ asserts values & read-only properties.
 -->
 
 ## 5. Commit Plan

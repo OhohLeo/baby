@@ -38,7 +38,7 @@ See `AGENTS.md` for the repo map and the Status state machine.
   - `ui/src/app/playground.tsx` — the hidden developer route that renders against the mock.
   - `ui/**/*.test.ts` — headless Jest specs (service behaviour + contract-drift).
 - **ESP32 native tests** under `esp32-s3/`:
-  - `esp32-s3/test/**` — Unity host tests (e.g. `test_camera_logic/test_main.cpp`).
+  - `esp32-s3/tests/unit/**` — Unity host tests (e.g. `test_camera_logic/test_main.cpp`).
   - the `[env:native]` block in `esp32-s3/platformio.ini` (test harness config only).
 
 ## Workflow (skill: test-feature)
