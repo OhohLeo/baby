@@ -56,16 +56,47 @@ void deinitWatchdogIfActive() {
     }
 }
 
+void capturePhoto() {
+    if (!storage::initStorage()) {
+        LOG_ERROR(TAG_STRG, "[ERROR] SD init failed");
+    } else {
+#if LOG_ENABLE_FILE
+        logger::start();
+#endif
+        std::array<char, cfg::FILENAME_BUF_SIZE> filename{};
+        deepsleep::generateFilename(filename.data(), filename.size(), operationalBootCount);
+
+        bool success = storage::saveFile(filename.data(), MOCK_JPEG, sizeof(MOCK_JPEG));
+        if (success) {
+            LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), sizeof(MOCK_JPEG));
+        } else {
+            LOG_ERROR(TAG_CAM, "[ERROR] Photo save failed");
+        }
+    }
+}
+
+#ifdef WOKWI_SIMULATION
+void simulateDeepSleep() {
+    LOG_INFO(TAG_SYS, "Entering deep sleep");
+#if LOG_ENABLE_FILE
+    logger::shutdown();
+#endif
+    Serial.flush();
+    pinMode(static_cast<int>(BUTTON_GPIO), INPUT_PULLUP);
+    while (digitalRead(static_cast<int>(BUTTON_GPIO)) == HIGH) {
+        delay(10);
+    }
+}
+#else
 void enterDeepSleep() {
     LOG_INFO(TAG_SYS, "Entering deep sleep");
 #if LOG_ENABLE_FILE
-    // Stop the async flush task and persist any buffered file logs to SD before
-    // power-down (the "Entering deep sleep" line above included).
     logger::shutdown();
 #endif
     Serial.flush();
     esp_deep_sleep_start();
 }
+#endif
 
 // cppcheck-suppress unusedFunction
 void setup() {
@@ -73,27 +104,21 @@ void setup() {
 
     operationalBootCount++;
 
+#ifdef WOKWI_SIMULATION
+    LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
+
+    while (true) {
+        simulateDeepSleep();
+        operationalBootCount++;
+        LOG_INFO(TAG_SYS, "[BOOT] EXT1 wakeup, count=%ld", static_cast<long>(operationalBootCount));
+        capturePhoto();
+    }
+#else
     esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
 
     if (cause == ESP_SLEEP_WAKEUP_EXT1) {
         LOG_INFO(TAG_SYS, "[BOOT] EXT1 wakeup, count=%ld", static_cast<long>(operationalBootCount));
-
-        if (!storage::initStorage()) {
-            LOG_ERROR(TAG_STRG, "[ERROR] SD init failed");
-        } else {
-#if LOG_ENABLE_FILE
-            logger::start();
-#endif
-            std::array<char, cfg::FILENAME_BUF_SIZE> filename{};
-            deepsleep::generateFilename(filename.data(), filename.size(), operationalBootCount);
-
-            bool success = storage::saveFile(filename.data(), MOCK_JPEG, sizeof(MOCK_JPEG));
-            if (success) {
-                LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), sizeof(MOCK_JPEG));
-            } else {
-                LOG_ERROR(TAG_CAM, "[ERROR] Photo save failed");
-            }
-        }
+        capturePhoto();
     } else {
         LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
     }
@@ -101,6 +126,7 @@ void setup() {
     configureExt1Wakeup();
     deinitWatchdogIfActive();
     enterDeepSleep();
+#endif
 }
 
 // cppcheck-suppress unusedFunction
