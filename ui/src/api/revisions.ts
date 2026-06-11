@@ -1,4 +1,4 @@
-import { Revisions } from '../types/revisions';
+import { Revisions } from '@/types/revisions';
 
 export const fetchRevisions = async (): Promise<Revisions> => {
   const response = await fetch('http://baby.local/revisions');

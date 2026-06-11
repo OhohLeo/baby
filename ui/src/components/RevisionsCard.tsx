@@ -1,78 +1,133 @@
-import React, { useState, useEffect } from 'react';
-import { Card, Text, ActivityIndicator, Banner } from 'react-native-paper';
-import { StyleSheet, View } from 'react-native';
+import React from 'react';
+import { View, StyleSheet, FlatList } from 'react-native';
+import { Card, Text, Button, Icon, useTheme } from 'react-native-paper';
 
-interface Revisions {
-  firmware_revision: string;
-  hardware_revision: string;
-}
+type Revision = {
+  version: string;
+  commitHash: string;
+  timestamp: string;
+  status: 'current' | 'rollback' | 'default';
+};
 
-const RevisionsCard = () => {
-  const [revisions, setRevisions] = useState<Revisions | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
-  
-  useEffect(() => {
-    const fetchRevisions = async () => {
-      try {
-        const response = await fetch('http://baby.local/revisions');
-        if (!response.ok) {
-          throw new Error('Failed to fetch revisions');
-        }
-        const data: Revisions = await response.json();
-        setRevisions(data);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unknown error');
-      } finally {
-        setLoading(false);
-      }
-    };
-    
-    fetchRevisions();
-  }, []);
-  
-  if (loading) {
-    return (
-      <View style={styles.container}>
-        <ActivityIndicator animating={true} size="large" />
+type RevisionsCardProps = {
+  revisions?: Revision[];
+  onRollback?: (revision: Revision) => void;
+  onSeeAll?: () => void;
+};
+
+const RevisionsCard: React.FC<RevisionsCardProps> = ({ revisions = [], onRollback, onSeeAll }) => {
+  const theme = useTheme();
+  const { colors } = theme;
+
+  const renderRevisionItem = ({ item }: { item: Revision }) => (
+    <View style={styles.revisionItem}>
+      <View style={styles.revisionInfo}>
+        <Text variant="titleMedium" style={{ color: colors.onSurface }}>
+          {item.version}
+        </Text>
+        <Text variant="bodySmall" style={{ color: colors.onSurfaceVariant }}>
+          {item.commitHash} • {item.timestamp}
+        </Text>
       </View>
-    );
-  }
-  
-  if (error) {
-    return (
-      <View style={styles.container}>
-        <Banner visible={true} actions={[]}>
-          {error}
-        </Banner>
+      <View style={styles.revisionActions}>
+        {item.status === 'current' && (
+          <Text variant="labelSmall" style={{ color: colors.primary }}>
+            Current
+          </Text>
+        )}
+        {item.status === 'rollback' && (
+          <Button
+            mode="contained-tonal"
+            onPress={() => onRollback?.(item)}
+            compact
+            style={styles.rollbackButton}
+          >
+            Rollback
+          </Button>
+        )}
       </View>
-    );
-  }
-  
-  return (
-    <View style={styles.container}>
-      <Card style={styles.card}>
-        <Card.Content>
-          <Text variant="titleMedium">Device Revisions</Text>
-          <Text variant="bodyMedium">Firmware: {revisions?.firmware_revision || 'Unknown'}</Text>
-          <Text variant="bodyMedium">Hardware: {revisions?.hardware_revision || 'Unknown'}</Text>
-        </Card.Content>
-      </Card>
     </View>
+  );
+
+  const emptyState = () => (
+    <View style={styles.emptyState}>
+      <Icon source="history" size={48} color={colors.onSurfaceVariant} />
+      <Text variant="bodyMedium" style={{ color: colors.onSurfaceVariant, marginTop: 8 }}>
+        No revision history available
+      </Text>
+    </View>
+  );
+
+  return (
+    <Card style={styles.card} mode="elevated">
+      <View style={styles.header}>
+        <Text variant="titleLarge" style={{ color: colors.onSurface }}>
+          Firmware Revisions
+        </Text>
+        {onSeeAll && (
+          <Button mode="text" onPress={onSeeAll}>
+            See all
+          </Button>
+        )}
+      </View>
+      {revisions.length === 0 ? (
+        emptyState()
+      ) : (
+        <FlatList
+          data={revisions}
+          renderItem={renderRevisionItem}
+          keyExtractor={(item) => item.commitHash}
+          ItemSeparatorComponent={() => (
+            <View style={[styles.divider, { backgroundColor: colors.outlineVariant }]} />
+          )}
+          scrollEnabled={false}
+        />
+      )}
+    </Card>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
   card: {
-    width: '100%',
-    maxWidth: 400,
+    borderRadius: 20,
+    padding: 16,
+    margin: 8,
+  },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  revisionItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+  },
+  revisionInfo: {
+    flex: 1,
+  },
+  revisionActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  rollbackButton: {
+    height: 32,
+    paddingHorizontal: 12,
+  },
+  divider: {
+    height: 1,
+    marginHorizontal: -16,
+  },
+  emptyState: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 24,
+    gap: 8,
   },
 });
 
 export default RevisionsCard;
+export type { Revision, RevisionsCardProps };

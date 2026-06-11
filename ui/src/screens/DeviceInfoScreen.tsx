@@ -1,6 +1,6 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
-import RevisionsCard from './RevisionsCard';
+import { StyleSheet, View } from 'react-native';
+
+import RevisionsCard from '@/components/RevisionsCard';
 
 const DeviceInfoScreen = () => {
   return (
