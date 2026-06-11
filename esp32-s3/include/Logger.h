@@ -46,6 +46,10 @@ namespace logger {
     void log(LogLevel level, const char* tag, const char* fmt, ...);
     bool write(LogLevel level, const char* tag, const char* message);
     void flush();
+    // Stops the background flush task and synchronously drains the ring buffer
+    // to SD. Call before deep sleep / power-down so buffered file logs are not
+    // lost and no async SD write races the shutdown path.
+    void shutdown();
 }
 
 // ============================================================================

@@ -30,10 +30,21 @@ objection_count: 0
 > Filled by `@esp32` once §2 objections are resolved, before setting `status: agreed`.
 > Describe the device-side work concretely so it can be executed without re-deriving it.
 > Respect the constraints: ≤512 KB RAM per feature, no >100 mA continuous draw, ESP32-WROOM-32.
+>
+> **This section contains ALL technical details** that were excluded from `feature.md`:
+> - Pin assignments and RTC GPIO bank validation
+> - Memory layout (RTC variables, buffers, RAM footprint)
+> - ESP-IDF / Arduino API calls and configuration
+> - Execution flow diagrams
+> - Watchdog, serial, and power management guardrails
+> - Log formats and error handling implementation
+> - Concrete implementation steps
 
 - Files / modules: <which source files in `esp32-s3/` get created or changed>
 - GATT / HTTP surface: <callbacks/handlers to add, with exact UUIDs / endpoints from `/contracts`>
 - Data & memory: <buffers, types, RAM footprint vs the 512 KB budget>
+- Pin configuration: <GPIO assignments, pull-up/pull-down, RTC capabilities>
+- Execution flow: <step-by-step sequence with API calls>
 - Tests: <Unity host tests under `esp32-s3/tests/unit/` to add>. After implementation, run `./test.sh all` to validate.
 
 <!-- example:

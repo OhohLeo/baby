@@ -229,31 +229,54 @@ class WokwiDevice:
     
     def wait_for_boot(self) -> bool:
         """
-        Assert that the system booted successfully.
-        
-        Checks for:
-        - "SD card initialized" or "Storage initialization failed" in serial log
-        
+        Assert that the firmware ran its boot path.
+
+        In the deep-sleep lifecycle every wake (cold boot or EXT1) logs a
+        ``[BOOT] ...`` line in ``setup()`` before doing anything else, so its
+        presence confirms the firmware booted.
+
         Returns:
-            True if boot succeeded
-        
+            True if a boot marker was found
+
         Raises:
-            AssertionError: If boot log not found
+            AssertionError: If no boot marker is found
         """
         if not self.serial_log:
             raise AssertionError('No serial log captured. Call run() first.')
-        
-        success_pattern = r'SD card initialized'
-        if not re.search(success_pattern, self.serial_log):
+
+        if not re.search(r'\[BOOT\]', self.serial_log):
             raise AssertionError(
-                f'Boot success pattern not found in serial log.\n'
-                f'Expected: {success_pattern}\n'
+                f'Boot marker "[BOOT]" not found in serial log.\n'
                 f'Log: {self.serial_log}'
             )
-        
+
         return True
-        
-    def verify_file_written(self, pattern: str = r"IMG_\d{8}_\d{6}\.jpg") -> bool:
+
+    def verify_entered_sleep(self) -> bool:
+        """
+        Assert that the device reached the graceful deep-sleep entry.
+
+        Checks for the ``Entering deep sleep`` log emitted immediately before
+        ``esp_deep_sleep_start()``.
+
+        Returns:
+            True if the sleep-entry marker was found
+
+        Raises:
+            AssertionError: If the marker is not found
+        """
+        if not self.serial_log:
+            raise AssertionError('No serial log captured. Call run() first.')
+
+        if not re.search(r'Entering deep sleep', self.serial_log):
+            raise AssertionError(
+                f'Deep-sleep entry marker not found in serial log.\n'
+                f'Log: {self.serial_log}'
+            )
+
+        return True
+
+    def verify_file_written(self, pattern: str = r"photo_\d{6}\.jpg") -> bool:
         """
         Assert that a file was successfully written to SD card.
 
@@ -261,7 +284,7 @@ class WokwiDevice:
         - filename pattern + "written" in serial log
 
         Args:
-            pattern: Regex pattern for the filename (default: IMG_YYYYMMDD_HHMMSS.jpg)
+            pattern: Regex pattern for the filename (default: photo_NNNNNN.jpg)
 
         Returns:
             True if file write confirmed
@@ -280,32 +303,6 @@ class WokwiDevice:
                 f"Log: {self.serial_log}"
             )
 
-        return True
-        
-    def verify_button_reenabled(self) -> bool:
-        """
-        Assert that the button was re-enabled after write.
-        
-        Checks for:
-        - "Button re-enabled" in serial log
-        
-        Returns:
-            True if button re-enabled
-        
-        Raises:
-            AssertionError: If re-enable log not found
-        """
-        if not self.serial_log:
-            raise AssertionError('No serial log captured. Call run() first.')
-        
-        pattern = r'Button re-enabled'
-        if not re.search(pattern, self.serial_log):
-            raise AssertionError(
-                f'Button re-enable pattern not found in serial log.\n'
-                f'Expected: {pattern}\n'
-                f'Log: {self.serial_log}'
-            )
-        
         return True
         
     def verify_error_log(self, error_pattern: str) -> bool:
