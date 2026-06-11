@@ -31,8 +31,8 @@ lint() {
 }
 
 e2e() {
-    info "Building firmware for E2E tests..."
-    pio run -d "$SCRIPT_DIR"
+    info "Building firmware for E2E tests (WOKWI_SIMULATION)..."
+    pio run -d "$SCRIPT_DIR" -e wokwi
     success "Firmware built"
 
     info "Installing E2E test dependencies..."
