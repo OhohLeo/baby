@@ -1,6 +1,9 @@
 #include <Arduino.h>
 
+#include <array>
+
 #include "Config.h"
+#include "DeepSleep.h"
 #include "Logger.h"
 #include "Storage.h"
 #include "driver/rtc_io.h"
@@ -23,7 +26,7 @@ static const uint8_t MOCK_JPEG[] = {
     0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x7B, 0x40, 0x1B, 0xFF, 0xD9,
 };
 
-#define BUTTON_PIN_BITMASK (1ULL << 4)
+static constexpr gpio_num_t BUTTON_GPIO = static_cast<gpio_num_t>(cfg::ButtonPins::BUTTON);
 
 void initLogger() {
     Serial.begin(115200);
@@ -39,15 +42,11 @@ void initLogger() {
     LOG_INFO(TAG_SYS, "Logger initialized");
 }
 
-void generateFilename(char* buffer, size_t bufferSize, int32_t count) {
-    snprintf(buffer, bufferSize, "/photos/photo_%06ld.jpg", static_cast<long>(count));
-}
-
 void configureExt1Wakeup() {
-    rtc_gpio_pullup_en(GPIO_NUM_4);
-    rtc_gpio_pulldown_dis(GPIO_NUM_4);
-    esp_sleep_enable_ext1_wakeup(BUTTON_PIN_BITMASK, ESP_EXT1_WAKEUP_ANY_LOW);
-    LOG_INFO(TAG_SYS, "EXT1 wakeup configured on GPIO 4");
+    rtc_gpio_pullup_en(BUTTON_GPIO);
+    rtc_gpio_pulldown_dis(BUTTON_GPIO);
+    esp_sleep_enable_ext1_wakeup(deepsleep::BUTTON_PIN_BITMASK, ESP_EXT1_WAKEUP_ANY_LOW);
+    LOG_INFO(TAG_SYS, "EXT1 wakeup configured on GPIO %u", cfg::ButtonPins::BUTTON);
 }
 
 void deinitWatchdogIfActive() {
@@ -58,8 +57,12 @@ void deinitWatchdogIfActive() {
 }
 
 void enterDeepSleep() {
-    Serial.flush();
     LOG_INFO(TAG_SYS, "Entering deep sleep");
+#if LOG_ENABLE_FILE
+    // Stop the async flush task and persist any buffered file logs to SD before
+    // power-down (the "Entering deep sleep" line above included).
+    logger::shutdown();
+#endif
     Serial.flush();
     esp_deep_sleep_start();
 }
@@ -81,12 +84,12 @@ void setup() {
 #if LOG_ENABLE_FILE
             logger::start();
 #endif
-            char filename[cfg::FILENAME_BUF_SIZE];
-            generateFilename(filename, sizeof(filename), operationalBootCount);
+            std::array<char, cfg::FILENAME_BUF_SIZE> filename{};
+            deepsleep::generateFilename(filename.data(), filename.size(), operationalBootCount);
 
-            bool success = storage::saveFile(filename, MOCK_JPEG, sizeof(MOCK_JPEG));
+            bool success = storage::saveFile(filename.data(), MOCK_JPEG, sizeof(MOCK_JPEG));
             if (success) {
-                LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename, sizeof(MOCK_JPEG));
+                LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), sizeof(MOCK_JPEG));
             } else {
                 LOG_ERROR(TAG_CAM, "[ERROR] Photo save failed");
             }

@@ -27,6 +27,7 @@ static RingBuffer s_ring_buffer;
 static TaskHandle_t s_flush_task_handle = nullptr;
 static volatile bool s_is_flushing = false;
 static volatile bool s_sd_ready = false;
+static volatile bool s_stop_flush_task = false;
 #endif
 
 static volatile bool s_initialized = false;
@@ -65,6 +66,7 @@ static void escape_json_string(char* dst, const char* src, size_t dst_size) {
     dst[j] = '\0';
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void log(LogLevel level, const char* tag, const char* fmt, ...) {
     if (!s_initialized) return;
     
@@ -130,10 +132,13 @@ void flush() {
     if (s_ring_buffer.mutex && xSemaphoreTake(s_ring_buffer.mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         size_t available = ring_buffer_available();
         bytes_read = (available < buffer.size() - 1) ? available : buffer.size() - 1;
-        
-        for (size_t i = 0; i < bytes_read; ++i) {
-            buffer[i] = s_ring_buffer.data[s_ring_buffer.tail];
-            s_ring_buffer.tail = (s_ring_buffer.tail + 1) % LOG_RING_BUFFER_SIZE;
+
+        // cppcheck-suppress knownConditionTrueFalse
+        if (bytes_read > 0) {
+            for (size_t i = 0; i < bytes_read; ++i) {
+                buffer[i] = s_ring_buffer.data[s_ring_buffer.tail];
+                s_ring_buffer.tail = (s_ring_buffer.tail + 1) % LOG_RING_BUFFER_SIZE;
+            }
         }
         xSemaphoreGive(s_ring_buffer.mutex);
     }
@@ -161,24 +166,34 @@ void flush() {
 }
 
 static void flush_task(void* param) {
-    while (true) {
+    while (!s_stop_flush_task) {
         if (s_sd_ready && s_ring_buffer.mutex) {
             bool threshold_reached = false;
-            
+
             if (xSemaphoreTake(s_ring_buffer.mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
                 size_t available = ring_buffer_available();
                 size_t threshold = (LOG_RING_BUFFER_SIZE * LOG_FLUSH_THRESHOLD_PERCENT) / 100;
                 threshold_reached = (available >= threshold);
                 xSemaphoreGive(s_ring_buffer.mutex);
             }
-            
+
             if (threshold_reached) {
                 flush();
             }
         }
-        
-        vTaskDelay(pdMS_TO_TICKS(LOG_FLUSH_INTERVAL_MS));
+
+        // Sleep until the next flush interval, but wake in short slices so a
+        // shutdown() request is honoured promptly (keeps pre-sleep latency low).
+        for (int elapsed = 0; elapsed < LOG_FLUSH_INTERVAL_MS && !s_stop_flush_task;
+             elapsed += 50) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
     }
+
+    // Stop requested: exit cleanly so shutdown() can drain the ring buffer
+    // without racing this task on the SD/SPI bus.
+    s_flush_task_handle = nullptr;
+    vTaskDelete(nullptr);
 }
 #endif
 
@@ -222,6 +237,32 @@ void init() {
 void start() {
 #if LOG_ENABLE_FILE
     s_sd_ready = true;
+#endif
+}
+
+// cppcheck-suppress unusedFunction
+void shutdown() {
+#if LOG_ENABLE_FILE
+    // Ask the background flush task to stop and wait for it to exit. After this
+    // loop we are the only context touching the SD/SPI bus (H3), so the
+    // synchronous drain below cannot race an async write.
+    if (s_flush_task_handle != nullptr) {
+        s_stop_flush_task = true;
+        while (s_flush_task_handle != nullptr) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+
+    // Drain whatever remains in the ring buffer to SD. flush() moves at most
+    // ~1 KB per call, so loop until empty (bounded to avoid spinning if a write
+    // keeps failing).
+    if (s_sd_ready && s_ring_buffer.mutex) {
+        size_t guard = 0;
+        size_t maxIters = (LOG_RING_BUFFER_SIZE / 1024) + 2;
+        while (ring_buffer_available() > 0 && guard++ < maxIters) {
+            flush();
+        }
+    }
 #endif
 }
 

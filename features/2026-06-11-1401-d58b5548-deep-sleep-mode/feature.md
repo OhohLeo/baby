@@ -24,7 +24,7 @@ This feature builds on `features/2026-06-11-0945-73f704ed-digital-camera-poc` (v
 
 ### Data Schema
 - **Boot Counter**: Persistent counter surviving deep sleep, incremented on each wake.
-- **File Format**: Mock JPEG (128 bytes dummy payload).
+- **File Format**: Mock JPEG (small valid JPEG payload, ~171 bytes, with correct `0xFFD8`/`0xFFD9` markers).
 - **File Naming**: `photo_<N>.jpg` where `<N>` is the boot counter (zero-padded to 6 digits).
 
 ### Behavior
@@ -46,7 +46,7 @@ This feature builds on `features/2026-06-11-0945-73f704ed-digital-camera-poc` (v
 - [ ] Serial logs flushed and watchdog de-initialized before sleep.
 - [ ] Button pin pull-up configured correctly for sleep mode.
 - [ ] Main loop remains empty — all logic in setup.
-- [ ] Wokwi simulation validates the full sleep→wake→capture→sleep cycle.
+- [ ] Wokwi simulation validates the cold-boot→sleep path. (The full sleep→wake→capture→sleep cycle requires EXT1 wake + RTC persistence, which Wokwi does not simulate — see `esp32_spec.md` §6; validate on hardware via `./test.sh run`.)
 
 ## 5. Open Questions
 - Refer to `esp32_spec.md` for technical decisions (e.g., GPIO pin selection, RTC memory layout, ESP-IDF API usage).

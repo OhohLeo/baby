@@ -3,23 +3,23 @@
 #include <cstdio>
 #include <cstring>
 
+#include "DeepSleep.h"
 #include "esp_sleep.h"
 
 RTC_DATA_ATTR int32_t testBootCount = 0;
 
-#define BUTTON_PIN_BITMASK (1ULL << 4)
-
 void testFilenameGeneration() {
     Serial.println("\n=== Test: Filename Generation ===");
 
-    char buffer[32];
+    // Exercises the production deepsleep::generateFilename() directly so this
+    // test fails if the firmware's filename format ever drifts.
+    char buffer[cfg::FILENAME_BUF_SIZE];
     int32_t testCases[] = {1, 42, 999999, 0};
     const char* expected[] = {"/photos/photo_000001.jpg", "/photos/photo_000042.jpg",
                               "/photos/photo_999999.jpg", "/photos/photo_000000.jpg"};
 
     for (int i = 0; i < 4; i++) {
-        snprintf(buffer, sizeof(buffer), "/photos/photo_%06ld.jpg",
-                 static_cast<long>(testCases[i]));
+        deepsleep::generateFilename(buffer, sizeof(buffer), testCases[i]);
         if (strcmp(buffer, expected[i]) == 0) {
             Serial.printf("[PASS] count=%ld -> %s\n", static_cast<long>(testCases[i]), buffer);
         } else {
@@ -65,13 +65,14 @@ void testWakeupCauseDetection() {
 void testExt1Bitmask() {
     Serial.println("\n=== Test: EXT1 Bitmask Configuration ===");
 
-    uint64_t expectedMask = (1ULL << 4);
-    if (BUTTON_PIN_BITMASK == expectedMask) {
-        Serial.printf("[PASS] Bitmask correct: 0x%llx (GPIO 4)\n",
-                      static_cast<unsigned long long>(BUTTON_PIN_BITMASK));
+    uint64_t expectedMask = 1ULL << cfg::ButtonPins::BUTTON;
+    if (deepsleep::BUTTON_PIN_BITMASK == expectedMask) {
+        Serial.printf("[PASS] Bitmask correct: 0x%llx (GPIO %u)\n",
+                      static_cast<unsigned long long>(deepsleep::BUTTON_PIN_BITMASK),
+                      cfg::ButtonPins::BUTTON);
     } else {
         Serial.printf("[FAIL] Bitmask incorrect: got 0x%llx, expected 0x%llx\n",
-                      static_cast<unsigned long long>(BUTTON_PIN_BITMASK),
+                      static_cast<unsigned long long>(deepsleep::BUTTON_PIN_BITMASK),
                       static_cast<unsigned long long>(expectedMask));
     }
 }

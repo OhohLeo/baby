@@ -15,7 +15,7 @@ objection_count: 0
 | **RTC memory** (`RTC_DATA_ATTR int32_t`) | 4 bytes of 8 KB RTC fast memory — trivially within budget. Survives deep sleep; zeroed on power-on reset, matching the contract's cold-boot init semantics. |
 | **GPIO 4 RTC capability** | GPIO 4 is in the RTC GPIO bank (GPIO 0–21) on ESP32-S3. `rtc_gpio_pullup_en()`, `rtc_gpio_pulldown_dis()` are valid. |
 | **EXT1 wakeup mask** | `(1ULL << 4)` is the correct bitmask for GPIO 4. `ESP_EXT1_WAKEUP_ANY_LOW` is supported on ESP32-S3. Active-low with internal pull-up is the standard button wiring. |
-| **SD SPI** | Feasible. The ESP32-S3 SPI host can drive an SD card at 3.3 V. The 128-byte mock JPEG is well within any buffer limit. **Note:** no SD card code exists in the current firmware (`main.cpp` is an empty stub; `digital-camera-poc` has not been merged into `src/`). The implementation plan for this feature must include SD SPI init and write logic from scratch — it cannot assume pre-existing `initStorage()` / `saveMockJPEG()` functions. |
+| **SD SPI** | Feasible. The ESP32-S3 SPI host can drive an SD card at 3.3 V. The ~171-byte mock JPEG is well within any buffer limit. **Note:** no SD card code exists in the current firmware (`main.cpp` is an empty stub; `digital-camera-poc` has not been merged into `src/`). The implementation plan for this feature must include SD SPI init and write logic from scratch — it cannot assume pre-existing `initStorage()` / `saveMockJPEG()` functions. |
 | **Deep sleep current** | ~15 µA in deep sleep is within the ESP32-S3 datasheet spec and far below the 100 mA continuous-draw constraint. |
 | **Wokwi compatibility** | Wokwi supports `esp_deep_sleep_start()` (simulator fast-forwards to next wakeup), push-button parts, and `wokwi-sd-card`. The current `diagram.json` contains only the ESP32-S3 board — it must be updated to add a momentary button on GPIO 4 (with common ground) and an SD card module on SPI pins. |
 | **RAM budget** | `RTC_DATA_ATTR int32_t` (4 B) + 128-byte mock JPEG buffer on stack + SD library heap (~2–4 KB for SPI DMA) ≪ 512 KB per-feature budget. |
@@ -40,7 +40,7 @@ objection_count: 0
 
 ### Data & Memory
 - `RTC_DATA_ATTR int32_t operationalBootCount = 0;` — 4 bytes of 8 KB RTC fast memory. Zeroed on power-on; survives deep sleep. Wraps to 0 on overflow.
-- 128-byte mock JPEG buffer on stack (negligible vs 512 KB budget).
+- ~171-byte mock JPEG stored in flash (`static const uint8_t`), negligible vs 512 KB budget.
 - SD library heap (~2–4 KB for SPI DMA).
 
 ### Pin Configuration
@@ -58,7 +58,7 @@ setup()
   ├── operationalBootCount++
   ├── if cause == ESP_SLEEP_WAKEUP_EXT1:
   │     ├── initStorage()             // SD.begin(); on fail → log [ERROR], skip save
-  │     ├── saveMockJPEG(count)       // write 128 × 0xFF to /photos/photo_NNNNNN.jpg
+  │     ├── saveMockJPEG(count)       // write mock JPEG to /photos/photo_NNNNNN.jpg (dir auto-created)
   │     └── log [SAVED] or [ERROR]
   ├── configureExt1Wakeup()           // rtc_gpio_* + esp_sleep_enable_ext1_wakeup
   ├── deinitWatchdogIfActive()        // esp_task_wdt_deinit()
@@ -69,7 +69,7 @@ setup()
 ### Log Format
 - `[BOOT] cold boot, count=<N>` — on `ESP_SLEEP_WAKEUP_UNDEFINED`.
 - `[BOOT] EXT1 wakeup, count=<N>` — on `ESP_SLEEP_WAKEUP_EXT1`.
-- `[SAVED] /photos/photo_<N>.jpg (128 bytes)` — on successful write.
+- `[SAVED] /photos/photo_<N>.jpg (<bytes>)` — on successful write (size logged via `sizeof(MOCK_JPEG)`, ~171 bytes).
 - `[ERROR] SD init failed` / `[ERROR] Photo save failed` — on failure.
 
 ### Watchdog & Serial Guardrails
@@ -84,3 +84,26 @@ setup()
 
 1. `refactor: implement deep-sleep lifecycle in main.cpp` (commit 084c09e) — Remove loop() logic, add RTC boot counter, detect wakeup cause, configure EXT1 wakeup, save photo on button press, graceful shutdown (watchdog de-init + serial flush), enter deep sleep.
 2. `test: add deep-sleep lifecycle unit tests` (commit 80d50bb) — Test filename generation, boot counter increment, wakeup cause detection, EXT1 bitmask, RTC memory accessibility.
+
+## 6. E2E Test Plan
+
+Wokwi-driven tests under `esp32-s3/tests/e2e/`, organized by user journey. Each
+asserts against the deep-sleep serial contract: `[BOOT] cold boot`,
+`[BOOT] EXT1 wakeup, count=<N>`, `[SAVED] /photos/photo_<N>.jpg`,
+`[ERROR] SD init failed`, and `Entering deep sleep`.
+
+| Test | User story | Wokwi steps | Serial assertions | Env |
+|---|---|---|---|---|
+| `01_system_ready/test_cold_boot_sleeps.py` | Power-on arms wakeup and sleeps without capturing. | Boot, observe logs. | `[BOOT] cold boot` present; `Entering deep sleep` present; **no** `SAVED`; no crash. | Wokwi ✅ |
+| `02_nominal_capture/test_button_wake_capture.py` | Button press wakes device, captures, re-sleeps. | Wait for `Entering deep sleep`; press button (300 ms); wait for wake + save. | `[BOOT] EXT1 wakeup`; `photo_\d{6}\.jpg ... written`; `Entering deep sleep`; no crash. | Hardware only ⚠️ |
+| `03_robustness_and_limits/test_missing_sd_graceful.py` | Wakeup with no SD fails gracefully. | Use `diagram_no_sd.json`; wait for sleep; press button; wait for SD error + re-sleep. | `SD init failed`; **no** `SAVED`; `Entering deep sleep`; no crash. | Hardware only ⚠️ |
+
+> **Wokwi limitation (verified 2026-06-11):** Wokwi simulates `esp_deep_sleep_start()`
+> as a **POWERON reset** — it does *not* deliver EXT1 GPIO wakeups, report a deep-sleep
+> wake cause, or preserve RTC memory (the boot counter resets to 1 every cycle). The two
+> wake-dependent journeys are therefore `@pytest.mark.skip`-ped in simulation and must be
+> validated on real hardware via `./test.sh run`. Only the cold-boot→sleep path is
+> Wokwi-verifiable. This contradicts the original §1 assumption that "Wokwi … fast-forwards
+> to next wakeup"; in practice the fast-forward is a cold reset.
+
+Run with `./test.sh e2e` (1 passed, 2 skipped). Record results in `negotiation.log` as `e2e_tested:` lines.

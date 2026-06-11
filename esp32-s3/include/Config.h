@@ -17,7 +17,6 @@ enum ButtonPins : uint8_t {
 };
 
 enum Timing : uint32_t {
-    DEBOUNCE_DELAY_MS = 50,
     SD_INIT_RETRY_COUNT = 3,
     SD_INIT_RETRY_DELAY_MS = 200,
 };
@@ -26,6 +25,10 @@ enum Storage : size_t {
     MAX_JPEG_SIZE = 4096,
     FILENAME_BUF_SIZE = 32,
 };
+
+// Directory on the SD card where captured photos are stored. Created on demand
+// by the storage layer (SD.open does not auto-create parent directories).
+constexpr char PHOTO_DIR[] = "/photos";
 
 }
 
