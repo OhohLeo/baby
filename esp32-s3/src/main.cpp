@@ -29,10 +29,30 @@ void initLogger() {
     LOG_INFO(TAG_SYS, "Logger initialized");
 }
 
+// Block until the shutter button is released (sustained HIGH). Without this we
+// re-arm EXT1 (ANY_LOW) and call esp_deep_sleep_start() while the button is
+// still pressed, so it wakes again immediately — capturing photos in a loop for
+// as long as the button is held.
+// cppcheck-suppress unusedFunction
+void waitForButtonRelease() {
+    pinMode(static_cast<int>(BUTTON_GPIO), INPUT_PULLUP);
+    constexpr int RELEASE_STABLE_MS = 50;  // debounce: require a steady release
+    int stableMs = 0;
+    while (stableMs < RELEASE_STABLE_MS) {
+        stableMs = (digitalRead(static_cast<int>(BUTTON_GPIO)) == HIGH) ? stableMs + 10 : 0;
+        delay(10);
+    }
+    LOG_INFO(TAG_SYS, "Button released");
+}
+
 // cppcheck-suppress unusedFunction
 void configureExt1Wakeup() {
     rtc_gpio_pullup_en(BUTTON_GPIO);
     rtc_gpio_pulldown_dis(BUTTON_GPIO);
+    // Keep the RTC peripherals powered through deep sleep so the internal
+    // pull-up above stays active; otherwise the button GPIO can float low and
+    // re-trigger ANY_LOW the instant we sleep. Costs a little sleep current.
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
     esp_sleep_enable_ext1_wakeup(deepsleep::BUTTON_PIN_BITMASK, ESP_EXT1_WAKEUP_ANY_LOW);
     LOG_INFO(TAG_SYS, "EXT1 wakeup configured on GPIO %u", cfg::ButtonPins::BUTTON);
 }
@@ -125,6 +145,7 @@ void setup() {
         LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
     }
 
+    waitForButtonRelease();
     configureExt1Wakeup();
     deinitWatchdogIfActive();
     enterDeepSleep();

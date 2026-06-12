@@ -1,6 +1,5 @@
 #include <Arduino.h>
-#include <SD.h>
-#include <SPI.h>
+#include <SD_MMC.h>
 #include <unity.h>
 #include "Config.h"
 
@@ -10,12 +9,13 @@ static const uint8_t TEST_JPEG[] = {
 };
 
 void testSDInit() {
-    bool result = SD.begin(cfg::SpiPins::SPI_CS);
+    SD_MMC.setPins(cfg::SdMmcPins::SD_MMC_CLK, cfg::SdMmcPins::SD_MMC_CMD, cfg::SdMmcPins::SD_MMC_D0);
+    bool result = SD_MMC.begin("/sdcard", true);
     TEST_ASSERT_TRUE(result);
 }
 
 void testFileWrite() {
-    File file = SD.open("/test_img.jpg", FILE_WRITE);
+    File file = SD_MMC.open("/test_img.jpg", FILE_WRITE);
     TEST_ASSERT_TRUE(file);
     size_t written = file.write(TEST_JPEG, sizeof(TEST_JPEG));
     file.close();
@@ -23,7 +23,7 @@ void testFileWrite() {
 }
 
 void testFileRead() {
-    File file = SD.open("/test_img.jpg");
+    File file = SD_MMC.open("/test_img.jpg");
     TEST_ASSERT_TRUE(file);
     size_t size = file.size();
     file.close();
@@ -33,11 +33,11 @@ void testFileRead() {
 void testInvalidPath() {
     // SD.open(FILE_WRITE) does not create missing parent directories, so a write
     // under a nonexistent directory must fail to open.
-    File file = SD.open("/nonexistent_dir/test.jpg", FILE_WRITE);
+    File file = SD_MMC.open("/nonexistent_dir/test.jpg", FILE_WRITE);
     bool opened = static_cast<bool>(file);
     if (opened) {
         file.close();
-        SD.remove("/nonexistent_dir/test.jpg");
+        SD_MMC.remove("/nonexistent_dir/test.jpg");
     }
     TEST_ASSERT_FALSE(opened);
 }

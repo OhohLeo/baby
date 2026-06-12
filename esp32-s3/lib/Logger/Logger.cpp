@@ -5,8 +5,7 @@
 #include <array>
 
 #if LOG_ENABLE_FILE
-#include <SD.h>
-#include <SPI.h>
+#include <SD_MMC.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
@@ -150,7 +149,7 @@ void flush() {
     if (bytes_read > 0) {
         buffer[bytes_read] = '\0';
         
-        File file = SD.open(LOG_FILE_PATH, FILE_APPEND);
+        File file = SD_MMC.open(LOG_FILE_PATH, FILE_APPEND);
         if (file) {
             size_t written = file.write(reinterpret_cast<const uint8_t*>(buffer.data()), bytes_read);
             file.close();

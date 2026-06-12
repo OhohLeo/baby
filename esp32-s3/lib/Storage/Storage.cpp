@@ -3,17 +3,19 @@
 #include "Logger.h"
 
 #include <Arduino.h>
-#include <SD.h>
-#include <SPI.h>
+#include <SD_MMC.h>
 #include <array>
 #include <cstring>
 
 // cppcheck-suppress unusedFunction
 auto storage::initStorage() -> bool {
+    // 1-bit SD_MMC on the board's dedicated SD pins. setPins() must precede
+    // begin(); the 4th arg (1-bit mode) keeps us off pins the camera uses.
+    SD_MMC.setPins(cfg::SdMmcPins::SD_MMC_CLK, cfg::SdMmcPins::SD_MMC_CMD, cfg::SdMmcPins::SD_MMC_D0);
     for (uint8_t attempt = 1; attempt <= cfg::SD_INIT_RETRY_COUNT; ++attempt) {
         LOG_INFO(TAG_STRG, "SD init attempt %u/%u", attempt, cfg::SD_INIT_RETRY_COUNT);
-        if (SD.begin(cfg::SpiPins::SPI_CS)) {
-            LOG_INFO(TAG_STRG, "SD card initialized (SPI mode)");
+        if (SD_MMC.begin("/sdcard", true)) {
+            LOG_INFO(TAG_STRG, "SD card initialized (SD_MMC 1-bit mode)");
             return true;
         }
         LOG_WARNING(TAG_STRG, "SD init attempt %u failed", attempt);
@@ -42,9 +44,9 @@ static void ensureParentDir(const char* path) {
     memcpy(dir.data(), path, dirLen);
     dir[dirLen] = '\0';
 
-    if (!SD.exists(dir.data())) {
+    if (!SD_MMC.exists(dir.data())) {
         // NOLINTNEXTLINE(bugprone-branch-clone)
-        if (SD.mkdir(dir.data())) {
+        if (SD_MMC.mkdir(dir.data())) {
             LOG_INFO(TAG_STRG, "saveFile: created directory '%s'", dir.data());
         } else {
             LOG_WARNING(TAG_STRG, "saveFile: failed to create directory '%s'", dir.data());
@@ -65,7 +67,7 @@ auto storage::saveFile(const char* path, const uint8_t* buf, size_t len) -> bool
 
     ensureParentDir(path);
 
-    File file = SD.open(path, FILE_WRITE);
+    File file = SD_MMC.open(path, FILE_WRITE);
     if (!file) {
         LOG_ERROR(TAG_STRG, "saveFile: cannot open '%s' for writing", path);
         return false;

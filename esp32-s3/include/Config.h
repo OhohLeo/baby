@@ -5,22 +5,29 @@
 
 namespace cfg {
 
-enum SpiPins : uint8_t {
-    SPI_MISO = 13,
-    SPI_MOSI = 11,
-    SPI_SCK = 12,
-    SPI_CS = 10,
+// microSD slot on the Freenove ESP32-S3 board is hard-wired to the SD_MMC
+// peripheral in 1-bit mode (the example header marks these "do not modify").
+// It is NOT an SPI card, and these pins are dedicated — they don't overlap the
+// camera bus.
+enum SdMmcPins : uint8_t {
+    SD_MMC_CMD = 38,
+    SD_MMC_CLK = 39,
+    SD_MMC_D0 = 40,
 };
 
+// GPIO 0 (BOOT) — RTC-capable so it can drive ext1 deep-sleep wakeup. Kept off
+// the camera bus (the old GPIO 4 collided with the camera's SCCB SDA line).
 enum ButtonPins : uint8_t {
-    BUTTON = 4,
+    BUTTON = 0,
 };
 
 constexpr uint32_t SD_INIT_RETRY_COUNT = 3;
 constexpr uint32_t SD_INIT_RETRY_DELAY_MS = 200;
 
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
-constexpr size_t MAX_JPEG_SIZE = 262144;
+// Upper bound on a saved frame. Sized for QXGA (2048x1536) JPEGs at quality 10,
+// which can reach a few hundred KB; 1 MiB leaves comfortable headroom.
+constexpr size_t MAX_JPEG_SIZE = 1048576;
 #else
 constexpr size_t MAX_JPEG_SIZE = 4096;
 #endif
