@@ -1,0 +1,54 @@
+stages:
+  - build
+  - lint
+  - test
+
+variables:
+  DOCKER_HOST: tcp://docker:2376
+  DOCKER_TLS_CERTDIR: "/certs"
+  DOCKER_DRIVER: overlay2
+
+default:
+  services:
+    - name: docker:24-dind
+      alias: docker
+
+esp32:build:
+  stage: build
+  image: docker:24
+  script:
+    - docker build -t esp32-ci esp32-s3/
+    - docker run --rm esp32-ci ./test.sh build
+  rules:
+    - changes:
+        - esp32-s3/**/*
+
+esp32:lint:
+  stage: lint
+  image: docker:24
+  script:
+    - docker build -t esp32-ci esp32-s3/
+    - docker run --rm esp32-ci ./test.sh lint
+  rules:
+    - changes:
+        - esp32-s3/**/*
+
+esp32:test:
+  stage: test
+  image: docker:24
+  script:
+    - docker build -t esp32-ci esp32-s3/
+    - docker run --rm esp32-ci ./test.sh build wokwi
+  rules:
+    - changes:
+        - esp32-s3/**/*
+
+ui:check:
+  stage: test
+  image: docker:24
+  script:
+    - docker build -t ui-ci ui/
+    - docker run --rm ui-ci npm run check
+  rules:
+    - changes:
+        - ui/**/*

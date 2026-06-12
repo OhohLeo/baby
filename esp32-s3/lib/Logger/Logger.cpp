@@ -5,8 +5,7 @@
 #include <array>
 
 #if LOG_ENABLE_FILE
-#include <SD.h>
-#include <SPI.h>
+#include <SD_MMC.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
@@ -92,11 +91,15 @@ void log(LogLevel level, const char* tag, const char* fmt, ...) {
 #endif
 
 #if LOG_ENABLE_FILE
+    // File logging is best-effort / lossy: if SD isn't ready, a flush is in
+    // progress, the mutex can't be taken within 10 ms, or the ring buffer lacks
+    // room for the whole line, the entry is silently dropped rather than blocking
+    // the caller or partially writing. Serial output above is unaffected.
     if (s_sd_ready && !s_is_flushing && s_ring_buffer.mutex) {
         if (xSemaphoreTake(s_ring_buffer.mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
             size_t available = (s_ring_buffer.head - s_ring_buffer.tail + LOG_RING_BUFFER_SIZE) % LOG_RING_BUFFER_SIZE;
             size_t free_space = LOG_RING_BUFFER_SIZE - available - 1;
-            
+
             if (free_space >= static_cast<size_t>(len)) {
                 for (int i = 0; i < len; ++i) {
                     s_ring_buffer.data[s_ring_buffer.head] = json_line[static_cast<size_t>(i)];
@@ -146,7 +149,7 @@ void flush() {
     if (bytes_read > 0) {
         buffer[bytes_read] = '\0';
         
-        File file = SD.open(LOG_FILE_PATH, FILE_APPEND);
+        File file = SD_MMC.open(LOG_FILE_PATH, FILE_APPEND);
         if (file) {
             size_t written = file.write(reinterpret_cast<const uint8_t*>(buffer.data()), bytes_read);
             file.close();

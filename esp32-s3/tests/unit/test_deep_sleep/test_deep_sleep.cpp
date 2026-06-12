@@ -1,110 +1,71 @@
 #include <Arduino.h>
-
-#include <cstdio>
+#include <unity.h>
 #include <cstring>
-
 #include "DeepSleep.h"
 #include "esp_sleep.h"
 
 RTC_DATA_ATTR int32_t testBootCount = 0;
 
 void testFilenameGeneration() {
-    Serial.println("\n=== Test: Filename Generation ===");
-
-    // Exercises the production deepsleep::generateFilename() directly so this
-    // test fails if the firmware's filename format ever drifts.
     char buffer[cfg::FILENAME_BUF_SIZE];
-    int32_t testCases[] = {1, 42, 999999, 0};
-    const char* expected[] = {"/photos/photo_000001.jpg", "/photos/photo_000042.jpg",
-                              "/photos/photo_999999.jpg", "/photos/photo_000000.jpg"};
 
-    for (int i = 0; i < 4; i++) {
-        deepsleep::generateFilename(buffer, sizeof(buffer), testCases[i]);
-        if (strcmp(buffer, expected[i]) == 0) {
-            Serial.printf("[PASS] count=%ld -> %s\n", static_cast<long>(testCases[i]), buffer);
-        } else {
-            Serial.printf("[FAIL] count=%ld -> got '%s', expected '%s'\n",
-                          static_cast<long>(testCases[i]), buffer, expected[i]);
-        }
-    }
+    deepsleep::generateFilename(buffer, sizeof(buffer), 1);
+    TEST_ASSERT_EQUAL_STRING("/photos/photo_000001.jpg", buffer);
+
+    deepsleep::generateFilename(buffer, sizeof(buffer), 42);
+    TEST_ASSERT_EQUAL_STRING("/photos/photo_000042.jpg", buffer);
+
+    deepsleep::generateFilename(buffer, sizeof(buffer), 999999);
+    TEST_ASSERT_EQUAL_STRING("/photos/photo_999999.jpg", buffer);
+
+    deepsleep::generateFilename(buffer, sizeof(buffer), 0);
+    TEST_ASSERT_EQUAL_STRING("/photos/photo_000000.jpg", buffer);
 }
 
 void testBootCounterIncrement() {
-    Serial.println("\n=== Test: Boot Counter Increment ===");
-
     int32_t initialCount = testBootCount;
     testBootCount++;
-
-    if (testBootCount == initialCount + 1) {
-        Serial.printf("[PASS] Boot counter incremented: %ld -> %ld\n",
-                      static_cast<long>(initialCount), static_cast<long>(testBootCount));
-    } else {
-        Serial.printf("[FAIL] Boot counter not incremented correctly: %ld -> %ld\n",
-                      static_cast<long>(initialCount), static_cast<long>(testBootCount));
-    }
-
+    TEST_ASSERT_EQUAL(initialCount + 1, testBootCount);
     testBootCount = initialCount;
 }
 
 void testWakeupCauseDetection() {
-    Serial.println("\n=== Test: Wakeup Cause Detection ===");
-
+    // A unit-test run is a fresh power-on / reset, so the cause must be the
+    // cold-boot sentinel. EXT1 only appears after a button wake from deep sleep.
     esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
-
-    Serial.printf("[INFO] Wakeup cause: %d\n", static_cast<int>(cause));
-
-    if (cause == ESP_SLEEP_WAKEUP_UNDEFINED) {
-        Serial.println("[PASS] Cold boot detected (ESP_SLEEP_WAKEUP_UNDEFINED)");
-    } else if (cause == ESP_SLEEP_WAKEUP_EXT1) {
-        Serial.println("[PASS] EXT1 wakeup detected (ESP_SLEEP_WAKEUP_EXT1)");
-    } else {
-        Serial.printf("[INFO] Other wakeup cause: %d\n", static_cast<int>(cause));
-    }
+    TEST_ASSERT_EQUAL_INT(ESP_SLEEP_WAKEUP_UNDEFINED, cause);
 }
 
 void testExt1Bitmask() {
-    Serial.println("\n=== Test: EXT1 Bitmask Configuration ===");
-
     uint64_t expectedMask = 1ULL << cfg::ButtonPins::BUTTON;
-    if (deepsleep::BUTTON_PIN_BITMASK == expectedMask) {
-        Serial.printf("[PASS] Bitmask correct: 0x%llx (GPIO %u)\n",
-                      static_cast<unsigned long long>(deepsleep::BUTTON_PIN_BITMASK),
-                      cfg::ButtonPins::BUTTON);
-    } else {
-        Serial.printf("[FAIL] Bitmask incorrect: got 0x%llx, expected 0x%llx\n",
-                      static_cast<unsigned long long>(deepsleep::BUTTON_PIN_BITMASK),
-                      static_cast<unsigned long long>(expectedMask));
-    }
+    TEST_ASSERT_EQUAL_HEX64(expectedMask, deepsleep::BUTTON_PIN_BITMASK);
 }
 
 void testRtcMemoryPersistence() {
-    Serial.println("\n=== Test: RTC Memory Attribute ===");
-
-    Serial.printf("[INFO] testBootCount address: %p (should be in RTC memory region)\n",
-                  &testBootCount);
-    Serial.printf("[INFO] Current value: %ld\n", static_cast<long>(testBootCount));
-    Serial.println("[PASS] RTC_DATA_ATTR variable accessible");
+    // Persistence across deep sleep can't be exercised in a single run, but we
+    // can at least confirm the RTC_DATA_ATTR variable is writable/readable.
+    int32_t saved = testBootCount;
+    testBootCount = 0x5A5A;
+    TEST_ASSERT_EQUAL_INT32(0x5A5A, testBootCount);
+    testBootCount = saved;
 }
 
-// cppcheck-suppress unusedFunction
+void setUp(void) {}
+void tearDown(void) {}
+
 void setup() {
     Serial.begin(115200);
     delay(2000);
 
-    Serial.println("\n========================================");
-    Serial.println("Deep Sleep Lifecycle Test Suite");
-    Serial.println("========================================");
-
-    testFilenameGeneration();
-    testBootCounterIncrement();
-    testWakeupCauseDetection();
-    testExt1Bitmask();
-    testRtcMemoryPersistence();
-
-    Serial.println("\n========================================");
-    Serial.println("All tests completed");
-    Serial.println("========================================\n");
+    UNITY_BEGIN();
+    RUN_TEST(testFilenameGeneration);
+    RUN_TEST(testBootCounterIncrement);
+    RUN_TEST(testWakeupCauseDetection);
+    RUN_TEST(testExt1Bitmask);
+    RUN_TEST(testRtcMemoryPersistence);
+    UNITY_END();
 }
 
-// cppcheck-suppress unusedFunction
-void loop() { delay(1000); }
+void loop() {
+    delay(1000);
+}
