@@ -21,6 +21,11 @@ String getIPAddress();
 int getRSSI();
 String getSSID();
 
+bool saveCredentials(const String& ssid, const String& password);
+bool loadCredentials(String& ssid, String& password);
+bool hasStoredCredentials();
+bool autoReconnect();
+
 }
 
 #endif

@@ -3,6 +3,7 @@
 #include "Logger.h"
 
 #include <WiFi.h>
+#include <Preferences.h>
 
 static wifiManager::WifiMode currentMode = wifiManager::WifiMode::IDLE;
 
@@ -105,6 +106,65 @@ String getSSID() {
         return WiFi.SSID();
     }
     return "";
+}
+
+bool saveCredentials(const String& ssid, const String& password) {
+    Preferences prefs;
+    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, false)) {
+        LOG_ERROR(TAG_WIFI, "Failed to open NVS namespace");
+        return false;
+    }
+    
+    bool ok = prefs.putString(cfg::NVS_WIFI_SSID_KEY, ssid) > 0;
+    ok = ok && prefs.putString(cfg::NVS_WIFI_PASS_KEY, password) > 0;
+    prefs.end();
+    
+    if (ok) {
+        LOG_INFO(TAG_WIFI, "Wi-Fi credentials saved to NVS");
+    }
+    return ok;
+}
+
+bool loadCredentials(String& ssid, String& password) {
+    Preferences prefs;
+    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, true)) {
+        LOG_ERROR(TAG_WIFI, "Failed to open NVS namespace (read-only)");
+        return false;
+    }
+    
+    ssid = prefs.getString(cfg::NVS_WIFI_SSID_KEY, "");
+    password = prefs.getString(cfg::NVS_WIFI_PASS_KEY, "");
+    prefs.end();
+    
+    if (ssid.length() > 0) {
+        LOG_INFO(TAG_WIFI, "Wi-Fi credentials loaded from NVS");
+        return true;
+    }
+    
+    return false;
+}
+
+bool hasStoredCredentials() {
+    Preferences prefs;
+    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, true)) {
+        return false;
+    }
+    
+    String ssid = prefs.getString(cfg::NVS_WIFI_SSID_KEY, "");
+    prefs.end();
+    
+    return ssid.length() > 0;
+}
+
+bool autoReconnect() {
+    String ssid, password;
+    if (!loadCredentials(ssid, password)) {
+        LOG_INFO(TAG_WIFI, "No stored credentials for auto-reconnect");
+        return false;
+    }
+    
+    LOG_INFO(TAG_WIFI, "Auto-reconnecting to: %s", ssid.c_str());
+    return connectSTA(ssid, password);
 }
 
 }
