@@ -1,4 +1,5 @@
 #include "BleConnectivity.h"
+#include "BleCommandParser.h"
 #include "Config.h"
 #include "Logger.h"
 
@@ -13,8 +14,12 @@ static bleConnectivity::CommandCallback commandCallback = nullptr;
 
 class CommandCallbackHandler : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic* pCharacteristic) override {
+        String value = pCharacteristic->getValue().c_str();
+        bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(value);
+        
+        LOG_INFO(TAG_BLE, "Command received: type=%d", static_cast<int>(cmd.type));
+        
         if (commandCallback) {
-            String value = pCharacteristic->getValue().c_str();
             commandCallback(value);
         }
     }
