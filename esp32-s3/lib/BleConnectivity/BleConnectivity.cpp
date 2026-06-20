@@ -85,6 +85,22 @@ void notifyStatus(const String& payload) {
     }
 }
 
+void notifyConnected(const String& mode) {
+    notifyStatus("CONNECTED:" + mode);
+}
+
+void notifyErrorWifi() {
+    notifyStatus("ERROR_WIFI");
+}
+
+void notifyIpReady(const String& ip) {
+    notifyStatus("IP_READY:" + ip);
+}
+
+void notifyTransferProgress(uint8_t percent) {
+    notifyStatus("TRANSFER_PROGRESS:" + String(percent));
+}
+
 BLECharacteristic* getCommandCharacteristic() {
     return pCommandChar;
 }

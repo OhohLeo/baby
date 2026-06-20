@@ -10,6 +10,10 @@ void init();
 void startAdvertising();
 void stopAdvertising();
 void notifyStatus(const String& payload);
+void notifyConnected(const String& mode);
+void notifyErrorWifi();
+void notifyIpReady(const String& ip);
+void notifyTransferProgress(uint8_t percent);
 BLECharacteristic* getCommandCharacteristic();
 
 using CommandCallback = void (*)(const String& command);
