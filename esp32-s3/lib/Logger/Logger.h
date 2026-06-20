@@ -7,6 +7,10 @@
 #define TAG_STRG "STRG"
 #define TAG_CAM  "CAM"
 #define TAG_BTN  "BTN"
+#define TAG_BLE  "BLE"
+#define TAG_WIFI "WIFI"
+#define TAG_HTTP "HTTP"
+#define TAG_MDNS "MDNS"
 
 // Bunyan log levels
 enum class LogLevel : int {

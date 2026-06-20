@@ -38,6 +38,29 @@ constexpr size_t FILENAME_BUF_SIZE = 32;
 // by the storage layer (SD.open does not auto-create parent directories).
 constexpr char PHOTO_DIR[] = "/photos";
 
+constexpr char UPLOAD_DIR[] = "/uploads";
+
+constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 10000;
+
+constexpr uint32_t IDLE_TIMEOUT_MS = 300000;
+
+constexpr size_t HTTP_CHUNK_SIZE = 1460;
+
+constexpr char BLE_DEVICE_NAME[] = "baby";
+
+constexpr char NVS_WIFI_NAMESPACE[] = "wifi_creds";
+constexpr char NVS_WIFI_SSID_KEY[] = "ssid";
+constexpr char NVS_WIFI_PASS_KEY[] = "password";
+
+constexpr char SOFTAP_SSID[] = "baby";
+constexpr char SOFTAP_PASSWORD[] = "babypassword";
+constexpr uint8_t SOFTAP_CHANNEL = 1;
+constexpr uint8_t SOFTAP_MAX_CLIENTS = 1;
+
+constexpr char BLE_SERVICE_BABY_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def012345678";
+constexpr char BLE_CHAR_COMMAND[] = "a1b2c3d4-1234-5678-9abc-def012345679";
+constexpr char BLE_CHAR_STATUS[] = "a1b2c3d4-1234-5678-9abc-def01234567a";
+
 }
 
 #endif
