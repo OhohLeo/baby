@@ -1,6 +1,7 @@
 #include "HttpServer.h"
 #include "Config.h"
 #include "Logger.h"
+#include "Storage.h"
 #include "WifiManager.h"
 
 #include <WebServer.h>
@@ -32,27 +33,66 @@ void handleStatus() {
 void handleUpload() {
     HTTPUpload& upload = pServer->upload();
     static File uploadFile;
-    
+    static String uploadPath;
+    static bool uploadFailed;
+
     if (upload.status == UPLOAD_FILE_START) {
-        uint64_t freeSpace = SD_MMC.totalBytes() - SD_MMC.usedBytes();
-        if (freeSpace < 1024) {
-            pServer->send(507, "application/json", "{\"error\":\"storage full\"}");
+        uploadFailed = false;
+        uploadPath = "";
+
+        // Create the upload directory if missing — SD_MMC.open(FILE_WRITE) does not
+        // create parent directories, so a write to a non-existent dir silently fails.
+        if (!storage::ensureDir(cfg::UPLOAD_DIR)) {
+            uploadFailed = true;
+            LOG_ERROR(TAG_HTTP, "Upload: cannot create %s", cfg::UPLOAD_DIR);
             return;
         }
-        
-        String path = String(cfg::UPLOAD_DIR) + "/" + String(millis()) + "_" + upload.filename;
-        uploadFile = SD_MMC.open(path, FILE_WRITE);
-        LOG_INFO(TAG_HTTP, "Upload started: %s", path.c_str());
+
+        uint64_t freeSpace = SD_MMC.totalBytes() - SD_MMC.usedBytes();
+        if (freeSpace < cfg::HTTP_CHUNK_SIZE) {
+            uploadFailed = true;
+            LOG_ERROR(TAG_HTTP, "Upload: insufficient storage (%llu bytes free)",
+                      static_cast<unsigned long long>(freeSpace));
+            return;
+        }
+
+        uploadPath = String(cfg::UPLOAD_DIR) + "/" + String(millis()) + "_" + upload.filename;
+        uploadFile = SD_MMC.open(uploadPath, FILE_WRITE);
+        if (!uploadFile) {
+            uploadFailed = true;
+            LOG_ERROR(TAG_HTTP, "Upload: cannot open %s for writing", uploadPath.c_str());
+            return;
+        }
+        LOG_INFO(TAG_HTTP, "Upload started: %s", uploadPath.c_str());
     } else if (upload.status == UPLOAD_FILE_WRITE) {
-        if (uploadFile) {
-            uploadFile.write(upload.buf, upload.currentSize);
+        if (uploadFile && !uploadFailed) {
+            size_t written = uploadFile.write(upload.buf, upload.currentSize);
+            if (written < upload.currentSize) {
+                // Short write means the card filled up mid-stream.
+                uploadFailed = true;
+                LOG_ERROR(TAG_HTTP, "Upload: short write (%zu/%zu) — storage full",
+                          written, upload.currentSize);
+            }
         }
     } else if (upload.status == UPLOAD_FILE_END) {
         if (uploadFile) {
             uploadFile.close();
-            LOG_INFO(TAG_HTTP, "Upload complete: %zu bytes", upload.totalSize);
         }
-        pServer->send(200, "application/json", "{\"success\":true}");
+        if (uploadFailed) {
+            if (uploadPath.length() > 0 && SD_MMC.exists(uploadPath)) {
+                SD_MMC.remove(uploadPath);
+            }
+            pServer->send(507, "application/json", "{\"error\":\"storage full\"}");
+            return;
+        }
+
+        JsonDocument doc;
+        doc["filename"] = uploadPath;
+        doc["size"] = upload.totalSize;
+        String response;
+        serializeJson(doc, response);
+        pServer->send(200, "application/json", response);
+        LOG_INFO(TAG_HTTP, "Upload complete: %s (%zu bytes)", uploadPath.c_str(), upload.totalSize);
     }
 }
 

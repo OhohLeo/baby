@@ -1,6 +1,5 @@
 # BLE GATT profile — firmware↔app contract.
-# Validated against gatt-schema.json. No real services yet; this is a minimal
-# placeholder so the schema check has something to lint. Add services per feature.
+# Validated against gatt-schema.json.
 device_name: baby
 services:
   - name: Device Information
@@ -9,4 +8,17 @@ services:
       - name: Firmware Revision
         uuid: 00002a26-0000-1000-8000-00805f9b34fb
         properties: [read]
+        format: string
+
+  - name: Baby Control
+    uuid: a1b2c3d4-1234-5678-9abc-def012345678
+    characteristics:
+      - name: Command
+        uuid: a1b2c3d4-1234-5678-9abc-def012345679
+        properties: [write]
+        format: string
+
+      - name: Status
+        uuid: a1b2c3d4-1234-5678-9abc-def01234567a
+        properties: [notify]
         format: string

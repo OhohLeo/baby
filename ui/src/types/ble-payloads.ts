@@ -5,9 +5,12 @@ export const ConnectedNotificationSchema = z.object({
   mode: z.enum(['STA', 'AP', 'HOTSPOT']),
 });
 
+// Strict IPv4: each octet 0–255 (rejects e.g. 999.999.999.999).
+const IPV4_REGEX = /^((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)$/;
+
 export const IpReadyNotificationSchema = z.object({
   type: z.literal('IP_READY'),
-  ip: z.string().regex(/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/),
+  ip: z.string().regex(IPV4_REGEX),
 });
 
 export const ErrorWifiNotificationSchema = z.object({

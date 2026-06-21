@@ -1,5 +1,5 @@
 import React from 'react';
-import { Banner, Button } from 'react-native-paper';
+import { Banner } from 'react-native-paper';
 
 type PermissionBannerProps = {
   visible: boolean;

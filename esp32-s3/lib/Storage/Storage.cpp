@@ -27,9 +27,25 @@ auto storage::initStorage() -> bool {
     return false;
 }
 
-// Ensure the parent directory of `path` exists. SD.open(..., FILE_WRITE) does
-// not create missing parent directories, so a write to "/photos/foo.jpg" fails
-// unless "/photos" already exists. Creates a single level (sufficient here).
+// Ensure a single-level directory exists. SD.open(..., FILE_WRITE) does not
+// create missing parent directories, so a write to "/photos/foo.jpg" fails
+// unless "/photos" already exists.
+auto storage::ensureDir(const char* dir) -> bool {
+    if (!dir || dir[0] == '\0') {
+        return false;
+    }
+    if (SD_MMC.exists(dir)) {
+        return true;
+    }
+    if (SD_MMC.mkdir(dir)) {
+        LOG_INFO(TAG_STRG, "ensureDir: created directory '%s'", dir);
+        return true;
+    }
+    LOG_WARNING(TAG_STRG, "ensureDir: failed to create directory '%s'", dir);
+    return false;
+}
+
+// Ensure the parent directory of `path` exists (single level, sufficient here).
 static void ensureParentDir(const char* path) {
     const char* slash = strrchr(path, '/');
     if (!slash || slash == path) {
@@ -44,14 +60,7 @@ static void ensureParentDir(const char* path) {
     memcpy(dir.data(), path, dirLen);
     dir[dirLen] = '\0';
 
-    if (!SD_MMC.exists(dir.data())) {
-        // NOLINTNEXTLINE(bugprone-branch-clone)
-        if (SD_MMC.mkdir(dir.data())) {
-            LOG_INFO(TAG_STRG, "saveFile: created directory '%s'", dir.data());
-        } else {
-            LOG_WARNING(TAG_STRG, "saveFile: failed to create directory '%s'", dir.data());
-        }
-    }
+    storage::ensureDir(dir.data());
 }
 
 // cppcheck-suppress unusedFunction

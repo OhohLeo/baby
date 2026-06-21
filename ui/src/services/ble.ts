@@ -1,4 +1,4 @@
-import { BleManager, Device, State } from 'react-native-ble-plx';
+import { BleManager, Device, State, Subscription } from 'react-native-ble-plx';
 import { BLE_UUIDS, BLE_DEVICE_NAME_PREFIX } from '@/constants/ble';
 
 let manager: BleManager | null = null;
@@ -55,12 +55,12 @@ export async function sendCommand(deviceId: string, command: string): Promise<vo
   );
 }
 
-export async function subscribeStatus(
+export function subscribeStatus(
   deviceId: string,
   callback: (payload: string) => void,
-): Promise<void> {
+): Subscription {
   const mgr = initialize();
-  await mgr.monitorCharacteristicForDevice(
+  return mgr.monitorCharacteristicForDevice(
     deviceId,
     BLE_UUIDS.BABY_CONTROL_SERVICE,
     BLE_UUIDS.STATUS_CHARACTERISTIC,

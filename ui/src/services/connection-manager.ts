@@ -3,7 +3,7 @@ import * as ble from './ble';
 import * as http from './http';
 import * as networkBinding from './network-binding';
 import { parseNotification } from '@/types/ble-payloads';
-import { BLE_COMMANDS } from '@/constants/ble';
+import { BLE_COMMANDS, SOFTAP_SSID, SOFTAP_PASSWORD } from '@/constants/ble';
 
 export type ConnectionCallback = (phase: ConnectionPhase, error?: string) => void;
 
@@ -39,29 +39,39 @@ export async function connect(
       throw new Error('Invalid connection mode or missing credentials');
     }
 
-    await ble.sendCommand(device.id, command);
-
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error('Wi-Fi connection timeout'));
-      }, 10000);
-
-      ble.subscribeStatus(device.id, (payload) => {
-        const notification = parseNotification(payload);
-        if (!notification) return;
-
-        if (notification.type === 'IP_READY') {
-          clearTimeout(timeout);
-          resolve();
-        } else if (notification.type === 'ERROR_WIFI') {
-          clearTimeout(timeout);
-          reject(new Error('Wi-Fi connection failed'));
-        }
-      });
+    // Build the wait-for-IP_READY promise and subscribe to status BEFORE sending the
+    // command, so a notification that arrives immediately (e.g. instant SoftAP) is not
+    // missed. The monitor is torn down in `finally` to avoid leaking subscriptions.
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let onIpReady: () => void = () => {};
+    let onError: (err: Error) => void = () => {};
+    const ipReady = new Promise<void>((resolve, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('Wi-Fi connection timeout')), 10000);
+      onIpReady = resolve;
+      onError = reject;
     });
 
+    const subscription = ble.subscribeStatus(device.id, (payload) => {
+      const notification = parseNotification(payload);
+      if (!notification) return;
+
+      if (notification.type === 'IP_READY') {
+        onIpReady();
+      } else if (notification.type === 'ERROR_WIFI') {
+        onError(new Error('Wi-Fi connection failed'));
+      }
+    });
+
+    try {
+      await ble.sendCommand(device.id, command);
+      await ipReady;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      subscription.remove();
+    }
+
     if (mode === 'AP') {
-      await networkBinding.bindToNetwork('baby');
+      await networkBinding.bindToNetwork(SOFTAP_SSID, SOFTAP_PASSWORD);
     }
 
     const healthOk = await http.fetchHealth();

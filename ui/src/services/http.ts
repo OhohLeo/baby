@@ -12,7 +12,6 @@ const DeviceStatusSchema = z.object({
 const UploadResultSchema = z.object({
   filename: z.string(),
   size: z.number(),
-  success: z.boolean(),
 });
 
 const API_BASE = process.env.EXPO_PUBLIC_API_URL ?? 'http://baby.local';
@@ -58,35 +57,38 @@ export async function uploadFile(
 
   const maxRetries = 3;
   const delays = [200, 400, 800];
+  let lastError: unknown;
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
+    let response: Response;
     try {
-      const response = await fetch(`${baseUrl}/upload`, {
+      response = await fetch(`${baseUrl}/upload`, {
         method: 'POST',
         body: formData,
         headers: {
           'Content-Type': 'multipart/form-data',
         },
       });
-
-      if (response.status === 507) {
-        throw new Error('Device storage full');
-      }
-
-      if (!response.ok) {
-        throw new Error(`Upload failed with status ${response.status}`);
-      }
-
-      const data = await response.json();
-      return UploadResultSchema.parse(data);
     } catch (error) {
+      // Transport failure — retry with exponential back-off.
+      lastError = error;
       if (attempt < maxRetries - 1) {
         await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
-      } else {
-        throw error;
+        continue;
       }
+      throw error;
     }
+
+    // Server responded — these are terminal, do not retry.
+    if (response.status === 507) {
+      throw new Error('Device storage full');
+    }
+    if (!response.ok) {
+      throw new Error(`Upload failed with status ${response.status}`);
+    }
+    const data = await response.json();
+    return UploadResultSchema.parse(data);
   }
 
-  throw new Error('Upload failed after all retries');
+  throw lastError ?? new Error('Upload failed after all retries');
 }

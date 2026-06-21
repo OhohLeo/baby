@@ -1,4 +1,4 @@
-export async function bindToNetwork(ssid: string): Promise<void> {
+export async function bindToNetwork(ssid: string, password?: string): Promise<void> {
   console.warn('Network binding not implemented on this platform');
 }
 

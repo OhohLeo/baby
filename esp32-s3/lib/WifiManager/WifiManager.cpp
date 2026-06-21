@@ -9,36 +9,45 @@ static wifiManager::WifiMode currentMode = wifiManager::WifiMode::IDLE;
 
 namespace wifiManager {
 
-bool connectSTA(const String& ssid, const String& password) {
-    LOG_INFO(TAG_WIFI, "Connecting to STA: %s", ssid.c_str());
-    
+// Shared station-mode connect used by both STA provisioning and hotspot mode:
+// the Wi-Fi flow is identical, only the resulting mode label differs.
+static bool connectStation(const String& ssid, const String& password, WifiMode resultMode) {
+    const char* label = (resultMode == WifiMode::HOTSPOT) ? "HOTSPOT" : "STA";
+    LOG_INFO(TAG_WIFI, "Connecting to %s: %s", label, ssid.c_str());
+
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid.c_str(), password.c_str());
-    
+
     uint32_t startMs = millis();
     while (WiFi.status() != WL_CONNECTED && (millis() - startMs) < cfg::WIFI_CONNECT_TIMEOUT_MS) {
         delay(100);
     }
-    
+
     if (WiFi.status() == WL_CONNECTED) {
-        currentMode = WifiMode::STA;
-        LOG_INFO(TAG_WIFI, "Wi-Fi connected (STA): %s", WiFi.localIP().toString().c_str());
+        currentMode = resultMode;
+        LOG_INFO(TAG_WIFI, "Wi-Fi connected (%s): %s", label, WiFi.localIP().toString().c_str());
         return true;
     }
-    
+
     LOG_ERROR(TAG_WIFI, "Wi-Fi connection failed (timeout)");
     return false;
+}
+
+bool connectSTA(const String& ssid, const String& password) {
+    return connectStation(ssid, password, WifiMode::STA);
 }
 
 bool startSoftAP() {
     LOG_INFO(TAG_WIFI, "Starting SoftAP: %s", cfg::SOFTAP_SSID);
     
     WiFi.mode(WIFI_AP);
+    // 4th arg is ssid_hidden (0 = broadcast). WPA2 is applied automatically once a
+    // passphrase is set; passing an auth-mode enum here would hide the SSID.
     bool result = WiFi.softAP(
         cfg::SOFTAP_SSID,
         cfg::SOFTAP_PASSWORD,
         cfg::SOFTAP_CHANNEL,
-        WIFI_AUTH_WPA2_PSK,
+        0,
         cfg::SOFTAP_MAX_CLIENTS
     );
     
@@ -53,24 +62,7 @@ bool startSoftAP() {
 }
 
 bool connectHotspot(const String& ssid, const String& password) {
-    LOG_INFO(TAG_WIFI, "Connecting to hotspot: %s", ssid.c_str());
-    
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(ssid.c_str(), password.c_str());
-    
-    uint32_t startMs = millis();
-    while (WiFi.status() != WL_CONNECTED && (millis() - startMs) < cfg::WIFI_CONNECT_TIMEOUT_MS) {
-        delay(100);
-    }
-    
-    if (WiFi.status() == WL_CONNECTED) {
-        currentMode = WifiMode::HOTSPOT;
-        LOG_INFO(TAG_WIFI, "Wi-Fi connected (HOTSPOT): %s", WiFi.localIP().toString().c_str());
-        return true;
-    }
-    
-    LOG_ERROR(TAG_WIFI, "Hotspot connection failed (timeout)");
-    return false;
+    return connectStation(ssid, password, WifiMode::HOTSPOT);
 }
 
 void disconnect() {

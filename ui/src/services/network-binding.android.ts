@@ -1,13 +1,13 @@
 import { Platform } from 'react-native';
 import WifiManager from 'react-native-wifi-reborn';
 
-export async function bindToNetwork(ssid: string): Promise<void> {
+export async function bindToNetwork(ssid: string, password?: string): Promise<void> {
   if (Platform.OS !== 'android') {
     return;
   }
 
   try {
-    await WifiManager.connectToProtectedSSID(ssid, '', false, false);
+    await WifiManager.connectToProtectedSSID(ssid, password ?? '', false, false);
     console.log(`Connected to ${ssid}`);
   } catch (error) {
     console.error('Failed to bind to network:', error);

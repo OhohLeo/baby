@@ -1,6 +1,7 @@
 import { Slot } from 'expo-router';
 import { PaperProvider, MD3LightTheme, MD3DarkTheme } from 'react-native-paper';
 import { TOKENS } from '@/constants/theme';
+import { useThemePreference } from '@/hooks/use-theme-preference';
 
 const lightTheme = {
   ...MD3LightTheme,
@@ -63,8 +64,9 @@ const darkTheme = {
 };
 
 export default function RootLayout() {
+  const { isDark } = useThemePreference();
   return (
-    <PaperProvider theme={lightTheme}>
+    <PaperProvider theme={isDark ? darkTheme : lightTheme}>
       <Slot />
     </PaperProvider>
   );

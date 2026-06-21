@@ -4,6 +4,7 @@ import { Text, Card, Button, useTheme, Switch } from 'react-native-paper';
 import DeviceCard from '@/components/DeviceCard';
 import PermissionBanner from '@/components/PermissionBanner';
 import ConnectSteps from '@/components/ConnectSteps';
+import WifiCredentialsDialog from '@/components/WifiCredentialsDialog';
 import { useDevices } from '@/hooks/use-devices';
 import { useConnection } from '@/hooks/use-connection';
 import { usePermissions } from '@/hooks/use-permissions';
@@ -16,12 +17,19 @@ const SettingsScreen = () => {
   const { hasPermissions, requestPermissions } = usePermissions();
   const { isDark, setPreference } = useThemePreference();
   const [isConnecting, setIsConnecting] = useState(false);
+  const [credentialsVisible, setCredentialsVisible] = useState(false);
 
-  const handleConnect = async () => {
+  const handleConnect = () => {
     if (!selectedDevice) return;
+    setCredentialsVisible(true);
+  };
+
+  const handleSubmitCredentials = async (ssid: string, password: string) => {
+    if (!selectedDevice) return;
+    setCredentialsVisible(false);
     setIsConnecting(true);
     try {
-      await connect(selectedDevice, 'STA', 'TestWiFi', 'password123');
+      await connect(selectedDevice, 'STA', ssid, password);
     } catch (err) {
       console.error('Connection failed:', err);
     } finally {
@@ -36,6 +44,11 @@ const SettingsScreen = () => {
 
   return (
     <ScrollView style={[styles.container, { backgroundColor: theme.colors.background }]}>
+      <WifiCredentialsDialog
+        visible={credentialsVisible}
+        onDismiss={() => setCredentialsVisible(false)}
+        onSubmit={handleSubmitCredentials}
+      />
       <PermissionBanner visible={!hasPermissions} onGrant={requestPermissions} />
 
       {selectedDevice ? (

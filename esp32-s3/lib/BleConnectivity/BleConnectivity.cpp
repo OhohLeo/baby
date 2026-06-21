@@ -1,5 +1,4 @@
 #include "BleConnectivity.h"
-#include "BleCommandParser.h"
 #include "Config.h"
 #include "Logger.h"
 
@@ -15,10 +14,8 @@ static bleConnectivity::CommandCallback commandCallback = nullptr;
 class CommandCallbackHandler : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic* pCharacteristic) override {
         String value = pCharacteristic->getValue().c_str();
-        bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(value);
-        
-        LOG_INFO(TAG_BLE, "Command received: type=%d", static_cast<int>(cmd.type));
-        
+        LOG_INFO(TAG_BLE, "Command received: %s", value.c_str());
+
         if (commandCallback) {
             commandCallback(value);
         }
@@ -95,10 +92,6 @@ void notifyErrorWifi() {
 
 void notifyIpReady(const String& ip) {
     notifyStatus("IP_READY:" + ip);
-}
-
-void notifyTransferProgress(uint8_t percent) {
-    notifyStatus("TRANSFER_PROGRESS:" + String(percent));
 }
 
 BLECharacteristic* getCommandCharacteristic() {

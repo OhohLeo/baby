@@ -30,5 +30,4 @@ export interface DeviceStatus {
 export interface UploadResult {
   filename: string;
   size: number;
-  success: boolean;
 }

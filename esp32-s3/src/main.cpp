@@ -21,7 +21,15 @@ RTC_DATA_ATTR int32_t operationalBootCount = 0;
 
 static constexpr gpio_num_t BUTTON_GPIO = static_cast<gpio_num_t>(cfg::ButtonPins::BUTTON);
 
+// Connectivity mode keeps the device awake to serve BLE provisioning + HTTP.
+// `shutdownRequested` is set from the BLE write callback (TRANSFER_COMPLETE) and
+// consumed in loop(), so the BLE stack is never torn down from inside its own
+// callback. `lastActivityMs` drives the idle-timeout deep sleep.
+static volatile bool shutdownRequested = false;
+static volatile uint32_t lastActivityMs = 0;
+
 void handleBleCommand(const String& command) {
+    lastActivityMs = millis();
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(command);
     
     switch (cmd.type) {
@@ -45,6 +53,8 @@ void handleBleCommand(const String& command) {
                 httpServer::start();
                 bleConnectivity::notifyConnected("AP");
                 bleConnectivity::notifyIpReady(wifiManager::getIPAddress());
+            } else {
+                bleConnectivity::notifyErrorWifi();
             }
             break;
             
@@ -62,13 +72,10 @@ void handleBleCommand(const String& command) {
             break;
             
         case bleCommandParser::CommandType::TRANSFER_COMPLETE:
-            LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command");
-            httpServer::stop();
-            mdnsManager::stop();
-            wifiManager::disconnect();
-            bleConnectivity::stopAdvertising();
-            BLEDevice::deinit(true);
-            LOG_INFO(TAG_BLE, "Radios shutdown complete");
+            LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command, requesting radio shutdown");
+            // Defer teardown to loop(): calling BLEDevice::deinit() here would free
+            // the BLE stack from inside its own GATT write callback (use-after-free).
+            shutdownRequested = true;
             break;
             
         default:
@@ -195,12 +202,14 @@ void setup() {
         } else {
             LOG_WARNING(TAG_SYS, "Auto-reconnect failed, falling back to BLE advertising");
             bleConnectivity::notifyErrorWifi();
-            bleConnectivity::startAdvertising();
         }
     } else {
         LOG_INFO(TAG_SYS, "No stored credentials, starting BLE advertising");
-        bleConnectivity::startAdvertising();
     }
+
+    // Always advertise so the app can connect over BLE — whether we auto-reconnected
+    // (IDLE state = advertising + HTTP ready) or are waiting for provisioning.
+    bleConnectivity::startAdvertising();
 
     if (!camera::init()) {
         LOG_ERROR(TAG_CAM, "Camera initialization failed");
@@ -229,13 +238,39 @@ void setup() {
     }
 
     waitForButtonRelease();
-    configureExt1Wakeup();
+
+    // Stay awake to serve BLE provisioning + HTTP; loop() pumps the HTTP server and
+    // deep-sleeps on TRANSFER_COMPLETE or after IDLE_TIMEOUT_MS of inactivity. The
+    // task watchdog is released so the long-lived loop doesn't trip it.
     deinitWatchdogIfActive();
-    enterDeepSleep();
+    lastActivityMs = millis();
+    LOG_INFO(TAG_SYS, "Connectivity mode active (idle timeout %lu ms)",
+             static_cast<unsigned long>(cfg::IDLE_TIMEOUT_MS));
 #endif
 }
 
 // cppcheck-suppress unusedFunction
 void loop() {
+#if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
     httpServer::handleClient();
+
+    if (shutdownRequested) {
+        LOG_INFO(TAG_BLE, "Shutting down radios (TRANSFER_COMPLETE)");
+        httpServer::stop();
+        mdnsManager::stop();
+        wifiManager::disconnect();
+        bleConnectivity::stopAdvertising();
+        BLEDevice::deinit(true);
+        LOG_INFO(TAG_BLE, "Radios shutdown complete");
+        configureExt1Wakeup();
+        enterDeepSleep();
+        return;
+    }
+
+    if (millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
+        LOG_INFO(TAG_SYS, "Idle timeout reached, entering deep sleep");
+        configureExt1Wakeup();
+        enterDeepSleep();
+    }
+#endif
 }

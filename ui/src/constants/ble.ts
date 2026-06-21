@@ -8,6 +8,10 @@ export const BLE_UUIDS = {
 
 export const BLE_DEVICE_NAME_PREFIX = 'baby';
 
+// SoftAP credentials — must match the firmware's cfg::SOFTAP_SSID / SOFTAP_PASSWORD.
+export const SOFTAP_SSID = 'baby';
+export const SOFTAP_PASSWORD = 'babypassword';
+
 export const BLE_COMMANDS = {
   PROV: (ssid: string, password: string) => `PROV:${ssid},${password}`,
   START_SOFTAP: 'START_SOFTAP',
