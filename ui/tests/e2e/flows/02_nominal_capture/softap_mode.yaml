@@ -1,0 +1,28 @@
+appId: ${MAESTRO_APP_ID}
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Settings"
+    timeout: 10000
+- assertVisible: "Selected device"
+- assertVisible: "Disconnected"
+- tapOn: "Connect"
+- extendedWaitUntil:
+    visible: "Wi-Fi credentials"
+    timeout: 5000
+- tapOn: "Network (SSID)"
+- inputText: "any"
+- tapOn: "Password"
+- inputText: "any"
+- tapOn:
+    text: "Connect"
+    index: 1
+- extendedWaitUntil:
+    visible: "Detecting equipment"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Linking over Wi-Fi"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Connected"
+    timeout: 15000

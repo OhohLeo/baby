@@ -1,0 +1,55 @@
+# Reproducible E2E stack for CI — contract-layer target (no Android emulator / KVM).
+#
+#   ./tests.sh e2e
+#
+# Runs the Pytest suite (ui/tests/e2e) against a Prism HTTP mock built from the OpenAPI
+# contract, with Bumble validating the BLE GATT profile offline. The Maestro UI flows
+# require an Android emulator + APK and are SKIPPED here — see the opt-in `ui` profile at
+# the bottom of this file and ui/tests/e2e/README.md.
+#
+# Everything is baked at build time (no source bind mounts) so the stack also works under
+# Docker-in-Docker, where compose can't mount the runner's checkout.
+
+services:
+  prism:
+    build:
+      context: .
+      dockerfile: ui/tests/e2e/prism.Dockerfile
+    networks: [e2e-net]
+    # Port not published: only the `e2e` service talks to it over the private network.
+
+  e2e:
+    build:
+      context: .
+      dockerfile: ui/tests/e2e/Dockerfile
+    depends_on:
+      - prism
+    environment:
+      # External-mode Prism: the harness targets this URL instead of spawning its own,
+      # and hard-fails (not skips) if it's unreachable. See conftest.py:wifi_mock.
+      - E2E_HTTP_BASE_URL=http://prism:4010
+      # E2E_BLE_LIVE unset -> Bumble builds/validates the GATT table without advertising.
+    command: ["pytest", "ui/tests/e2e", "-q", "-rs"]
+    networks: [e2e-net]
+
+networks:
+  e2e-net:
+    driver: bridge
+
+# --- Opt-in full-UI profile (requires /dev/kvm) --------------------------------------
+# Running the Maestro UI flows needs an Android emulator + an installed APK and BLE bridged
+# via netsim. This is KVM-dependent and not part of the default CI target. Sketch:
+#
+#   android:
+#     image: budtmo/docker-android:emulator_14.0   # or another KVM-capable emulator image
+#     privileged: true
+#     devices: ["/dev/kvm:/dev/kvm"]
+#     profiles: ["ui"]
+#     networks: [e2e-net]
+#
+# Then extend the `e2e` service (profile "ui") with Maestro installed, plus:
+#   environment:
+#     - MAESTRO_APP_ID=<built APK package id>
+#     - E2E_BLE_LIVE=1
+#     - BUMBLE_TRANSPORT=android-netsim
+# and build/install the APK before `pytest`. Run with: docker compose --profile ui ...

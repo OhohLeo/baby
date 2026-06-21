@@ -6,9 +6,11 @@
   "scripts": {
     "lint:http": "spectral lint http/openapi.yaml",
     "lint:ble": "ajv validate -s ble/gatt-schema.json -d ble/gatt-profile.yaml",
-    "validate-all": "npm run lint:http && npm run lint:ble"
+    "validate-all": "npm run lint:http && npm run lint:ble",
+    "mock:http": "prism mock http/openapi.yaml"
   },
   "devDependencies": {
+    "@stoplight/prism-cli": "^5.8.0",
     "@stoplight/spectral-cli": "^6.11.0",
     "ajv-cli": "^5.0.0"
   }

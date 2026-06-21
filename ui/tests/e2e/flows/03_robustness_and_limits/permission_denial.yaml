@@ -1,0 +1,8 @@
+appId: ${MAESTRO_APP_ID}
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Bluetooth and location permissions are required"
+    timeout: 10000
+- assertVisible: "Grant"
+- assertVisible: "Open Settings"

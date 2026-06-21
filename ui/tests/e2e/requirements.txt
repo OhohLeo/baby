@@ -1,0 +1,10 @@
+# Python dependencies for the contract-driven full-stack E2E harness.
+# Install with: pip install -r ui/tests/e2e/requirements.txt
+#
+# Note: Prism (HTTP mock) and Maestro (UI automation) are external CLIs, not pip
+# packages — see README.md for how the harness locates them.
+pytest>=8.0
+bumble>=0.0.200  # Google BLE stack — virtual peripheral from gatt-profile.yaml
+pyyaml>=6.0        # parse the GATT profile / Maestro flows
+jsonschema>=4.0    # validate gatt-profile.yaml against gatt-schema.json
+httpx>=0.27        # readiness polling + contract smoke checks against Prism
