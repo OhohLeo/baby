@@ -1,0 +1,19 @@
+implemented: feat(ble): add BLE connectivity service skeleton
+implemented: feat(ble): implement command write callback parser
+implemented: feat(ble): add status notification helpers
+implemented: feat(wifi): add WifiManager with STA/AP/HOTSPOT modes
+implemented: feat(wifi): persist credentials in NVS via Preferences
+implemented: feat(http): add HTTP server with upload endpoint
+implemented: feat(mdns): add mDNS service registration
+implemented: feat(main): integrate connectivity lifecycle in setup()
+implemented: test(ble): cover BLE command parsing and notifications
+implemented: test(wifi): cover Wi-Fi mode switching and NVS persistence
+implemented: test(http): cover HTTP upload streaming and status endpoint
+implemented: docs(esp32): add BLE/Wi-Fi connectivity E2E test plan
+implemented: feat(types): add device and connection types
+implemented: feat(constants): add M3 theme tokens and BLE UUIDs
+implemented: feat(theme): configure Paper light/dark theme
+implemented: feat(services): add BLE, HTTP, mDNS, and network binding services
+implemented: feat(hooks): add BLE, connection, device, permission hooks
+implemented: feat(components): add ConnectSteps, device list, and permission components
+implemented: feat(screens): add Settings screen and restructure routes
