@@ -53,3 +53,30 @@ objection_count: 0
 2. `feat(ui): add device info screen` — centered RN Paper card rendering both revisions.
 3. `test(ui): cover device info screen` — Jest test with mocked BLE revisions.
 -->
+
+## 6. E2E Test Plan
+> List the full-stack End-to-End tests to add under `ui/tests/e2e/`, organized by user
+> journey. These drive the **real Expo UI** against a **simulated device** — Prism mocks
+> the HTTP side from `/contracts/http/openapi.yaml`, Bumble mocks BLE from
+> `/contracts/ble/gatt-profile.yaml`. Every assertion ties back to `/contracts`.
+> Each entry must specify the Maestro flow path, the user story it validates, the
+> simulated device state (Prism response and/or BLE characteristic value), and the UI
+> assertions. Use the same journey folders as the firmware e2e suite:
+> - `01_system_ready/` — boot/ready states and device discoverability
+> - `02_nominal_capture/` — standard user workflows
+> - `03_robustness_and_limits/` — error states, disconnects, limits
+>
+> After implementation, run `pytest ui/tests/e2e -q` to validate all scenarios.
+> The `e2e-feature` skill drives this end to end.
+
+<!-- example:
+### 01_system_ready/test_device_discoverable.py — flows/01_system_ready/device_discoverable.yaml
+- **User Story**: App launches and shows the device as discoverable while it advertises.
+- **Simulated state**: Bumble advertises `device_name: baby`; Prism `GET /health` → ok.
+- **Assertions**: connect/ready screen visible; no crash.
+
+### 02_nominal_capture/test_upload_photo.py — flows/02_nominal_capture/upload_photo.yaml
+- **User Story**: User uploads a photo and sees a success confirmation.
+- **Simulated state**: Prism `POST /upload` → 200 `UploadResult`; BLE `Status` notify "READY".
+- **Assertions**: success toast visible; filename rendered from the contract example.
+-->
