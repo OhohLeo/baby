@@ -4,6 +4,7 @@ import * as connectionManager from '@/services/connection-manager';
 
 export function useConnection() {
   const [phase, setPhase] = useState<ConnectionPhase>('idle');
+  const [linkDeviceId, setLinkDeviceId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const connect = async (
@@ -13,17 +14,25 @@ export function useConnection() {
     password?: string,
   ) => {
     setError(null);
+    setLinkDeviceId(device.id);
     try {
       await connectionManager.connect(device, mode, ssid, password, (newPhase, newError) => {
         setPhase(newPhase);
         if (newError) {
           setError(newError);
         }
+        if (newPhase === 'error') {
+          setLinkDeviceId(null);
+        }
       });
+      setPhase('idle');
+      setLinkDeviceId(null);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Connection failed';
       setError(errorMessage);
       setPhase('error');
+      setLinkDeviceId(null);
+      throw err;
     }
   };
 
@@ -31,6 +40,7 @@ export function useConnection() {
     try {
       await connectionManager.disconnect(deviceId);
       setPhase('idle');
+      setLinkDeviceId(null);
       setError(null);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Disconnect failed';
@@ -38,5 +48,13 @@ export function useConnection() {
     }
   };
 
-  return { phase, error, connect, disconnect };
+  const clearLink = () => {
+    setPhase('idle');
+    setLinkDeviceId(null);
+  };
+
+  const isLinkActive = (deviceId: string) =>
+    linkDeviceId === deviceId && phase !== 'idle' && phase !== 'error';
+
+  return { phase, linkDeviceId, error, connect, disconnect, clearLink, isLinkActive };
 }

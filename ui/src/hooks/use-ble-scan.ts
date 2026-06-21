@@ -6,11 +6,18 @@ export function useBleScan() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const supported = ble.isBleSupported();
 
   const startScan = () => {
     setDevices([]);
-    setError(null);
     setScanning(true);
+    setError(null);
+
+    if (!supported) {
+      setScanning(false);
+      setError('Bluetooth scanning requires the iOS or Android app.');
+      return;
+    }
 
     ble.startScan((device) => {
       setDevices((prev) => {
@@ -23,15 +30,19 @@ export function useBleScan() {
   };
 
   const stopScan = () => {
-    ble.stopScan();
+    if (supported) {
+      ble.stopScan();
+    }
     setScanning(false);
   };
 
   useEffect(() => {
     return () => {
-      ble.stopScan();
+      if (supported) {
+        ble.stopScan();
+      }
     };
-  }, []);
+  }, [supported]);
 
-  return { devices, scanning, error, startScan, stopScan };
+  return { devices, scanning, error, supported, startScan, stopScan };
 }

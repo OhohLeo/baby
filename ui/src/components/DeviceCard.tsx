@@ -1,12 +1,19 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
-import { Card, Text, Button, useTheme } from 'react-native-paper';
-import { Device } from '@/types/device';
+import { Text, Button, Icon } from 'react-native-paper';
+import { Device, ConnectionPhase } from '@/types/device';
+import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { mapIcon } from '@/constants/icons';
 import TransportTag from './TransportTag';
 import StatusDot from './StatusDot';
+import ConnectSteps from './ConnectSteps';
+import M3Card from './M3Card';
+import M3Divider from './M3Divider';
 
 type DeviceCardProps = {
   device: Device;
+  linkActive: boolean;
+  phase: ConnectionPhase | null;
   onConnect?: () => void;
   onDisconnect?: () => void;
   isConnecting?: boolean;
@@ -14,80 +21,169 @@ type DeviceCardProps = {
 
 const DeviceCard: React.FC<DeviceCardProps> = ({
   device,
+  linkActive,
+  phase,
   onConnect,
   onDisconnect,
   isConnecting,
 }) => {
-  const theme = useTheme();
+  const t = useThemeTokens();
+  const isBluetooth = device.transport === 'bluetooth';
 
   return (
-    <Card style={[styles.card, { backgroundColor: theme.colors.surface }]} mode="elevated">
-      <Card.Content>
-        <View style={styles.header}>
-          <View style={styles.titleRow}>
-            <StatusDot connected={device.connected} />
-            <Text variant="titleLarge" style={[styles.title, { color: theme.colors.onSurface }]}>
-              {device.name}
+    <M3Card elevated style={styles.card} contentStyle={styles.content}>
+      <View style={styles.header}>
+        <View
+          style={[
+            styles.iconTile,
+            { backgroundColor: device.connected ? t.primaryCont : t.surface2 },
+          ]}
+        >
+          <Icon
+            source={mapIcon(device.icon)}
+            size={28}
+            color={device.connected ? t.onPrimaryCont : t.onSurfaceVar}
+          />
+        </View>
+        <View style={styles.headerText}>
+          <Text style={[styles.name, { color: t.onSurface }]} numberOfLines={1}>
+            {device.name}
+          </Text>
+          <View style={styles.metaRow}>
+            <Text style={[styles.type, { color: t.onSurfaceVar }]}>{device.type}</Text>
+            <TransportTag transport={device.transport} />
+          </View>
+        </View>
+      </View>
+
+      <M3Divider />
+
+      {linkActive && phase ? (
+        <ConnectSteps phase={phase} transport={device.transport} />
+      ) : (
+        <View style={styles.actionsRow}>
+          <View
+            style={[
+              styles.statusPill,
+              { backgroundColor: device.connected ? t.secCont : t.surface2 },
+            ]}
+          >
+            <StatusDot connected={device.connected} pulse={device.connected} size={9} />
+            <Text
+              style={[
+                styles.statusText,
+                { color: device.connected ? t.onSecCont : t.onSurfaceVar },
+              ]}
+            >
+              {device.connected ? 'Connected' : 'Disconnected'}
             </Text>
           </View>
-          <TransportTag transport={device.transport} />
-        </View>
-        {device.connected && (
-          <View style={styles.info}>
-            {device.ssid && (
-              <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
-                {device.ssid}
-              </Text>
-            )}
-            {device.ip && (
-              <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
-                {device.ip}
-              </Text>
-            )}
-          </View>
-        )}
-        <View style={styles.actions}>
+          <View style={styles.spacer} />
           {device.connected ? (
-            <Button mode="outlined" onPress={onDisconnect} disabled={isConnecting}>
+            <Button
+              mode="text"
+              icon={mapIcon('link_off')}
+              onPress={onDisconnect}
+              disabled={isConnecting}
+              textColor={t.primary}
+            >
               Disconnect
             </Button>
           ) : (
-            <Button mode="contained" onPress={onConnect} loading={isConnecting}>
+            <Button
+              mode="contained"
+              icon={mapIcon('power')}
+              onPress={onConnect}
+              loading={isConnecting}
+              buttonColor={t.primary}
+              textColor={t.onPrimary}
+            >
               Connect
             </Button>
           )}
         </View>
-      </Card.Content>
-    </Card>
+      )}
+
+      {isBluetooth && !device.connected && !linkActive && (
+        <View style={styles.infoRow}>
+          <Icon source={mapIcon('info')} size={16} color={t.onSurfaceVar} />
+          <Text style={[styles.infoText, { color: t.onSurfaceVar }]}>
+            Bluetooth is used only to start the Wi-Fi link.
+          </Text>
+        </View>
+      )}
+    </M3Card>
   );
 };
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 20,
-    margin: 8,
+    marginBottom: 18,
+  },
+  content: {
+    padding: 20,
   },
   header: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 12,
+    gap: 16,
+    marginBottom: 18,
   },
-  titleRow: {
+  iconTile: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  name: {
+    fontSize: 18,
+    fontWeight: '500',
+    lineHeight: 22,
+  },
+  metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    marginTop: 6,
   },
-  title: {
+  type: {
+    fontSize: 13,
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 16,
+  },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 32,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+  },
+  statusText: {
+    fontSize: 13,
     fontWeight: '500',
   },
-  info: {
-    marginBottom: 12,
-    gap: 4,
+  spacer: {
+    flex: 1,
   },
-  actions: {
+  infoRow: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 14,
+  },
+  infoText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
   },
 });
 

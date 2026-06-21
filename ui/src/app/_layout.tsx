@@ -1,12 +1,22 @@
 import { Slot } from 'expo-router';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { PaperProvider, MD3LightTheme, MD3DarkTheme } from 'react-native-paper';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import AppShell from '@/components/AppShell';
 import { TOKENS } from '@/constants/theme';
 import { useThemePreference } from '@/hooks/use-theme-preference';
+
+const paperSettings = {
+  icon: (props: React.ComponentProps<typeof MaterialCommunityIcons>) => (
+    <MaterialCommunityIcons {...props} />
+  ),
+};
 
 const lightTheme = {
   ...MD3LightTheme,
   colors: {
     ...MD3LightTheme.colors,
+    background: TOKENS.light.bg,
     primary: TOKENS.light.primary,
     onPrimary: TOKENS.light.onPrimary,
     primaryContainer: TOKENS.light.primaryCont,
@@ -37,6 +47,7 @@ const darkTheme = {
   ...MD3DarkTheme,
   colors: {
     ...MD3DarkTheme.colors,
+    background: TOKENS.dark.bg,
     primary: TOKENS.dark.primary,
     onPrimary: TOKENS.dark.onPrimary,
     primaryContainer: TOKENS.dark.primaryCont,
@@ -66,8 +77,12 @@ const darkTheme = {
 export default function RootLayout() {
   const { isDark } = useThemePreference();
   return (
-    <PaperProvider theme={isDark ? darkTheme : lightTheme}>
-      <Slot />
-    </PaperProvider>
+    <SafeAreaProvider>
+      <PaperProvider theme={isDark ? darkTheme : lightTheme} settings={paperSettings}>
+        <AppShell>
+          <Slot />
+        </AppShell>
+      </PaperProvider>
+    </SafeAreaProvider>
   );
 }

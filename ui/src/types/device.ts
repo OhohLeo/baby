@@ -5,12 +5,20 @@ export type ConnectionPhase = 'idle' | 'detecting' | 'wifi' | 'done' | 'error';
 export interface Device {
   id: string;
   name: string;
+  short: string;
+  type: string;
+  icon: string;
   transport: Transport;
   connected: boolean;
   mac?: string;
+  /** Legacy numeric RSSI from BLE scan; prefer btRssi for display. */
   rssi?: number;
+  btRssi?: string;
   ip?: string;
   ssid?: string;
+  wifiRssi?: string;
+  linkSpeed?: string;
+  security?: string;
 }
 
 export interface LinkState {

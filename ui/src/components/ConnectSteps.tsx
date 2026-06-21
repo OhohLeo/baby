@@ -1,54 +1,90 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Text, ActivityIndicator, Icon } from 'react-native-paper';
-import { ConnectionPhase } from '@/types/device';
+import { ConnectionPhase, Transport } from '@/types/device';
+import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { mapIcon } from '@/constants/icons';
 
 type ConnectStepsProps = {
   phase: ConnectionPhase;
-  isBluetooth: boolean;
+  transport: Transport;
 };
 
-const ConnectSteps: React.FC<ConnectStepsProps> = ({ phase, isBluetooth }) => {
-  const steps = isBluetooth
-    ? ['Detecting equipment', 'Linking over Wi-Fi', 'Connected']
-    : ['Connecting over Wi-Fi', 'Connected'];
+const STEP_DEFS = {
+  detecting: {
+    icon: 'bluetooth_searching',
+    label: 'Detecting equipment',
+    sub: 'Searching over Bluetooth',
+  },
+  wifi: {
+    icon: 'wifi',
+    label: 'Linking over Wi-Fi',
+    sub: 'Bluetooth triggers the Wi-Fi link',
+  },
+  wifiDirect: {
+    icon: 'wifi',
+    label: 'Connecting over Wi-Fi',
+    sub: 'Direct Wi-Fi link',
+  },
+  done: {
+    icon: 'check_circle',
+    label: 'Connected',
+    sub: 'Equipment ready',
+  },
+};
 
-  const getStepStatus = (index: number) => {
-    const phaseIndex = {
-      idle: -1,
-      detecting: 0,
-      wifi: isBluetooth ? 1 : 0,
-      done: steps.length,
-      error: -1,
-    }[phase];
+const ConnectSteps: React.FC<ConnectStepsProps> = ({ phase, transport }) => {
+  const t = useThemeTokens();
+  const order =
+    transport === 'bluetooth'
+      ? (['detecting', 'wifi', 'done'] as const)
+      : (['wifiDirect', 'done'] as const);
 
-    if (index < phaseIndex) return 'completed';
-    if (index === phaseIndex) return 'active';
-    return 'pending';
-  };
+  const currentIndex = (() => {
+    if (phase === 'done') return order.length;
+    if (phase === 'detecting') return 0;
+    if (phase === 'wifi') return transport === 'bluetooth' ? 1 : 0;
+    return -1;
+  })();
 
   return (
     <View style={styles.container}>
-      {steps.map((step, index) => {
-        const status = getStepStatus(index);
+      {order.map((key, index) => {
+        const done = index < currentIndex || phase === 'done';
+        const active = index === currentIndex && phase !== 'done';
+        const def =
+          key === 'wifiDirect'
+            ? { ...STEP_DEFS.wifiDirect }
+            : STEP_DEFS[key as keyof typeof STEP_DEFS];
+        const isLast = index === order.length - 1;
+        const circleBg = done ? t.primary : active ? t.secCont : t.surface2;
+
         return (
-          <View key={index} style={styles.stepContainer}>
-            <View style={styles.stepIndicator}>
-              {status === 'completed' && <Icon source="check" size={20} color="#1f8a5b" />}
-              {status === 'active' && <ActivityIndicator size={20} />}
-              {status === 'pending' && <View style={[styles.dot, styles.pendingDot]} />}
+          <View key={key} style={styles.stepRow}>
+            <View style={styles.stepRail}>
+              <View style={[styles.circle, { backgroundColor: circleBg }]}>
+                {done ? (
+                  <Icon source={mapIcon('check')} size={18} color={t.onPrimary} />
+                ) : active ? (
+                  <ActivityIndicator size={15} color={t.onSecCont} />
+                ) : (
+                  <Icon source={mapIcon(def.icon)} size={16} color={t.onSurfaceVar} />
+                )}
+              </View>
+              {!isLast && (
+                <View
+                  style={[styles.connector, { backgroundColor: done ? t.primary : t.outlineVar }]}
+                />
+              )}
             </View>
-            {index < steps.length - 1 && <View style={styles.connector} />}
-            <Text
-              variant="bodyMedium"
-              style={[
-                styles.stepText,
-                status === 'pending' && styles.pendingText,
-                status === 'completed' && styles.completedText,
-              ]}
-            >
-              {step}
-            </Text>
+            <View style={[styles.stepContent, !isLast && styles.stepContentSpaced]}>
+              <Text
+                style={[styles.stepLabel, { color: done || active ? t.onSurface : t.onSurfaceVar }]}
+              >
+                {def.label}
+              </Text>
+              <Text style={[styles.stepSub, { color: t.onSurfaceVar }]}>{def.sub}</Text>
+            </View>
           </View>
         );
       })}
@@ -58,45 +94,46 @@ const ConnectSteps: React.FC<ConnectStepsProps> = ({ phase, isBluetooth }) => {
 
 const styles = StyleSheet.create({
   container: {
-    padding: 16,
+    flexDirection: 'column',
   },
-  stepContainer: {
+  stepRow: {
     flexDirection: 'row',
+    gap: 14,
     alignItems: 'flex-start',
-    marginBottom: 16,
   },
-  stepIndicator: {
-    width: 24,
-    height: 24,
+  stepRail: {
+    alignItems: 'center',
+    alignSelf: 'stretch',
+  },
+  circle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
   },
   connector: {
-    position: 'absolute',
-    left: 11,
-    top: 24,
-    width: 2,
-    height: 28,
-    backgroundColor: '#c3cac5',
-  },
-  dot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-  },
-  pendingDot: {
-    backgroundColor: '#c3cac5',
-  },
-  stepText: {
     flex: 1,
-    paddingTop: 2,
+    width: 2,
+    minHeight: 16,
+    marginVertical: 2,
   },
-  pendingText: {
-    color: '#5b635e',
+  stepContent: {
+    flex: 1,
+    paddingTop: 4,
   },
-  completedText: {
-    color: '#1f8a5b',
+  stepContentSpaced: {
+    paddingBottom: 14,
+  },
+  stepLabel: {
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 17,
+  },
+  stepSub: {
+    fontSize: 12,
+    marginTop: 3,
+    lineHeight: 16,
   },
 });
 

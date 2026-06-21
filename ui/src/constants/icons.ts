@@ -1,0 +1,34 @@
+/** Maps prototype Material Symbol names to MaterialCommunityIcons names. */
+export const ICON_MAP: Record<string, string> = {
+  graphic_eq: 'waveform',
+  shutter_speed: 'camera-iris',
+  toggle_on: 'toggle-switch',
+  memory: 'memory',
+  settings: 'cog',
+  settings_remote: 'remote',
+  unfold_more: 'unfold-more-horizontal',
+  dark_mode: 'weather-night',
+  light_mode: 'white-balance-sunny',
+  bluetooth: 'bluetooth',
+  wifi: 'wifi',
+  bluetooth_searching: 'bluetooth-connect',
+  check: 'check',
+  check_circle: 'check-circle',
+  close: 'close',
+  link: 'link-variant',
+  edit: 'pencil',
+  add: 'plus',
+  refresh: 'refresh',
+  link_off: 'link-off',
+  power: 'power',
+  info: 'information-outline',
+  contrast: 'contrast-circle',
+  apps: 'view-grid',
+  hub: 'graph-outline',
+  error: 'alert-circle',
+  wifi_tethering: 'wifi-strength-4',
+};
+
+export function mapIcon(name: string): string {
+  return ICON_MAP[name] ?? name;
+}

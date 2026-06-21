@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Device } from '@/types/device';
+import { normalizeDevice } from '@/utils/device-helpers';
 
 const STORAGE_KEY = '@devices';
 
@@ -22,7 +23,16 @@ export function useDevices() {
       try {
         const stored = await AsyncStorage.getItem(STORAGE_KEY);
         if (stored) {
-          setDevices(JSON.parse(stored));
+          const parsed = JSON.parse(stored) as Partial<Device>[];
+          const normalized = parsed.map((device) =>
+            normalizeDevice({
+              id: device.id!,
+              name: device.name ?? 'ESP32',
+              transport: device.transport ?? 'bluetooth',
+              ...device,
+            }),
+          );
+          setDevices(normalized);
         }
       } catch (error) {
         console.error('Failed to load devices:', error);
@@ -32,9 +42,10 @@ export function useDevices() {
   }, []);
 
   const addDevice = (device: Device) => {
-    const newDevices = [...devices, device];
+    const normalized = normalizeDevice(device);
+    const newDevices = [...devices.filter((d) => d.id !== normalized.id), normalized];
     saveDevices(newDevices);
-    setSelectedDevice(device);
+    setSelectedDevice(normalized);
   };
 
   const removeDevice = (deviceId: string) => {
@@ -46,10 +57,13 @@ export function useDevices() {
   };
 
   const updateDevice = (deviceId: string, updates: Partial<Device>) => {
-    const newDevices = devices.map((d) => (d.id === deviceId ? { ...d, ...updates } : d));
+    const newDevices = devices.map((d) =>
+      d.id === deviceId ? normalizeDevice({ ...d, ...updates }) : d,
+    );
     saveDevices(newDevices);
     if (selectedDevice?.id === deviceId) {
-      setSelectedDevice({ ...selectedDevice, ...updates });
+      const updated = newDevices.find((d) => d.id === deviceId) ?? null;
+      setSelectedDevice(updated);
     }
   };
 

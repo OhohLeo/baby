@@ -1,135 +1,150 @@
 import React, { useState } from 'react';
-import { View, ScrollView, StyleSheet } from 'react-native';
-import { Text, Card, Button, useTheme, Switch } from 'react-native-paper';
+import { ScrollView, StyleSheet, Linking, Platform } from 'react-native';
+import { Text, Snackbar } from 'react-native-paper';
+import { Link } from 'expo-router';
+import Constants from 'expo-constants';
+import AppBar from '@/components/AppBar';
+import SectionLabel from '@/components/SectionLabel';
 import DeviceCard from '@/components/DeviceCard';
+import BleSection from '@/components/BleSection';
+import WifiSection from '@/components/WifiSection';
+import ThemeToggle from '@/components/ThemeToggle';
+import M3Card from '@/components/M3Card';
+import InfoRow from '@/components/InfoRow';
+import M3Divider from '@/components/M3Divider';
 import PermissionBanner from '@/components/PermissionBanner';
-import ConnectSteps from '@/components/ConnectSteps';
 import WifiCredentialsDialog from '@/components/WifiCredentialsDialog';
 import { useDevices } from '@/hooks/use-devices';
 import { useConnection } from '@/hooks/use-connection';
 import { usePermissions } from '@/hooks/use-permissions';
-import { useThemePreference } from '@/hooks/use-theme-preference';
+import { useThemeTokens } from '@/hooks/use-theme-tokens';
 
 const SettingsScreen = () => {
-  const theme = useTheme();
-  const { devices, selectedDevice, setSelectedDevice } = useDevices();
-  const { phase, error, connect, disconnect } = useConnection();
+  const t = useThemeTokens();
+  const { devices, selectedDevice, updateDevice } = useDevices();
+  const { phase, error, connect, disconnect, clearLink, isLinkActive } = useConnection();
   const { hasPermissions, requestPermissions } = usePermissions();
-  const { isDark, setPreference } = useThemePreference();
   const [isConnecting, setIsConnecting] = useState(false);
   const [credentialsVisible, setCredentialsVisible] = useState(false);
+  const [snackbar, setSnackbar] = useState('');
+
+  const device = selectedDevice ?? devices[0] ?? null;
+  const linkActive = device ? isLinkActive(device.id) : false;
+  const activePhase = linkActive ? phase : null;
 
   const handleConnect = () => {
-    if (!selectedDevice) return;
+    if (!device) return;
     setCredentialsVisible(true);
   };
 
   const handleSubmitCredentials = async (ssid: string, password: string) => {
-    if (!selectedDevice) return;
+    if (!device) return;
     setCredentialsVisible(false);
     setIsConnecting(true);
     try {
-      await connect(selectedDevice, 'STA', ssid, password);
+      await connect(device, 'STA', ssid, password);
+      updateDevice(device.id, { connected: true });
+      setSnackbar(`Connected · ${device.short}`);
     } catch (err) {
+      const message = err instanceof Error ? err.message : (error ?? 'Connection failed');
+      setSnackbar(message);
       console.error('Connection failed:', err);
     } finally {
+      clearLink();
       setIsConnecting(false);
     }
   };
 
   const handleDisconnect = async () => {
-    if (!selectedDevice) return;
-    await disconnect(selectedDevice.id);
+    if (!device) return;
+    await disconnect(device.id);
+    updateDevice(device.id, { connected: false });
+    setSnackbar(`Disconnected · ${device.short}`);
   };
 
+  const openAppSettings = () => {
+    if (Platform.OS === 'ios') {
+      Linking.openURL('app-settings:');
+    } else {
+      Linking.openSettings();
+    }
+  };
+
+  const appVersion = Constants.expoConfig?.version ?? '1.0.0';
+
   return (
-    <ScrollView style={[styles.container, { backgroundColor: theme.colors.background }]}>
-      <WifiCredentialsDialog
-        visible={credentialsVisible}
-        onDismiss={() => setCredentialsVisible(false)}
-        onSubmit={handleSubmitCredentials}
-      />
-      <PermissionBanner visible={!hasPermissions} onGrant={requestPermissions} />
-
-      {selectedDevice ? (
-        <DeviceCard
-          device={selectedDevice}
-          onConnect={handleConnect}
-          onDisconnect={handleDisconnect}
-          isConnecting={isConnecting}
+    <>
+      <ScrollView
+        style={[styles.container, { backgroundColor: t.bg }]}
+        contentContainerStyle={styles.content}
+      >
+        <WifiCredentialsDialog
+          visible={credentialsVisible}
+          onDismiss={() => setCredentialsVisible(false)}
+          onSubmit={handleSubmitCredentials}
         />
-      ) : (
-        <Card style={[styles.card, { backgroundColor: theme.colors.surface }]}>
-          <Card.Content>
-            <Text variant="titleLarge" style={{ color: theme.colors.onSurface }}>
-              No Device Selected
-            </Text>
-            <Text
-              variant="bodyMedium"
-              style={{ color: theme.colors.onSurfaceVariant, marginTop: 8 }}
-            >
-              Select a device from the list to get started.
-            </Text>
-          </Card.Content>
-        </Card>
-      )}
 
-      {isConnecting && selectedDevice && (
-        <Card style={[styles.card, { backgroundColor: theme.colors.surface }]}>
-          <Card.Content>
-            <ConnectSteps phase={phase} isBluetooth={selectedDevice.transport === 'bluetooth'} />
-          </Card.Content>
-        </Card>
-      )}
+        <PermissionBanner
+          visible={!hasPermissions}
+          onGrant={requestPermissions}
+          onOpenSettings={openAppSettings}
+        />
 
-      {error && (
-        <Card style={[styles.card, { backgroundColor: theme.colors.errorContainer }]}>
-          <Card.Content>
-            <Text variant="bodyMedium" style={{ color: theme.colors.onErrorContainer }}>
-              {error}
-            </Text>
-          </Card.Content>
-        </Card>
-      )}
+        <AppBar title="Settings" />
 
-      <Card style={[styles.card, { backgroundColor: theme.colors.surface }]}>
-        <Card.Content>
-          <View style={styles.row}>
-            <Text variant="bodyLarge" style={{ color: theme.colors.onSurface }}>
-              Dark Mode
+        <SectionLabel>Selected device</SectionLabel>
+        {device ? (
+          <DeviceCard
+            device={device}
+            linkActive={linkActive}
+            phase={activePhase}
+            onConnect={handleConnect}
+            onDisconnect={handleDisconnect}
+            isConnecting={isConnecting}
+          />
+        ) : (
+          <M3Card elevated style={styles.emptyCard} contentStyle={styles.emptyContent}>
+            <Text style={[styles.emptyTitle, { color: t.onSurface }]}>No device selected</Text>
+            <Text style={[styles.emptyBody, { color: t.onSurfaceVar }]}>
+              Open Devices from the sidebar to add or select equipment.
             </Text>
-            <Switch
-              value={isDark}
-              onValueChange={(value) => setPreference(value ? 'dark' : 'light')}
-            />
-          </View>
-        </Card.Content>
-      </Card>
+          </M3Card>
+        )}
 
-      <Card style={[styles.card, { backgroundColor: theme.colors.surface }]}>
-        <Card.Content>
-          <Text variant="titleMedium" style={{ color: theme.colors.onSurface, marginBottom: 8 }}>
-            Devices ({devices.length})
-          </Text>
-          {devices.length === 0 ? (
-            <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
-              No devices added yet.
-            </Text>
-          ) : (
-            devices.map((device) => (
-              <Button
-                key={device.id}
-                mode="text"
-                onPress={() => setSelectedDevice(device)}
-                style={styles.deviceButton}
-              >
-                {device.name}
-              </Button>
-            ))
-          )}
-        </Card.Content>
-      </Card>
-    </ScrollView>
+        {device && (
+          <>
+            <SectionLabel>Bluetooth</SectionLabel>
+            <BleSection device={device} linkActive={linkActive} phase={activePhase} />
+
+            <SectionLabel>Wi-Fi</SectionLabel>
+            <WifiSection device={device} linkActive={linkActive} phase={activePhase} />
+          </>
+        )}
+
+        <SectionLabel>Appearance</SectionLabel>
+        <M3Card style={styles.sectionCard}>
+          <ThemeToggle />
+        </M3Card>
+
+        <SectionLabel>About</SectionLabel>
+        <M3Card style={styles.sectionCard}>
+          <InfoRow icon="apps" label="App version" value={appVersion} />
+          <M3Divider inset={52} />
+          <InfoRow icon="hub" label="Transport" value="BLE discovery · Wi-Fi link" />
+          <M3Divider inset={52} />
+          <Link
+            href="/device-info"
+            style={StyleSheet.flatten([styles.aboutLink, { color: t.primary }])}
+          >
+            Device firmware info →
+          </Link>
+        </M3Card>
+      </ScrollView>
+
+      <Snackbar visible={!!snackbar} onDismiss={() => setSnackbar('')} duration={3000}>
+        {snackbar}
+      </Snackbar>
+    </>
   );
 };
 
@@ -137,17 +152,33 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  card: {
-    borderRadius: 20,
-    margin: 8,
+  content: {
+    paddingHorizontal: 20,
+    paddingBottom: 40,
   },
-  row: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  emptyCard: {
+    marginBottom: 18,
   },
-  deviceButton: {
-    alignItems: 'flex-start',
+  emptyContent: {
+    padding: 20,
+  },
+  emptyTitle: {
+    fontSize: 18,
+    fontWeight: '500',
+  },
+  emptyBody: {
+    marginTop: 8,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  sectionCard: {
+    marginBottom: 16,
+  },
+  aboutLink: {
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    fontSize: 14,
+    fontWeight: '500',
   },
 });
 
