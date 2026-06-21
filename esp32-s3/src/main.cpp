@@ -2,11 +2,17 @@
 
 #include <array>
 
+#include "BleConnectivity.h"
+#include "BleCommandParser.h"
 #include "CameraHandler.h"
 #include "Config.h"
 #include "DeepSleep.h"
+#include "HttpServer.h"
 #include "Logger.h"
+#include "MdnsManager.h"
 #include "Storage.h"
+#include "WifiManager.h"
+#include <BLEDevice.h>
 #include "driver/rtc_io.h"
 #include "esp_sleep.h"
 #include "esp_task_wdt.h"
@@ -14,6 +20,62 @@
 RTC_DATA_ATTR int32_t operationalBootCount = 0;
 
 static constexpr gpio_num_t BUTTON_GPIO = static_cast<gpio_num_t>(cfg::ButtonPins::BUTTON);
+
+void handleBleCommand(const String& command) {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(command);
+    
+    switch (cmd.type) {
+        case bleCommandParser::CommandType::PROV:
+            LOG_INFO(TAG_BLE, "PROV command: %s", cmd.ssid.c_str());
+            if (wifiManager::connectSTA(cmd.ssid, cmd.password)) {
+                wifiManager::saveCredentials(cmd.ssid, cmd.password);
+                mdnsManager::start();
+                httpServer::start();
+                bleConnectivity::notifyConnected("STA");
+                bleConnectivity::notifyIpReady(wifiManager::getIPAddress());
+            } else {
+                bleConnectivity::notifyErrorWifi();
+            }
+            break;
+            
+        case bleCommandParser::CommandType::START_SOFTAP:
+            LOG_INFO(TAG_BLE, "START_SOFTAP command");
+            if (wifiManager::startSoftAP()) {
+                mdnsManager::start();
+                httpServer::start();
+                bleConnectivity::notifyConnected("AP");
+                bleConnectivity::notifyIpReady(wifiManager::getIPAddress());
+            }
+            break;
+            
+        case bleCommandParser::CommandType::HOTSPOT:
+            LOG_INFO(TAG_BLE, "HOTSPOT command: %s", cmd.ssid.c_str());
+            if (wifiManager::connectHotspot(cmd.ssid, cmd.password)) {
+                wifiManager::saveCredentials(cmd.ssid, cmd.password);
+                mdnsManager::start();
+                httpServer::start();
+                bleConnectivity::notifyConnected("HOTSPOT");
+                bleConnectivity::notifyIpReady(wifiManager::getIPAddress());
+            } else {
+                bleConnectivity::notifyErrorWifi();
+            }
+            break;
+            
+        case bleCommandParser::CommandType::TRANSFER_COMPLETE:
+            LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command");
+            httpServer::stop();
+            mdnsManager::stop();
+            wifiManager::disconnect();
+            bleConnectivity::stopAdvertising();
+            BLEDevice::deinit(true);
+            LOG_INFO(TAG_BLE, "Radios shutdown complete");
+            break;
+            
+        default:
+            LOG_WARNING(TAG_BLE, "Unknown command type");
+            break;
+    }
+}
 
 void initLogger() {
     Serial.begin(115200);
@@ -119,6 +181,27 @@ void enterDeepSleep() {
 void setup() {
     initLogger();
 
+    bleConnectivity::init();
+    bleConnectivity::setCommandCallback(handleBleCommand);
+    
+    if (wifiManager::hasStoredCredentials()) {
+        LOG_INFO(TAG_SYS, "Stored credentials found, attempting auto-reconnect");
+        if (wifiManager::autoReconnect()) {
+            mdnsManager::start();
+            httpServer::start();
+            bleConnectivity::notifyConnected("STA");
+            bleConnectivity::notifyIpReady(wifiManager::getIPAddress());
+            LOG_INFO(TAG_SYS, "Auto-reconnect successful");
+        } else {
+            LOG_WARNING(TAG_SYS, "Auto-reconnect failed, falling back to BLE advertising");
+            bleConnectivity::notifyErrorWifi();
+            bleConnectivity::startAdvertising();
+        }
+    } else {
+        LOG_INFO(TAG_SYS, "No stored credentials, starting BLE advertising");
+        bleConnectivity::startAdvertising();
+    }
+
     if (!camera::init()) {
         LOG_ERROR(TAG_CAM, "Camera initialization failed");
     }
@@ -153,4 +236,6 @@ void setup() {
 }
 
 // cppcheck-suppress unusedFunction
-void loop() {}
+void loop() {
+    httpServer::handleClient();
+}

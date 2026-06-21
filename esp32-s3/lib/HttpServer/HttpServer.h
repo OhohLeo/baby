@@ -8,6 +8,7 @@ namespace httpServer {
 void start();
 void stop();
 bool isRunning();
+void handleClient();
 
 }
 

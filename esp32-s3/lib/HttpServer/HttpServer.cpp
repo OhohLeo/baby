@@ -94,4 +94,10 @@ bool isRunning() {
     return serverRunning;
 }
 
+void handleClient() {
+    if (pServer && serverRunning) {
+        pServer->handleClient();
+    }
+}
+
 }
