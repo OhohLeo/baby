@@ -49,10 +49,12 @@ void handleUpload() {
         }
 
         uint64_t freeSpace = SD_MMC.totalBytes() - SD_MMC.usedBytes();
-        if (freeSpace < cfg::HTTP_CHUNK_SIZE) {
+        uint64_t requiredSpace = upload.contentLength > 0 ? upload.contentLength : cfg::HTTP_CHUNK_SIZE;
+        if (freeSpace < requiredSpace) {
             uploadFailed = true;
-            LOG_ERROR(TAG_HTTP, "Upload: insufficient storage (%llu bytes free)",
-                      static_cast<unsigned long long>(freeSpace));
+            LOG_ERROR(TAG_HTTP, "Upload: insufficient storage (%llu bytes free, %llu needed)",
+                      static_cast<unsigned long long>(freeSpace),
+                      static_cast<unsigned long long>(requiredSpace));
             return;
         }
 

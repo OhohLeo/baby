@@ -64,7 +64,7 @@ void startAdvertising() {
     pAdvertising->addServiceUUID(cfg::BLE_SERVICE_BABY_CONTROL);
     pAdvertising->setScanResponse(true);
     pAdvertising->setMinPreferred(0x06);
-    pAdvertising->setMinPreferred(0x12);
+    pAdvertising->setMaxPreferred(0x12);
     BLEDevice::startAdvertising();
     LOG_INFO(TAG_BLE, "BLE advertising started");
 }

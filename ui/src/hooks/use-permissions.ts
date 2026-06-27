@@ -44,7 +44,7 @@ export function usePermissions() {
 
         const bleGranted =
           results[PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN] ===
-            PermissionsAndroid.RESULTS.GRANTED ||
+            PermissionsAndroid.RESULTS.GRANTED &&
           results[PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT] ===
             PermissionsAndroid.RESULTS.GRANTED;
         setBlePermission(bleGranted ? 'granted' : 'denied');

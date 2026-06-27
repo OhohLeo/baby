@@ -43,9 +43,9 @@ export async function connect(
     // command, so a notification that arrives immediately (e.g. instant SoftAP) is not
     // missed. The monitor is torn down in `finally` to avoid leaking subscriptions.
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    let onIpReady: () => void = () => {};
+    let onIpReady: (ip: string) => void = () => {};
     let onError: (err: Error) => void = () => {};
-    const ipReady = new Promise<void>((resolve, reject) => {
+    const ipReady = new Promise<string>((resolve, reject) => {
       timeoutId = setTimeout(() => reject(new Error('Wi-Fi connection timeout')), 10000);
       onIpReady = resolve;
       onError = reject;
@@ -56,15 +56,16 @@ export async function connect(
       if (!notification) return;
 
       if (notification.type === 'IP_READY') {
-        onIpReady();
+        onIpReady(notification.ip);
       } else if (notification.type === 'ERROR_WIFI') {
         onError(new Error('Wi-Fi connection failed'));
       }
     });
 
+    let deviceIp: string;
     try {
       await ble.sendCommand(device.id, command);
-      await ipReady;
+      deviceIp = await ipReady;
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
       subscription.remove();
@@ -74,7 +75,7 @@ export async function connect(
       await networkBinding.bindToNetwork(SOFTAP_SSID, SOFTAP_PASSWORD);
     }
 
-    const healthOk = await http.fetchHealth();
+    const healthOk = await http.fetchHealth(`http://${deviceIp!}`);
     if (!healthOk) {
       throw new Error('Health check failed');
     }

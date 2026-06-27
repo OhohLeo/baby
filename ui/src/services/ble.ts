@@ -75,7 +75,7 @@ export async function sendCommand(deviceId: string, command: string): Promise<vo
     deviceId,
     BLE_UUIDS.BABY_CONTROL_SERVICE,
     BLE_UUIDS.COMMAND_CHARACTERISTIC,
-    command,
+    btoa(command),
   );
 }
 
@@ -94,7 +94,7 @@ export function subscribeStatus(
         return;
       }
       if (characteristic?.value) {
-        callback(characteristic.value);
+        callback(atob(characteristic.value));
       }
     },
   );

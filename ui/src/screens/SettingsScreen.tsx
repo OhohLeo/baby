@@ -13,19 +13,17 @@ import InfoRow from '@/components/InfoRow';
 import M3Divider from '@/components/M3Divider';
 import PermissionBanner from '@/components/PermissionBanner';
 import WifiCredentialsDialog from '@/components/WifiCredentialsDialog';
-import { useDevices } from '@/hooks/use-devices';
+import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useConnection } from '@/hooks/use-connection';
 import { usePermissions } from '@/hooks/use-permissions';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
-import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { mapIcon } from '@/constants/icons';
 
 const SettingsScreen = () => {
   const t = useThemeTokens();
-  const { devices, selectedDevice, updateDevice } = useDevices();
+  const { devices, selectedDevice, updateDevice, openDevices } = useDevicesPanel();
   const { phase, error, connect, disconnect, clearLink, isLinkActive } = useConnection();
   const { hasPermissions, requestPermissions } = usePermissions();
-  const { openDevices } = useDevicesPanel();
   const [isConnecting, setIsConnecting] = useState(false);
   const [credentialsVisible, setCredentialsVisible] = useState(false);
   const [snackbar, setSnackbar] = useState('');

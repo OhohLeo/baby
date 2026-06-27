@@ -4,7 +4,7 @@ import { Text, Button, Icon } from 'react-native-paper';
 import { Device as BleDevice } from 'react-native-ble-plx';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { mapIcon } from '@/constants/icons';
-import { useDevices } from '@/hooks/use-devices';
+import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useBleScan } from '@/hooks/use-ble-scan';
 import { useMdnsScan } from '@/hooks/use-mdns-scan';
 import { createDeviceFromBle, createDeviceFromWifi, formatRssi } from '@/utils/device-helpers';
@@ -27,7 +27,7 @@ function SheetLabel({ children }: { children: string }) {
 
 const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
   const t = useThemeTokens();
-  const { devices, selectedDevice, setSelectedDevice, addDevice } = useDevices();
+  const { devices, selectedDevice, setSelectedDevice, addDevice } = useDevicesPanel();
   const {
     devices: bleDevices,
     scanning: bleScanning,

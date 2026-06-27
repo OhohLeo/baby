@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { DevicesProvider } from '@/contexts/DevicesContext';
+import { useDevices } from '@/hooks/use-devices';
 import NavRail from './NavRail';
 import DevicesSheet from './DevicesSheet';
 
@@ -12,9 +13,21 @@ type AppShellProps = {
 const AppShell: React.FC<AppShellProps> = ({ children }) => {
   const t = useThemeTokens();
   const [devicesOpen, setDevicesOpen] = useState(false);
+  const { devices, selectedDevice, setSelectedDevice, addDevice, removeDevice, updateDevice } =
+    useDevices();
 
   return (
-    <DevicesProvider value={{ openDevices: () => setDevicesOpen(true) }}>
+    <DevicesProvider
+      value={{
+        openDevices: () => setDevicesOpen(true),
+        devices,
+        selectedDevice,
+        setSelectedDevice,
+        addDevice,
+        removeDevice,
+        updateDevice,
+      }}
+    >
       <View style={[styles.root, { backgroundColor: t.bg }]}>
         <NavRail devicesOpen={devicesOpen} onDevicesPress={() => setDevicesOpen(true)} />
         <View style={styles.main}>{children}</View>

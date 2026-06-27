@@ -1,7 +1,14 @@
 import { createContext, useContext } from 'react';
+import { Device } from '@/types/device';
 
 type DevicesContextType = {
   openDevices: () => void;
+  devices: Device[];
+  selectedDevice: Device | null;
+  setSelectedDevice: (device: Device | null) => void;
+  addDevice: (device: Device) => void;
+  removeDevice: (deviceId: string) => void;
+  updateDevice: (deviceId: string, updates: Partial<Device>) => void;
 };
 
 const DevicesContext = createContext<DevicesContextType | null>(null);
