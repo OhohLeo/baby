@@ -1,5 +1,10 @@
+# Unified compose file with profiles:
+#   --profile local  -> UI + Mockoon mock (local dev)
+#   --profile e2e    -> Expo web + Prism + Playwright (full-stack E2E)
+
 services:
   ui:
+    profiles: [local]
     build:
       context: ./ui
       dockerfile: Dockerfile
@@ -16,12 +21,55 @@ services:
       - baby-net
 
   esp32:
+    profiles: [local]
     image: mockoon/cli:9.1.0
     command: ["--data", "/contracts/openapi.yaml", "--port", "3001", "--hostname", "0.0.0.0"]
     ports:
       - "3001:3001"
     volumes:
       - ./contracts/http/openapi.yaml:/contracts/openapi.yaml:ro
+    networks:
+      - baby-net
+
+  prism:
+    profiles: [e2e]
+    build:
+      context: .
+      dockerfile: ui/tests/e2e/prism.Dockerfile
+    networks:
+      - baby-net
+
+  ui-e2e:
+    profiles: [e2e]
+    build:
+      context: ./ui
+      dockerfile: Dockerfile
+    environment:
+      - EXPO_PUBLIC_API_URL=http://prism:4010
+    depends_on:
+      - prism
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8081"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+    networks:
+      - baby-net
+
+  e2e:
+    profiles: [e2e]
+    build:
+      context: .
+      dockerfile: ui/tests/e2e/Dockerfile
+    depends_on:
+      ui-e2e:
+        condition: service_healthy
+      prism:
+        condition: service_started
+    environment:
+      - EXPO_BASE_URL=http://ui-e2e:8081
+      - PRISM_BASE_URL=http://prism:4010
     networks:
       - baby-net
 

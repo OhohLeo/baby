@@ -43,10 +43,16 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     startScan: startMdnsScan,
     stopScan: stopMdnsScan,
   } = useMdnsScan();
-  const [tab, setTab] = useState<AddTab>('network');
+  const [tab, setTab] = useState<AddTab | null>(null);
 
   useEffect(() => {
     if (!visible) {
+      stopBleScan();
+      stopMdnsScan();
+      return;
+    }
+
+    if (tab === null) {
       stopBleScan();
       stopMdnsScan();
       return;
@@ -67,9 +73,14 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, tab, bleSupported, mdnsSupported]);
 
+  const handleClose = () => {
+    setTab(null);
+    onClose();
+  };
+
   const handleSelect = (device: (typeof devices)[0]) => {
     setSelectedDevice(device);
-    onClose();
+    handleClose();
   };
 
   const handleAddBle = (bleDevice: BleDevice) => {
@@ -80,13 +91,13 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
       bleDevice.rssi ?? undefined,
     );
     addDevice(device);
-    onClose();
+    handleClose();
   };
 
   const handleAddMdns = (host: string, name: string, ip?: string) => {
     const device = createDeviceFromWifi(`mdns-${host}`, name, host, ip);
     addDevice(device);
-    onClose();
+    handleClose();
   };
 
   const handleAddManual = (target: string) => {
@@ -94,11 +105,12 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     const host = target.replace(/^https?:\/\//, '').split('/')[0];
     const device = createDeviceFromWifi(`manual-${host}`, host, host, host);
     addDevice(device);
-    onClose();
+    handleClose();
   };
 
-  const scanning = tab === 'bluetooth' ? bleScanning : mdnsScanning;
-  const foundCount = tab === 'bluetooth' ? bleDevices.length : mdnsDevices.length;
+  const scanning = tab === 'bluetooth' ? bleScanning : tab === 'network' ? mdnsScanning : false;
+  const foundCount =
+    tab === 'bluetooth' ? bleDevices.length : tab === 'network' ? mdnsDevices.length : 0;
 
   const rescan = () => {
     if (tab === 'bluetooth') {
@@ -115,9 +127,9 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
   }
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
       <View style={styles.overlay}>
-        <Pressable style={[styles.scrim, { backgroundColor: t.scrim }]} onPress={onClose} />
+        <Pressable style={[styles.scrim, { backgroundColor: t.scrim }]} onPress={handleClose} />
         <View
           style={[
             styles.sheet,
@@ -133,7 +145,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
           <View style={styles.sheetHeader}>
             <Text style={[styles.sheetTitle, { color: t.onSurface }]}>Devices</Text>
             <Pressable
-              onPress={onClose}
+              onPress={handleClose}
               style={[styles.closeButton, { backgroundColor: t.surface2 }]}
             >
               <Icon source={mapIcon('close')} size={20} color={t.onSurfaceVar} />
@@ -197,25 +209,31 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
 
             {tab === 'network' && <ManualEntry onAdd={handleAddManual} />}
 
-            <View style={styles.scanHeader}>
-              {scanning ? (
-                <ActivityIndicator size={18} color={t.primary} />
-              ) : (
-                <Icon source={mapIcon('wifi')} size={18} color={t.primary} />
-              )}
-              <Text style={[styles.scanTitle, { color: t.onSurface }]}>
-                {scanning
-                  ? `Scanning ${tab === 'network' ? 'local network' : 'for BLE devices'}…`
-                  : `${foundCount} found`}
-              </Text>
-              <View style={styles.spacer} />
-              {!scanning && (tab === 'bluetooth' ? bleSupported : mdnsSupported) && (
-                <Pressable onPress={rescan} style={styles.rescan}>
-                  <Icon source={mapIcon('refresh')} size={18} color={t.primary} />
-                  <Text style={[styles.rescanText, { color: t.primary }]}>Rescan</Text>
-                </Pressable>
-              )}
-            </View>
+            {tab !== null && (
+              <View style={styles.scanHeader}>
+                {scanning ? (
+                  <ActivityIndicator size={18} color={t.primary} />
+                ) : (
+                  <Icon
+                    source={mapIcon(tab === 'network' ? 'wifi' : 'bluetooth')}
+                    size={18}
+                    color={t.primary}
+                  />
+                )}
+                <Text style={[styles.scanTitle, { color: t.onSurface }]}>
+                  {scanning
+                    ? `Scanning ${tab === 'network' ? 'local network' : 'for BLE devices'}…`
+                    : `${foundCount} found`}
+                </Text>
+                <View style={styles.spacer} />
+                {!scanning && (tab === 'bluetooth' ? bleSupported : mdnsSupported) && (
+                  <Pressable onPress={rescan} style={styles.rescan}>
+                    <Icon source={mapIcon('refresh')} size={18} color={t.primary} />
+                    <Text style={[styles.rescanText, { color: t.primary }]}>Rescan</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
 
             {tab === 'bluetooth' && !bleSupported && (
               <Text style={[styles.unsupportedHint, { color: t.onSurfaceVar }]}>

@@ -4,7 +4,7 @@ import { PaperProvider, MD3LightTheme, MD3DarkTheme } from 'react-native-paper';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AppShell from '@/components/AppShell';
 import { TOKENS } from '@/constants/theme';
-import { useThemePreference } from '@/hooks/use-theme-preference';
+import { ThemePreferenceProvider, useThemePreference } from '@/hooks/use-theme-preference';
 
 const paperSettings = {
   icon: (props: React.ComponentProps<typeof MaterialCommunityIcons>) => (
@@ -74,15 +74,23 @@ const darkTheme = {
   },
 };
 
-export default function RootLayout() {
+function ThemedApp() {
   const { isDark } = useThemePreference();
   return (
+    <PaperProvider theme={isDark ? darkTheme : lightTheme} settings={paperSettings}>
+      <AppShell>
+        <Slot />
+      </AppShell>
+    </PaperProvider>
+  );
+}
+
+export default function RootLayout() {
+  return (
     <SafeAreaProvider>
-      <PaperProvider theme={isDark ? darkTheme : lightTheme} settings={paperSettings}>
-        <AppShell>
-          <Slot />
-        </AppShell>
-      </PaperProvider>
+      <ThemePreferenceProvider>
+        <ThemedApp />
+      </ThemePreferenceProvider>
     </SafeAreaProvider>
   );
 }

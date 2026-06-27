@@ -3,19 +3,17 @@ import { View, StyleSheet, Pressable } from 'react-native';
 import { Text, Icon } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
-import { useThemePreference } from '@/hooks/use-theme-preference';
 import { mapIcon } from '@/constants/icons';
 import { createShadow } from '@/utils/shadow';
+import ThemeToggle from './ThemeToggle';
 
 type NavRailProps = {
   devicesOpen: boolean;
   onDevicesPress: () => void;
-  onToggleTheme: () => void;
 };
 
-const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress, onToggleTheme }) => {
+const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
   const t = useThemeTokens();
-  const { isDark } = useThemePreference();
   const insets = useSafeAreaInsets();
 
   return (
@@ -29,6 +27,17 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress, onToggle
         },
       ]}
     >
+      <View style={styles.navItems}>
+        <Pressable style={styles.navItem} accessibilityLabel="Settings">
+          <View style={[styles.navIndicator, { backgroundColor: t.secCont }]}>
+            <Icon source={mapIcon('settings')} size={22} color={t.onSecCont} />
+          </View>
+          <Text style={[styles.navLabel, { color: t.onSurface }]}>Settings</Text>
+        </Pressable>
+      </View>
+
+      <ThemeToggle />
+
       <Pressable
         onPress={onDevicesPress}
         style={[
@@ -50,27 +59,6 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress, onToggle
           <Icon source={mapIcon('unfold_more')} size={13} color={t.onSurfaceVar} />
         </View>
       </Pressable>
-
-      <View style={styles.navItems}>
-        <Pressable style={styles.navItem} accessibilityLabel="Settings">
-          <View style={[styles.navIndicator, { backgroundColor: t.secCont }]}>
-            <Icon source={mapIcon('settings')} size={22} color={t.onSecCont} />
-          </View>
-          <Text style={[styles.navLabel, { color: t.onSurface }]}>Settings</Text>
-        </Pressable>
-      </View>
-
-      <Pressable
-        onPress={onToggleTheme}
-        style={styles.themeButton}
-        accessibilityLabel="Toggle theme"
-      >
-        <Icon
-          source={mapIcon(isDark ? 'light_mode' : 'dark_mode')}
-          size={22}
-          color={t.onSurfaceVar}
-        />
-      </Pressable>
     </View>
   );
 };
@@ -87,7 +75,6 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 18,
   },
   fabBadge: {
     position: 'absolute',
@@ -123,13 +110,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     letterSpacing: 0.3,
-  },
-  themeButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });
 
