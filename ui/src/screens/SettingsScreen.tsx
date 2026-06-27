@@ -18,6 +18,7 @@ import { useConnection } from '@/hooks/use-connection';
 import { usePermissions } from '@/hooks/use-permissions';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { mapIcon } from '@/constants/icons';
+import { fetchHealth } from '@/services/http';
 
 const SettingsScreen = () => {
   const t = useThemeTokens();
@@ -32,8 +33,23 @@ const SettingsScreen = () => {
   const linkActive = device ? isLinkActive(device.id) : false;
   const activePhase = linkActive ? phase : null;
 
-  const handleConnect = () => {
+  const handleConnect = async () => {
     if (!device) return;
+    if (device.ip) {
+      setIsConnecting(true);
+      try {
+        const baseUrl = `http://${device.ip}`;
+        const ok = await fetchHealth(baseUrl);
+        if (ok) {
+          updateDevice(device.id, { connected: true });
+          setSnackbar(`Connected · ${device.short}`);
+          return;
+        }
+      } catch {
+      } finally {
+        setIsConnecting(false);
+      }
+    }
     setCredentialsVisible(true);
   };
 
@@ -109,6 +125,7 @@ const SettingsScreen = () => {
                 onPress={openDevices}
                 style={[styles.devicesButton, { backgroundColor: t.primary }]}
                 accessibilityLabel="Open devices"
+                testID="open-devices-button"
               >
                 <Icon source={mapIcon('settings_remote')} size={22} color={t.onPrimary} />
                 <View

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { View, StyleSheet, Pressable, ScrollView, Modal, ActivityIndicator } from 'react-native';
-import { Text, Button, Icon } from 'react-native-paper';
+import { Text, Button, Icon, Snackbar } from 'react-native-paper';
 import { Device as BleDevice } from 'react-native-ble-plx';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { mapIcon } from '@/constants/icons';
@@ -9,6 +9,7 @@ import { useBleScan } from '@/hooks/use-ble-scan';
 import { useMdnsScan } from '@/hooks/use-mdns-scan';
 import { createDeviceFromBle, createDeviceFromWifi, formatRssi } from '@/utils/device-helpers';
 import { createShadow } from '@/utils/shadow';
+import { fetchHealth } from '@/services/http';
 import DeviceRow from './DeviceRow';
 import ManualEntry from './ManualEntry';
 import M3Divider from './M3Divider';
@@ -27,7 +28,7 @@ function SheetLabel({ children }: { children: string }) {
 
 const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
   const t = useThemeTokens();
-  const { devices, selectedDevice, setSelectedDevice, addDevice } = useDevicesPanel();
+  const { devices, selectedDevice, setSelectedDevice, addDevice, removeDevice } = useDevicesPanel();
   const {
     devices: bleDevices,
     scanning: bleScanning,
@@ -44,6 +45,8 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     stopScan: stopMdnsScan,
   } = useMdnsScan();
   const [tab, setTab] = useState<AddTab | null>(null);
+  const [snackbar, setSnackbar] = useState('');
+  const [isAdding, setIsAdding] = useState(false);
 
   useEffect(() => {
     if (!visible) {
@@ -100,12 +103,25 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     handleClose();
   };
 
-  const handleAddManual = (target: string) => {
+  const handleAddManual = async (target: string) => {
     if (!target) return;
-    const host = target.replace(/^https?:\/\//, '').split('/')[0];
-    const device = createDeviceFromWifi(`manual-${host}`, host, host, host);
-    addDevice(device);
-    handleClose();
+    setIsAdding(true);
+    try {
+      const ok = await fetchHealth(target);
+      if (!ok) {
+        setSnackbar(`Connection failed: Device not reachable at ${target}`);
+        return;
+      }
+      const host = target.replace(/^https?:\/\//, '').split('/')[0];
+      const device = createDeviceFromWifi(`manual-${host}`, host, host, host);
+      addDevice({ ...device, connected: true });
+      handleClose();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Connection failed';
+      setSnackbar(`Connection failed: ${message}`);
+    } finally {
+      setIsAdding(false);
+    }
   };
 
   const scanning = tab === 'bluetooth' ? bleScanning : tab === 'network' ? mdnsScanning : false;
@@ -153,21 +169,29 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
           </View>
 
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-            <SheetLabel>YOUR DEVICES</SheetLabel>
-            {devices.length === 0 ? (
-              <Text style={[styles.empty, { color: t.onSurfaceVar }]}>No devices added yet.</Text>
-            ) : (
-              devices.map((device) => (
-                <DeviceRow
-                  key={device.id}
-                  device={device}
-                  selected={selectedDevice?.id === device.id}
-                  onPress={() => handleSelect(device)}
-                />
-              ))
+            {devices.length > 0 && (
+              <>
+                <SheetLabel>YOUR DEVICES</SheetLabel>
+                {devices.map((device) => (
+                  <DeviceRow
+                    key={device.id}
+                    device={device}
+                    selected={selectedDevice?.id === device.id}
+                    onPress={() => handleSelect(device)}
+                    trailing={
+                      <Pressable
+                        onPress={() => removeDevice(device.id)}
+                        style={[styles.deleteButton, { backgroundColor: t.errorCont }]}
+                        accessibilityLabel={`Delete ${device.name}`}
+                      >
+                        <Icon source={mapIcon('delete')} size={18} color={t.error} />
+                      </Pressable>
+                    }
+                  />
+                ))}
+                <M3Divider style={styles.sectionDivider} />
+              </>
             )}
-
-            <M3Divider style={styles.sectionDivider} />
 
             <SheetLabel>ADD A DEVICE</SheetLabel>
 
@@ -207,7 +231,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
               })}
             </View>
 
-            {tab === 'network' && <ManualEntry onAdd={handleAddManual} />}
+            {tab === 'network' && <ManualEntry onAdd={handleAddManual} isAdding={isAdding} />}
 
             {tab !== null && (
               <View style={styles.scanHeader}>
@@ -309,6 +333,9 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
           </ScrollView>
         </View>
       </View>
+      <Snackbar visible={!!snackbar} onDismiss={() => setSnackbar('')} duration={3000}>
+        {snackbar}
+      </Snackbar>
     </Modal>
   );
 };
@@ -366,11 +393,6 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     paddingVertical: 6,
     paddingHorizontal: 14,
-  },
-  empty: {
-    paddingHorizontal: 14,
-    paddingBottom: 8,
-    fontSize: 14,
   },
   sectionDivider: {
     marginVertical: 14,
@@ -433,6 +455,13 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     paddingHorizontal: 14,
     paddingBottom: 12,
+  },
+  deleteButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
 

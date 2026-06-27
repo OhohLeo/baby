@@ -95,6 +95,7 @@ const DeviceCard: React.FC<DeviceCardProps> = ({
               icon={mapIcon('power')}
               onPress={onConnect}
               loading={isConnecting}
+              disabled={isConnecting}
               buttonColor={t.primary}
               textColor={t.onPrimary}
             >
