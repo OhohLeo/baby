@@ -19,4 +19,4 @@ RUN yarn workspaces focus baby-e2e-tests
 COPY ui/tests/e2e/playwright.config.ts ./
 COPY ui/tests/e2e/tests ./tests
 
-CMD ["yarn", "playwright", "test", "--reporter=list"]
+CMD ["npx", "playwright", "test", "--reporter=list"]

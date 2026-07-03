@@ -27,6 +27,7 @@ export const ICON_MAP: Record<string, string> = {
   hub: 'graph-outline',
   error: 'alert-circle',
   wifi_tethering: 'wifi-strength-4',
+  translate: 'translate',
 };
 
 export function mapIcon(name: string): string {

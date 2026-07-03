@@ -18,12 +18,7 @@ const M3Card: React.FC<M3CardProps> = ({ children, elevated, style, contentStyle
       style={[
         styles.card,
         { backgroundColor: elevated ? t.surface : t.surface1 },
-        elevated &&
-          createShadow('0px 2px 8px rgba(0, 0, 0, 0.1)', {
-            opacity: 0.1,
-            radius: 8,
-            elevation: 2,
-          }),
+        elevated && createShadow('0px 2px 8px rgba(0, 0, 0, 0.1)'),
         style,
       ]}
     >

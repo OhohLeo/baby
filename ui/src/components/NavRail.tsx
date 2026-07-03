@@ -3,9 +3,11 @@ import { View, StyleSheet, Pressable } from 'react-native';
 import { Text, Icon } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import { createShadow } from '@/utils/shadow';
 import ThemeToggle from './ThemeToggle';
+import LocaleToggle from './LocaleToggle';
 
 type NavRailProps = {
   devicesOpen: boolean;
@@ -14,6 +16,7 @@ type NavRailProps = {
 
 const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
   const insets = useSafeAreaInsets();
 
   return (
@@ -28,14 +31,17 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
       ]}
     >
       <View style={styles.navItems}>
-        <Pressable style={styles.navItem} accessibilityLabel="Settings">
+        <Pressable style={styles.navItem} accessibilityLabel={translate('common.settings')}>
           <View style={[styles.navIndicator, { backgroundColor: t.secCont }]}>
             <Icon source={mapIcon('settings')} size={22} color={t.onSecCont} />
           </View>
-          <Text style={[styles.navLabel, { color: t.onSurface }]}>Settings</Text>
+          <Text style={[styles.navLabel, { color: t.onSurface }]}>
+            {translate('common.settings')}
+          </Text>
         </Pressable>
       </View>
 
+      <LocaleToggle />
       <ThemeToggle />
 
       <Pressable
@@ -43,16 +49,9 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
         style={[
           styles.fab,
           { backgroundColor: t.primary },
-          devicesOpen &&
-            createShadow(`0 0 0 3px ${t.secCont}`, {
-              color: t.secCont,
-              offset: { width: 0, height: 0 },
-              opacity: 1,
-              radius: 3,
-              elevation: 0,
-            }),
+          devicesOpen && createShadow(`0 0 0 3px ${t.secCont}`),
         ]}
-        accessibilityLabel="Devices"
+        accessibilityLabel={translate('common.devices')}
       >
         <Icon source={mapIcon('settings_remote')} size={22} color={t.onPrimary} />
         <View style={[styles.fabBadge, { backgroundColor: t.surface, borderColor: t.railBg }]}>

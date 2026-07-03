@@ -2,7 +2,7 @@
 # Pre-commit gate for the monorepo.
 # Each block fires only when its own files are staged, so unrelated commits stay fast:
 #   - contracts/  → HTTP/OpenAPI (Spectral) + BLE GATT (ajv/JSON Schema) linters.
-#   - ui/         → Prettier, ESLint, tsc and jscpd (duplication) via `yarn run check`.
+#   - ui/         → Prettier, ESLint, tsc, jscpd (duplication) and knip (unused files) via `yarn run check`.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"

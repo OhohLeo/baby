@@ -1,5 +1,6 @@
 import React from 'react';
 import { Banner } from 'react-native-paper';
+import { useLocale } from '@/contexts/LocaleContext';
 
 type PermissionBannerProps = {
   visible: boolean;
@@ -12,16 +13,19 @@ const PermissionBanner: React.FC<PermissionBannerProps> = ({
   onGrant,
   onOpenSettings,
 }) => {
+  const { t } = useLocale();
+
   return (
     <Banner
       visible={visible}
+      elevation={0}
       actions={[
-        { label: 'Grant', onPress: onGrant },
-        ...(onOpenSettings ? [{ label: 'Open Settings', onPress: onOpenSettings }] : []),
+        { label: t('common.grant'), onPress: onGrant },
+        ...(onOpenSettings ? [{ label: t('common.openSettings'), onPress: onOpenSettings }] : []),
       ]}
       icon="bluetooth"
     >
-      Bluetooth and location permissions are required to discover and connect to devices.
+      {t('permissions.message')}
     </Banner>
   );
 };

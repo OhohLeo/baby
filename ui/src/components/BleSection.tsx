@@ -3,6 +3,7 @@ import { View, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
 import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import DetailHead from './DetailHead';
 import InfoRow from './InfoRow';
 import M3Card from './M3Card';
@@ -14,25 +15,33 @@ type BleSectionProps = {
 
 const BleSection: React.FC<BleSectionProps> = ({ device }) => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
   const btOn = device.transport === 'bluetooth' && device.connected;
-  const btStatus = device.connected ? 'Paired' : 'Off';
+  const btStatus = device.connected ? translate('common.paired') : translate('common.off');
 
   return (
     <M3Card style={styles.card}>
-      <DetailHead icon="bluetooth" title="Bluetooth" on={btOn} statusText={btStatus} />
+      <DetailHead
+        icon="bluetooth"
+        title={translate('common.bluetooth')}
+        on={btOn}
+        statusText={btStatus}
+      />
       {btOn ? (
         <View>
           <M3Divider inset={18} />
-          <InfoRow label="Device name" value={device.name} mono />
+          <InfoRow label={translate('ble.deviceName')} value={device.name} mono />
           <M3Divider inset={18} />
-          <InfoRow label="Address" value={device.mac ?? '—'} mono />
+          <InfoRow label={translate('ble.address')} value={device.mac ?? '—'} mono />
           <M3Divider inset={18} />
-          <InfoRow label="Signal (RSSI)" value={device.btRssi ?? '—'} mono />
+          <InfoRow label={translate('ble.signal')} value={device.btRssi ?? '—'} mono />
           <M3Divider inset={18} />
-          <InfoRow label="Role" value="Triggers Wi-Fi link" muted />
+          <InfoRow label={translate('ble.role')} value={translate('ble.roleValue')} muted />
         </View>
       ) : (
-        <Text style={[styles.offNote, { color: t.onSurfaceVar }]}>Not paired.</Text>
+        <Text style={[styles.offNote, { color: t.onSurfaceVar }]}>
+          {translate('ble.notPaired')}
+        </Text>
       )}
     </M3Card>
   );

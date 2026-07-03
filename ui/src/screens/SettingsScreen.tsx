@@ -14,10 +14,12 @@ import PermissionBanner from '@/components/PermissionBanner';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { usePermissions } from '@/hooks/use-permissions';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 
 const SettingsScreen = () => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
   const { devices, selectedDevice, openDevices } = useDevicesPanel();
   const { hasPermissions, requestPermissions } = usePermissions();
 
@@ -44,9 +46,9 @@ const SettingsScreen = () => {
         onOpenSettings={openAppSettings}
       />
 
-      <AppBar title="Settings" />
+      <AppBar title={translate('common.settings')} />
 
-      <SectionLabel>Selected device</SectionLabel>
+      <SectionLabel>{translate('settings.selectedDevice')}</SectionLabel>
       {device ? (
         <DeviceCard device={device} />
       ) : (
@@ -55,7 +57,7 @@ const SettingsScreen = () => {
             <Pressable
               onPress={openDevices}
               style={[styles.devicesButton, { backgroundColor: t.primary }]}
-              accessibilityLabel="Open devices"
+              accessibilityLabel={translate('nav.openDevices')}
             >
               <Icon source={mapIcon('settings_remote')} size={22} color={t.onPrimary} />
               <View
@@ -68,9 +70,11 @@ const SettingsScreen = () => {
               </View>
             </Pressable>
             <View style={styles.emptyText}>
-              <Text style={[styles.emptyTitle, { color: t.onSurface }]}>No device selected</Text>
+              <Text style={[styles.emptyTitle, { color: t.onSurface }]}>
+                {translate('settings.noDeviceSelected')}
+              </Text>
               <Text style={[styles.emptyBody, { color: t.onSurfaceVar }]}>
-                Open Devices from the sidebar to add or select equipment.
+                {translate('settings.openDevicesHint')}
               </Text>
             </View>
           </View>
@@ -79,23 +83,27 @@ const SettingsScreen = () => {
 
       {device && device.transport === 'bluetooth' && (
         <>
-          <SectionLabel>Bluetooth</SectionLabel>
+          <SectionLabel>{translate('common.bluetooth')}</SectionLabel>
           <BleSection device={device} />
         </>
       )}
 
       {device?.connected && (
         <>
-          <SectionLabel>Wi-Fi</SectionLabel>
+          <SectionLabel>{translate('common.wifi')}</SectionLabel>
           <WifiSection device={device} />
         </>
       )}
 
-      <SectionLabel>About</SectionLabel>
+      <SectionLabel>{translate('common.about')}</SectionLabel>
       <M3Card style={styles.sectionCard}>
-        <InfoRow icon="apps" label="App version" value={appVersion} />
+        <InfoRow icon="apps" label={translate('settings.appVersion')} value={appVersion} />
         <M3Divider inset={52} />
-        <InfoRow icon="hub" label="Transport" value="BLE discovery · Wi-Fi link" />
+        <InfoRow
+          icon="hub"
+          label={translate('settings.transport')}
+          value={translate('settings.transportValue')}
+        />
       </M3Card>
     </ScrollView>
   );

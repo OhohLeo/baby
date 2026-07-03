@@ -3,6 +3,7 @@ import { View, StyleSheet } from 'react-native';
 import { Text, Icon } from 'react-native-paper';
 import { Transport } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 
 type TransportTagProps = {
@@ -11,13 +12,14 @@ type TransportTagProps = {
 
 const TransportTag: React.FC<TransportTagProps> = ({ transport }) => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
   const isBluetooth = transport === 'bluetooth';
 
   return (
     <View style={[styles.tag, { backgroundColor: t.surface2 }]}>
       <Icon source={mapIcon(isBluetooth ? 'bluetooth' : 'wifi')} size={13} color={t.onSurfaceVar} />
       <Text style={[styles.label, { color: t.onSurfaceVar }]}>
-        {isBluetooth ? 'Bluetooth' : 'Wi-Fi'}
+        {isBluetooth ? translate('common.bluetooth') : translate('common.wifi')}
       </Text>
     </View>
   );

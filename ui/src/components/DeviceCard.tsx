@@ -3,6 +3,7 @@ import { View, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
 import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import StatusDot from './StatusDot';
 import M3Card from './M3Card';
 
@@ -12,6 +13,7 @@ type DeviceCardProps = {
 
 const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
 
   return (
     <M3Card elevated style={styles.card} contentStyle={styles.content}>
@@ -29,7 +31,7 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
           <Text
             style={[styles.statusText, { color: device.connected ? t.onSecCont : t.onSurfaceVar }]}
           >
-            {device.connected ? 'Connected' : 'Disconnected'}
+            {device.connected ? translate('common.connected') : translate('common.disconnected')}
           </Text>
         </View>
       </View>

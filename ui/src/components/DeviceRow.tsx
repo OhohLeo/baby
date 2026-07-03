@@ -3,6 +3,7 @@ import { View, StyleSheet, Pressable } from 'react-native';
 import { Text, Icon } from 'react-native-paper';
 import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import TransportTag from './TransportTag';
 import StatusDot from './StatusDot';
@@ -16,6 +17,7 @@ type DeviceRowProps = {
 
 const DeviceRow: React.FC<DeviceRowProps> = ({ device, selected, onPress, trailing }) => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
 
   return (
     <Pressable
@@ -41,7 +43,7 @@ const DeviceRow: React.FC<DeviceRowProps> = ({ device, selected, onPress, traili
         <View style={styles.metaRow}>
           <StatusDot connected={device.connected} size={7} />
           <Text style={[styles.status, { color: t.onSurfaceVar }]}>
-            {device.connected ? 'Connected' : 'Disconnected'}
+            {device.connected ? translate('common.connected') : translate('common.disconnected')}
           </Text>
           <TransportTag transport={device.transport} />
         </View>

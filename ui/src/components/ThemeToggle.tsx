@@ -1,9 +1,11 @@
 import React from 'react';
-import { StyleSheet, Pressable, StyleProp, ViewStyle } from 'react-native';
+import { Pressable, StyleProp, ViewStyle } from 'react-native';
 import { Icon } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useThemePreference } from '@/hooks/use-theme-preference';
+import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
+import { iconButtonStyles } from '@/constants/icon-button';
 
 type ThemeToggleProps = {
   style?: StyleProp<ViewStyle>;
@@ -12,6 +14,7 @@ type ThemeToggleProps = {
 const ThemeToggle: React.FC<ThemeToggleProps> = ({ style }) => {
   const t = useThemeTokens();
   const { isDark, setPreference } = useThemePreference();
+  const { t: translate } = useLocale();
 
   const toggleTheme = () => {
     setPreference(isDark ? 'light' : 'dark');
@@ -20,8 +23,8 @@ const ThemeToggle: React.FC<ThemeToggleProps> = ({ style }) => {
   return (
     <Pressable
       onPress={toggleTheme}
-      style={[styles.button, style]}
-      accessibilityLabel="Toggle theme"
+      style={[iconButtonStyles.button, style]}
+      accessibilityLabel={translate('nav.toggleTheme')}
     >
       <Icon
         source={mapIcon(isDark ? 'dark_mode' : 'light_mode')}
@@ -31,15 +34,5 @@ const ThemeToggle: React.FC<ThemeToggleProps> = ({ style }) => {
     </Pressable>
   );
 };
-
-const styles = StyleSheet.create({
-  button: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-});
 
 export default ThemeToggle;

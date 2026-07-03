@@ -12,6 +12,7 @@ import {
 import { Text, Button, Icon, Snackbar } from 'react-native-paper';
 import { Device as BleDevice } from 'react-native-ble-plx';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useBleScan } from '@/hooks/use-ble-scan';
@@ -40,6 +41,7 @@ const SHEET_CHROME_HEIGHT = 76;
 
 const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
   const { height: windowHeight } = useWindowDimensions();
   const scrollMaxHeight = windowHeight * 0.88 - SHEET_CHROME_HEIGHT;
   const { devices, selectedDevice, setSelectedDevice, addDevice, removeDevice, updateDevice } =
@@ -125,7 +127,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     try {
       const ok = await fetchHealth(target);
       if (!ok) {
-        setSnackbar(`Connection failed: Device not reachable at ${target}`);
+        setSnackbar(translate('devicesSheet.connectionFailedTarget', { target }));
         return;
       }
       const host = target.replace(/^https?:\/\//, '').split('/')[0];
@@ -133,8 +135,9 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
       addDevice({ ...device, connected: true });
       handleClose();
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Connection failed';
-      setSnackbar(`Connection failed: ${message}`);
+      const message =
+        err instanceof Error ? err.message : translate('devicesSheet.connectionFailed');
+      setSnackbar(translate('devicesSheet.connectionFailedMessage', { message }));
     } finally {
       setIsAdding(false);
     }
@@ -160,7 +163,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
         const ok = await fetchHealth(`http://${device.ip}`);
         if (ok) {
           updateDevice(device.id, { connected: true });
-          setSnackbar(`Connected · ${device.short}`);
+          setSnackbar(translate('devicesSheet.connectedMessage', { name: device.short }));
           return;
         }
       } catch {}
@@ -170,7 +173,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
   const handleDisconnect = async (device: (typeof devices)[0]) => {
     await disconnect(device.id);
     updateDevice(device.id, { connected: false });
-    setSnackbar(`Disconnected · ${device.short}`);
+    setSnackbar(translate('devicesSheet.disconnectedMessage', { name: device.short }));
   };
 
   if (!visible) {
@@ -193,19 +196,17 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
           style={[
             styles.sheet,
             { backgroundColor: t.surface },
-            createShadow('0px -8px 30px rgba(0, 0, 0, 0.1)', {
-              offset: { width: 0, height: -8 },
-              radius: 30,
-              elevation: 8,
-            }),
+            createShadow('0px -8px 30px rgba(0, 0, 0, 0.1)'),
           ]}
         >
           <View style={[styles.handle, { backgroundColor: t.outline }]} />
           <View style={styles.sheetHeader}>
-            <Text style={[styles.sheetTitle, { color: t.onSurface }]}>Devices</Text>
+            <Text style={[styles.sheetTitle, { color: t.onSurface }]}>
+              {translate('devicesSheet.title')}
+            </Text>
             <Pressable
               onPress={handleClose}
-              accessibilityLabel="Close devices"
+              accessibilityLabel={translate('nav.closeDevices')}
               style={[styles.closeButton, { backgroundColor: t.surface2 }]}
             >
               <Icon source={mapIcon('close')} size={20} color={t.onSurfaceVar} />
@@ -219,7 +220,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
           >
             {devices.length > 0 && (
               <>
-                <SheetLabel>YOUR DEVICES</SheetLabel>
+                <SheetLabel>{translate('devicesSheet.yourDevices')}</SheetLabel>
                 {devices.map((device) => (
                   <DeviceRow
                     key={device.id}
@@ -232,7 +233,9 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
                           <Pressable
                             onPress={() => handleDisconnect(device)}
                             style={[styles.actionButton, { backgroundColor: t.surface2 }]}
-                            accessibilityLabel={`Disconnect ${device.name}`}
+                            accessibilityLabel={translate('nav.disconnectDevice', {
+                              name: device.name,
+                            })}
                           >
                             <Icon source={mapIcon('link_off')} size={18} color={t.onSurfaceVar} />
                           </Pressable>
@@ -240,7 +243,9 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
                           <Pressable
                             onPress={() => handleConnect(device)}
                             style={[styles.actionButton, { backgroundColor: t.primaryCont }]}
-                            accessibilityLabel={`Connect ${device.name}`}
+                            accessibilityLabel={translate('nav.connectDevice', {
+                              name: device.name,
+                            })}
                           >
                             <Icon source={mapIcon('power')} size={18} color={t.primary} />
                           </Pressable>
@@ -248,7 +253,9 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
                         <Pressable
                           onPress={() => removeDevice(device.id)}
                           style={[styles.actionButton, { backgroundColor: t.errorCont }]}
-                          accessibilityLabel={`Delete ${device.name}`}
+                          accessibilityLabel={translate('nav.deleteDevice', {
+                            name: device.name,
+                          })}
                         >
                           <Icon source={mapIcon('delete')} size={18} color={t.error} />
                         </Pressable>
@@ -260,13 +267,13 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
               </>
             )}
 
-            <SheetLabel>ADD A DEVICE</SheetLabel>
+            <SheetLabel>{translate('devicesSheet.addDevice')}</SheetLabel>
 
             <View style={[styles.segment, { borderColor: t.outline }]}>
               {(
                 [
-                  ['network', 'wifi', 'Wi-Fi'],
-                  ['bluetooth', 'bluetooth', 'Bluetooth'],
+                  ['network', 'wifi', translate('common.wifi')],
+                  ['bluetooth', 'bluetooth', translate('common.bluetooth')],
                 ] as const
               ).map(([id, icon, label]) => {
                 const active = tab === id;
@@ -301,7 +308,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
 
             {tab === null && (
               <Text style={[styles.addHint, { color: t.onSurfaceVar }]}>
-                Select Wi-Fi or Bluetooth to discover nearby devices.
+                {translate('devicesSheet.addHint')}
               </Text>
             )}
 
@@ -320,14 +327,18 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
                 )}
                 <Text style={[styles.scanTitle, { color: t.onSurface }]}>
                   {scanning
-                    ? `Scanning ${tab === 'network' ? 'local network' : 'for BLE devices'}…`
-                    : `${foundCount} found`}
+                    ? tab === 'network'
+                      ? translate('devicesSheet.scanningNetwork')
+                      : translate('devicesSheet.scanningBle')
+                    : translate('devicesSheet.found', { count: foundCount })}
                 </Text>
                 <View style={styles.spacer} />
                 {!scanning && (tab === 'bluetooth' ? bleSupported : mdnsSupported) && (
                   <Pressable onPress={rescan} style={styles.rescan}>
                     <Icon source={mapIcon('refresh')} size={18} color={t.primary} />
-                    <Text style={[styles.rescanText, { color: t.primary }]}>Rescan</Text>
+                    <Text style={[styles.rescanText, { color: t.primary }]}>
+                      {translate('common.rescan')}
+                    </Text>
                   </Pressable>
                 )}
               </View>
@@ -335,12 +346,12 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
 
             {tab === 'bluetooth' && !bleSupported && (
               <Text style={[styles.unsupportedHint, { color: t.onSurfaceVar }]}>
-                {bleScanError ?? 'Bluetooth scanning requires the iOS or Android app.'}
+                {bleScanError ?? translate('devicesSheet.bleUnsupported')}
               </Text>
             )}
             {tab === 'network' && !mdnsSupported && (
               <Text style={[styles.unsupportedHint, { color: t.onSurfaceVar }]}>
-                Network discovery requires the iOS or Android app. Use manual entry above.
+                {translate('devicesSheet.networkUnsupported')}
               </Text>
             )}
 
@@ -363,12 +374,13 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
                         buttonColor={t.secCont}
                         textColor={t.onSecCont}
                       >
-                        Add
+                        {translate('common.add')}
                       </Button>
                     }
                   />
                   <Text style={[styles.foundMeta, { color: t.onSurfaceVar }]}>
-                    BLE · {formatRssi(bleDevice.rssi ?? undefined)}
+                    {translate('devicesSheet.blePrefix')} ·{' '}
+                    {formatRssi(bleDevice.rssi ?? undefined)}
                   </Text>
                 </View>
               ))}
@@ -394,12 +406,12 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
                           buttonColor={t.secCont}
                           textColor={t.onSecCont}
                         >
-                          Add
+                          {translate('common.add')}
                         </Button>
                       }
                     />
                     <Text style={[styles.foundMeta, { color: t.onSurfaceVar }]}>
-                      {ip ?? mdnsDevice.host} · HTTP
+                      {ip ?? mdnsDevice.host} · {translate('devicesSheet.httpSuffix')}
                     </Text>
                   </View>
                 );
@@ -407,7 +419,12 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
           </ScrollView>
         </View>
       </View>
-      <Snackbar visible={!!snackbar} onDismiss={() => setSnackbar('')} duration={3000}>
+      <Snackbar
+        visible={!!snackbar}
+        onDismiss={() => setSnackbar('')}
+        duration={3000}
+        elevation={0}
+      >
         {snackbar}
       </Snackbar>
     </Modal>

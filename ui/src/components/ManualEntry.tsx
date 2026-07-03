@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { View, TextInput as RNTextInput, Pressable, StyleSheet } from 'react-native';
 import { Text, Icon } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 
 type ManualEntryProps = {
@@ -11,6 +12,7 @@ type ManualEntryProps = {
 
 const ManualEntry: React.FC<ManualEntryProps> = ({ onAdd, isAdding = false }) => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
   const [target, setTarget] = useState('');
 
   const normalizeUrl = (value: string) => {
@@ -28,13 +30,15 @@ const ManualEntry: React.FC<ManualEntryProps> = ({ onAdd, isAdding = false }) =>
     <View style={[styles.container, { backgroundColor: t.surface1 }]}>
       <View style={styles.header}>
         <Icon source={mapIcon('edit')} size={18} color={t.onSurfaceVar} />
-        <Text style={[styles.headerLabel, { color: t.onSurfaceVar }]}>ADD MANUALLY</Text>
+        <Text style={[styles.headerLabel, { color: t.onSurfaceVar }]}>
+          {translate('devicesSheet.addManually')}
+        </Text>
       </View>
 
       <View style={styles.inputRow}>
         <RNTextInput
-          accessibilityLabel="HTTP target address"
-          placeholder="192.168.1.x or host.local"
+          accessibilityLabel={translate('devicesSheet.addressLabel')}
+          placeholder={translate('devicesSheet.addressPlaceholder')}
           placeholderTextColor={t.onSurfaceVar}
           value={target}
           onChangeText={setTarget}
@@ -48,7 +52,7 @@ const ManualEntry: React.FC<ManualEntryProps> = ({ onAdd, isAdding = false }) =>
           ]}
         />
         <Pressable
-          accessibilityLabel="Add device"
+          accessibilityLabel={translate('devicesSheet.addDeviceLabel')}
           onPress={() => onAdd(normalizeUrl(target))}
           disabled={isDisabled}
           style={[
@@ -67,7 +71,7 @@ const ManualEntry: React.FC<ManualEntryProps> = ({ onAdd, isAdding = false }) =>
           <Text
             style={[styles.addButtonText, { color: isDisabled ? t.onSurfaceVar : t.onPrimary }]}
           >
-            Add
+            {translate('common.add')}
           </Text>
         </Pressable>
       </View>

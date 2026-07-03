@@ -4,5 +4,11 @@
   "threshold": 1,
   "reporters": ["console"],
   "gitignore": true,
-  "ignore": ["**/*.module.css", "**/*.web.{ts,tsx}", "**/*.ios.{ts,tsx}", "**/*.android.{ts,tsx}"]
+  "ignore": [
+    "**/*.json",
+    "**/*.module.css",
+    "**/*.web.{ts,tsx}",
+    "**/*.ios.{ts,tsx}",
+    "**/*.android.{ts,tsx}"
+  ]
 }

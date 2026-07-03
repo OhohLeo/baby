@@ -1,0 +1,212 @@
+const en = {
+  common: {
+    welcome: 'Welcome',
+    ok: 'OK',
+    cancel: 'Cancel',
+    connect: 'Connect',
+    disconnect: 'Disconnect',
+    delete: 'Delete',
+    add: 'Add',
+    settings: 'Settings',
+    devices: 'Devices',
+    about: 'About',
+    bluetooth: 'Bluetooth',
+    wifi: 'Wi-Fi',
+    connected: 'Connected',
+    disconnected: 'Disconnected',
+    paired: 'Paired',
+    off: 'Off',
+    rescan: 'Rescan',
+    grant: 'Grant',
+    openSettings: 'Open Settings',
+    current: 'Current',
+    rollback: 'Rollback',
+    seeAll: 'See all',
+  },
+  nav: {
+    openDevices: 'Open devices',
+    closeDevices: 'Close devices',
+    toggleTheme: 'Toggle theme',
+    switchLanguage: 'Switch language',
+    disconnectDevice: 'Disconnect {{name}}',
+    connectDevice: 'Connect {{name}}',
+    deleteDevice: 'Delete {{name}}',
+  },
+  settings: {
+    selectedDevice: 'Selected device',
+    noDeviceSelected: 'No device selected',
+    openDevicesHint: 'Open Devices from the sidebar to add or select equipment.',
+    appVersion: 'App version',
+    transport: 'Transport',
+    transportValue: 'BLE discovery · Wi-Fi link',
+  },
+  ble: {
+    deviceName: 'Device name',
+    address: 'Address',
+    signal: 'Signal (RSSI)',
+    role: 'Role',
+    roleValue: 'Triggers Wi-Fi link',
+    notPaired: 'Not paired.',
+  },
+  wifi: {
+    connected: 'Connected',
+    ipAddress: 'IP address',
+    credentials: 'Wi-Fi credentials',
+    network: 'Network (SSID)',
+    password: 'Password',
+  },
+  devicesSheet: {
+    title: 'Devices',
+    yourDevices: 'YOUR DEVICES',
+    addDevice: 'ADD A DEVICE',
+    addHint: 'Select Wi-Fi or Bluetooth to discover nearby devices.',
+    scanningNetwork: 'Scanning local network…',
+    scanningBle: 'Scanning for BLE devices…',
+    found: '{{count}} found',
+    bleUnsupported: 'Bluetooth scanning requires the iOS or Android app.',
+    networkUnsupported:
+      'Network discovery requires the iOS or Android app. Use manual entry above.',
+    connectionFailed: 'Connection failed',
+    connectionFailedTarget: 'Connection failed: Device not reachable at {{target}}',
+    connectionFailedMessage: 'Connection failed: {{message}}',
+    connectedMessage: 'Connected · {{name}}',
+    disconnectedMessage: 'Disconnected · {{name}}',
+    addManually: 'ADD MANUALLY',
+    addDeviceLabel: 'Add device',
+    addressLabel: 'HTTP target address',
+    addressPlaceholder: '192.168.1.x or host.local',
+    blePrefix: 'BLE',
+    httpSuffix: 'HTTP',
+  },
+  connectSteps: {
+    detecting: 'Detecting equipment',
+    detectingSub: 'Searching over Bluetooth',
+    wifiLink: 'Linking over Wi-Fi',
+    wifiLinkSub: 'Bluetooth triggers the Wi-Fi link',
+    wifiDirect: 'Connecting over Wi-Fi',
+    wifiDirectSub: 'Direct Wi-Fi link',
+    done: 'Connected',
+    doneSub: 'Equipment ready',
+  },
+  permissions: {
+    message: 'Bluetooth and location permissions are required to discover and connect to devices.',
+  },
+  revisions: {
+    title: 'Firmware Revisions',
+    noHistory: 'No revision history available',
+  },
+  messages: {
+    unread: {
+      zero: 'No unread messages',
+      one: 'You have {{count}} unread message',
+      other: 'You have {{count}} unread messages',
+    },
+  },
+};
+
+export default en;
+
+export type TranslationDictionary = {
+  common: {
+    welcome: string;
+    ok: string;
+    cancel: string;
+    connect: string;
+    disconnect: string;
+    delete: string;
+    add: string;
+    settings: string;
+    devices: string;
+    about: string;
+    bluetooth: string;
+    wifi: string;
+    connected: string;
+    disconnected: string;
+    paired: string;
+    off: string;
+    rescan: string;
+    grant: string;
+    openSettings: string;
+    current: string;
+    rollback: string;
+    seeAll: string;
+  };
+  nav: {
+    openDevices: string;
+    closeDevices: string;
+    toggleTheme: string;
+    switchLanguage: string;
+    disconnectDevice: string;
+    connectDevice: string;
+    deleteDevice: string;
+  };
+  settings: {
+    selectedDevice: string;
+    noDeviceSelected: string;
+    openDevicesHint: string;
+    appVersion: string;
+    transport: string;
+    transportValue: string;
+  };
+  ble: {
+    deviceName: string;
+    address: string;
+    signal: string;
+    role: string;
+    roleValue: string;
+    notPaired: string;
+  };
+  wifi: {
+    connected: string;
+    ipAddress: string;
+    credentials: string;
+    network: string;
+    password: string;
+  };
+  devicesSheet: {
+    title: string;
+    yourDevices: string;
+    addDevice: string;
+    addHint: string;
+    scanningNetwork: string;
+    scanningBle: string;
+    found: string;
+    bleUnsupported: string;
+    networkUnsupported: string;
+    connectionFailed: string;
+    connectionFailedTarget: string;
+    connectionFailedMessage: string;
+    connectedMessage: string;
+    disconnectedMessage: string;
+    addManually: string;
+    addDeviceLabel: string;
+    addressLabel: string;
+    addressPlaceholder: string;
+    blePrefix: string;
+    httpSuffix: string;
+  };
+  connectSteps: {
+    detecting: string;
+    detectingSub: string;
+    wifiLink: string;
+    wifiLinkSub: string;
+    wifiDirect: string;
+    wifiDirectSub: string;
+    done: string;
+    doneSub: string;
+  };
+  permissions: {
+    message: string;
+  };
+  revisions: {
+    title: string;
+    noHistory: string;
+  };
+  messages: {
+    unread: {
+      zero: string;
+      one: string;
+      other: string;
+    };
+  };
+};

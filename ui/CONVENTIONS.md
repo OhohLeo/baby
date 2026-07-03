@@ -51,6 +51,13 @@ threshold. Extract shared code rather than copying. Platform-variant files (`*.w
 `*.ios.tsx`, `*.android.tsx`) are exempt — they intentionally mirror their counterpart's
 structure, so their inherent overlap is not flagged.
 
+## Dead code
+
+`yarn run knip` (knip, `knip.json`) reports unused files, exports, types and dependencies. The
+commit gate runs the narrower `yarn run knip:files` (`knip --include files`) — it fails on files
+that nothing imports, which is high-signal with no false positives. Run the full `yarn run knip`
+periodically to catch unused exports and dependencies too.
+
 ## One command
 
-`yarn run check` = `format:check` + `lint` + `typecheck` + `dup`.
+`yarn run check` = `format:check` + `lint` + `typecheck` + `dup` + `knip:files`.

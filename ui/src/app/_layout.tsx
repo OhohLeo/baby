@@ -5,6 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AppShell from '@/components/AppShell';
 import { TOKENS } from '@/constants/theme';
 import { ThemePreferenceProvider, useThemePreference } from '@/hooks/use-theme-preference';
+import { LocaleProvider } from '@/contexts/LocaleContext';
 
 const paperSettings = {
   icon: (props: React.ComponentProps<typeof MaterialCommunityIcons>) => (
@@ -88,9 +89,11 @@ function ThemedApp() {
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
-      <ThemePreferenceProvider>
-        <ThemedApp />
-      </ThemePreferenceProvider>
+      <LocaleProvider>
+        <ThemePreferenceProvider>
+          <ThemedApp />
+        </ThemePreferenceProvider>
+      </LocaleProvider>
     </SafeAreaProvider>
   );
 }
