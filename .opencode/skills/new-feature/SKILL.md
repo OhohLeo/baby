@@ -85,7 +85,7 @@ Any time you create or modify a file under `/contracts`, run the linters and fix
 reported error before moving on — never hand an unvalidated contract to the reviewers:
 
 ```
-npm --prefix contracts run validate-all
+yarn workspace iot-contracts run validate-all
 ```
 
 This runs Spectral on the OpenAPI doc (`lint:http`) and ajv/JSON-Schema on the BLE GATT

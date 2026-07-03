@@ -34,10 +34,10 @@ Two isolated sandboxes let each side run with a simulated peer — no hardware, 
    pio test -e native -d esp32-s3
 
    # Step 2 — Headless Expo Jest tests with BLE mocks
-   npm --prefix ui run test:ci
+   yarn workspace ui run test:ci
 
    # Step 3 — Validate schemas against the contracts
-   npm --prefix contracts run validate-all
+   yarn workspace iot-contracts run validate-all
    ```
 4. **Report.** Surface any failure with the offending payload and the contract line it violates.
    Testing follows implementation, so `main` appends a `tested:` line to

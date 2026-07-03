@@ -1,0 +1,18 @@
+{
+  "name": "baby",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "yarn@4.9.1",
+  "workspaces": [
+    "ui",
+    "contracts",
+    "ui/tests/e2e"
+  ],
+  "devDependencies": {
+    "npm-check-updates": "^22.2.9"
+  },
+  "scripts": {
+    "lint": "yarn workspace ui run lint && yarn workspace iot-contracts run lint",
+    "update": "ncu -u"
+  }
+}

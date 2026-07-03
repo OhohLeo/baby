@@ -4,5 +4,8 @@
   "private": true,
   "devDependencies": {
     "@playwright/test": "^1.42.0"
+  },
+  "scripts": {
+    "update": "ncu -u"
   }
 }

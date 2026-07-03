@@ -6,7 +6,7 @@ description: "Generate Conventional Commits-compliant commit messages from stage
 ## Workflow
 1. **Input**: Receives `git diff --staged` output.
 2. **Validation**: Run the relevant per-domain check so linting passes before generating —
-   `npm --prefix contracts run validate-all` for `contracts/`, `npm --prefix ui run check` for
+   `yarn workspace iot-contracts run validate-all` for `contracts/`, `yarn workspace ui run check` for
    `ui/`. The same gates run in the `pre-commit` hook.
 3. **Generation**: Produces a commit message adhering to Conventional Commits, 50/72 rule, and atomicity.
 4. **Commit**: Attempts `git commit -m "<generated_message>"`.

@@ -6,14 +6,17 @@
 # Build context: repository root.
 FROM mcr.microsoft.com/playwright:v1.61.1-jammy
 
+RUN corepack enable
+
 WORKDIR /app
 
-# Install dependencies first for layer caching
-COPY ui/tests/e2e/package.json ui/tests/e2e/package-lock.json* ./
-RUN npm ci
+COPY package.json yarn.lock .yarnrc.yml ./
+COPY ui/package.json ui/
+COPY contracts/package.json contracts/
+COPY ui/tests/e2e/package.json ui/tests/e2e/
+RUN yarn workspaces focus baby-e2e-tests
 
-# Copy test files
 COPY ui/tests/e2e/playwright.config.ts ./
 COPY ui/tests/e2e/tests ./tests
 
-CMD ["npx", "playwright", "test", "--reporter=list"]
+CMD ["yarn", "playwright", "test", "--reporter=list"]

@@ -52,9 +52,9 @@ The contract is the source of truth, so update it before writing a single test.
   Prism responses deterministic).
 - Lint before continuing — an unvalidated contract poisons every mock built from it:
 
-  ```bash
-  npm --prefix contracts run validate-all
-  ```
+   ```bash
+   yarn workspace iot-contracts run validate-all
+   ```
 
 ### 2. Simulation Setup (the backend)
 The mock script ingests the contract dynamically — never hardcode endpoints.

@@ -6,13 +6,13 @@ services:
   ui:
     profiles: [local]
     build:
-      context: ./ui
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: ui/Dockerfile
     ports:
       - "8081:8081"
     volumes:
-      - ./ui/src:/project/src
-      - ./ui/assets:/project/assets
+      - ./ui/src:/project/ui/src
+      - ./ui/assets:/project/ui/assets
     environment:
       - EXPO_PUBLIC_API_URL=http://esp32:3001
     depends_on:
@@ -42,8 +42,8 @@ services:
   ui-e2e:
     profiles: [e2e]
     build:
-      context: ./ui
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: ui/Dockerfile
     environment:
       - EXPO_PUBLIC_API_URL=http://prism:4010
     depends_on:
