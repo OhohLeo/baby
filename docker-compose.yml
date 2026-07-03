@@ -1,6 +1,6 @@
 # Unified compose file with profiles:
 #   --profile local  -> UI + Mockoon mock (local dev)
-#   --profile e2e    -> Expo web + Prism + Playwright (full-stack E2E)
+#   --profile e2e    -> Expo web + Prism + Playwright (full-stack E2E, esp32-e2e)
 
 services:
   ui:
@@ -23,11 +23,11 @@ services:
   esp32:
     profiles: [local]
     image: mockoon/cli:9.1.0
-    command: ["--data", "/contracts/openapi.yaml", "--port", "3001", "--hostname", "0.0.0.0"]
+    command: ["--data", "/contracts/mockoon-env.json", "--port", "3001", "--hostname", "0.0.0.0"]
     ports:
       - "3001:3001"
     volumes:
-      - ./contracts/http/openapi.yaml:/contracts/openapi.yaml:ro
+      - ./contracts/http:/contracts:ro
     networks:
       - baby-net
 
@@ -57,7 +57,7 @@ services:
     networks:
       - baby-net
 
-  e2e:
+  esp32-e2e:
     profiles: [e2e]
     build:
       context: .

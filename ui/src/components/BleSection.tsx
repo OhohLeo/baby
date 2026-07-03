@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
-import { Device, ConnectionPhase } from '@/types/device';
+import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import DetailHead from './DetailHead';
 import InfoRow from './InfoRow';
@@ -10,30 +10,16 @@ import M3Divider from './M3Divider';
 
 type BleSectionProps = {
   device: Device;
-  linkActive: boolean;
-  phase: ConnectionPhase | null;
 };
 
-const BleSection: React.FC<BleSectionProps> = ({ device, linkActive, phase }) => {
+const BleSection: React.FC<BleSectionProps> = ({ device }) => {
   const t = useThemeTokens();
-  const isBT = device.transport === 'bluetooth';
-  const btBusy = phase === 'detecting';
-  const btOn = isBT && (device.connected || linkActive);
-  const btStatus = btBusy
-    ? 'Scanning'
-    : device.connected || phase === 'wifi' || phase === 'done'
-      ? 'Paired'
-      : 'Off';
+  const btOn = device.transport === 'bluetooth' && device.connected;
+  const btStatus = device.connected ? 'Paired' : 'Off';
 
   return (
     <M3Card style={styles.card}>
-      <DetailHead
-        icon="bluetooth"
-        title="Bluetooth"
-        on={btOn}
-        busy={btBusy}
-        statusText={btStatus}
-      />
+      <DetailHead icon="bluetooth" title="Bluetooth" on={btOn} statusText={btStatus} />
       {btOn ? (
         <View>
           <M3Divider inset={18} />
@@ -46,9 +32,7 @@ const BleSection: React.FC<BleSectionProps> = ({ device, linkActive, phase }) =>
           <InfoRow label="Role" value="Triggers Wi-Fi link" muted />
         </View>
       ) : (
-        <Text style={[styles.offNote, { color: t.onSurfaceVar }]}>
-          {isBT ? 'Not paired — connect the device to view details.' : 'Not used by this device.'}
-        </Text>
+        <Text style={[styles.offNote, { color: t.onSurfaceVar }]}>Not paired.</Text>
       )}
     </M3Card>
   );

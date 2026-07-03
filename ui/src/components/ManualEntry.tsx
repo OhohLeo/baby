@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { View, StyleSheet } from 'react-native';
-import { Text, TextInput, Button, Icon } from 'react-native-paper';
+import { View, TextInput as RNTextInput, Pressable, StyleSheet } from 'react-native';
+import { Text, Icon } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { mapIcon } from '@/constants/icons';
 
@@ -22,6 +22,8 @@ const ManualEntry: React.FC<ManualEntryProps> = ({ onAdd, isAdding = false }) =>
     return `http://${trimmed}`;
   };
 
+  const isDisabled = !target.trim() || isAdding;
+
   return (
     <View style={[styles.container, { backgroundColor: t.surface1 }]}>
       <View style={styles.header}>
@@ -30,28 +32,44 @@ const ManualEntry: React.FC<ManualEntryProps> = ({ onAdd, isAdding = false }) =>
       </View>
 
       <View style={styles.inputRow}>
-        <TextInput
-          mode="outlined"
-          label="HTTP target address"
+        <RNTextInput
+          accessibilityLabel="HTTP target address"
           placeholder="192.168.1.x or host.local"
+          placeholderTextColor={t.onSurfaceVar}
           value={target}
           onChangeText={setTarget}
-          left={<TextInput.Icon icon={mapIcon('link')} />}
-          style={styles.input}
-          outlineStyle={styles.inputOutline}
+          style={[
+            styles.input,
+            {
+              color: t.onSurface,
+              backgroundColor: t.surface,
+              borderColor: t.outline,
+            },
+          ]}
         />
-        <Button
-          mode="contained"
-          icon={mapIcon('add')}
+        <Pressable
+          accessibilityLabel="Add device"
           onPress={() => onAdd(normalizeUrl(target))}
-          disabled={!target.trim() || isAdding}
-          loading={isAdding}
-          buttonColor={t.primary}
-          textColor={t.onPrimary}
-          style={styles.addButton}
+          disabled={isDisabled}
+          style={[
+            styles.addButton,
+            {
+              backgroundColor: isDisabled ? t.surface2 : t.primary,
+              opacity: isDisabled ? 0.5 : 1,
+            },
+          ]}
         >
-          Add
-        </Button>
+          <Icon
+            source={mapIcon('add')}
+            size={20}
+            color={isDisabled ? t.onSurfaceVar : t.onPrimary}
+          />
+          <Text
+            style={[styles.addButtonText, { color: isDisabled ? t.onSurfaceVar : t.onPrimary }]}
+          >
+            Add
+          </Text>
+        </Pressable>
       </View>
     </View>
   );
@@ -82,13 +100,24 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    backgroundColor: 'transparent',
-  },
-  inputOutline: {
+    height: 48,
+    paddingHorizontal: 12,
     borderRadius: 12,
+    borderWidth: 1,
+    fontSize: 14,
   },
   addButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 12,
     marginTop: 8,
+  },
+  addButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
   },
 });
 

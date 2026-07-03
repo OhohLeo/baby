@@ -39,11 +39,7 @@ export function normalizeDevice(
     connected: raw.connected ?? false,
     mac: raw.mac,
     btRssi: raw.btRssi ?? (raw.rssi !== undefined ? formatRssi(raw.rssi) : undefined),
-    ssid: raw.ssid,
     ip: raw.ip,
-    wifiRssi: raw.wifiRssi,
-    linkSpeed: raw.linkSpeed,
-    security: raw.security ?? 'WPA2-PSK',
   };
 }
 
@@ -59,11 +55,7 @@ export function createDeviceFromBle(id: string, name: string, mac: string, rssi?
     connected: false,
     mac,
     btRssi: formatRssi(rssi),
-    ssid: 'ESP32-Direct',
     ip: '192.168.4.1',
-    wifiRssi: '—',
-    linkSpeed: '72 Mbps',
-    security: 'WPA2-PSK',
   });
 }
 
@@ -78,9 +70,5 @@ export function createDeviceFromWifi(id: string, name: string, host: string, ip?
     transport: 'wifi' as Transport,
     connected: false,
     ip: ip ?? host,
-    ssid: '—',
-    wifiRssi: '—',
-    linkSpeed: '—',
-    security: 'WPA2-PSK',
   });
 }

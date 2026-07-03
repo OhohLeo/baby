@@ -1,0 +1,173 @@
+{
+  "uuid": "mockoon-env-baby",
+  "lastMigration": 32,
+  "name": "baby-mock",
+  "endpointPrefix": "",
+  "latency": 0,
+  "port": 3001,
+  "hostname": "0.0.0.0",
+  "folders": [],
+  "routes": [
+    {
+      "uuid": "route-health",
+      "type": "http",
+      "documentation": "Health check",
+      "method": "get",
+      "endpoint": "health",
+      "responses": [
+        {
+          "uuid": "resp-health-ok",
+          "body": "{\"status\":\"ok\"}",
+          "latency": 0,
+          "statusCode": 200,
+          "label": "",
+          "headers": [
+            { "key": "Content-Type", "value": "application/json" }
+          ],
+          "bodyType": "INLINE",
+          "filePath": "",
+          "databucketID": "",
+          "sendFileAsBody": false,
+          "rules": [],
+          "rulesOperator": "OR",
+          "disableTemplating": false,
+          "fallbackTo404": false,
+          "default": true,
+          "status": "default"
+        }
+      ],
+      "enabled": true,
+      "responseMode": null
+    },
+    {
+      "uuid": "route-status",
+      "type": "http",
+      "documentation": "Device status",
+      "method": "get",
+      "endpoint": "status",
+      "responses": [
+        {
+          "uuid": "resp-status-ok",
+          "body": "{\"mode\":\"STA\",\"ip\":\"192.168.1.100\",\"ssid\":\"HomeWiFi\",\"rssi\":-47,\"storage_free\":1073741824}",
+          "latency": 0,
+          "statusCode": 200,
+          "label": "",
+          "headers": [
+            { "key": "Content-Type", "value": "application/json" }
+          ],
+          "bodyType": "INLINE",
+          "filePath": "",
+          "databucketID": "",
+          "sendFileAsBody": false,
+          "rules": [],
+          "rulesOperator": "OR",
+          "disableTemplating": false,
+          "fallbackTo404": false,
+          "default": true,
+          "status": "default"
+        }
+      ],
+      "enabled": true,
+      "responseMode": null
+    },
+    {
+      "uuid": "route-revisions",
+      "type": "http",
+      "documentation": "Get revisions",
+      "method": "get",
+      "endpoint": "revisions",
+      "responses": [
+        {
+          "uuid": "resp-revisions-ok",
+          "body": "{\"firmware_revision\":\"v1.2.3\",\"hardware_revision\":\"v1.0.0\"}",
+          "latency": 0,
+          "statusCode": 200,
+          "label": "",
+          "headers": [
+            { "key": "Content-Type", "value": "application/json" }
+          ],
+          "bodyType": "INLINE",
+          "filePath": "",
+          "databucketID": "",
+          "sendFileAsBody": false,
+          "rules": [],
+          "rulesOperator": "OR",
+          "disableTemplating": false,
+          "fallbackTo404": false,
+          "default": true,
+          "status": "default"
+        }
+      ],
+      "enabled": true,
+      "responseMode": null
+    },
+    {
+      "uuid": "route-upload",
+      "type": "http",
+      "documentation": "Upload file",
+      "method": "post",
+      "endpoint": "upload",
+      "responses": [
+        {
+          "uuid": "resp-upload-ok",
+          "body": "{\"filename\":\"/uploads/20260703_120000_test.jpg\",\"size\":1048576}",
+          "latency": 0,
+          "statusCode": 200,
+          "label": "",
+          "headers": [
+            { "key": "Content-Type", "value": "application/json" }
+          ],
+          "bodyType": "INLINE",
+          "filePath": "",
+          "databucketID": "",
+          "sendFileAsBody": false,
+          "rules": [],
+          "rulesOperator": "OR",
+          "disableTemplating": false,
+          "fallbackTo404": false,
+          "default": true,
+          "status": "default"
+        }
+      ],
+      "enabled": true,
+      "responseMode": null
+    }
+  ],
+  "rootChildren": [
+    { "type": "route", "uuid": "route-health" },
+    { "type": "route", "uuid": "route-status" },
+    { "type": "route", "uuid": "route-revisions" },
+    { "type": "route", "uuid": "route-upload" }
+  ],
+  "proxyMode": false,
+  "proxyHost": "",
+  "proxyRemovePrefix": false,
+  "tlsOptions": {
+    "enabled": false,
+    "type": "CERT",
+    "pfxPath": "",
+    "certPath": "",
+    "keyPath": "",
+    "caPath": "",
+    "passphrase": ""
+  },
+  "cors": {
+    "origin": "*",
+    "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+    "allowedHeaders": ["*"],
+    "exposedHeaders": ["*"],
+    "credentials": false,
+    "maxAge": 86400,
+    "preflightContinue": false
+  },
+  "headers": [
+    { "key": "Content-Type", "value": "application/json" },
+    { "key": "Access-Control-Allow-Origin", "value": "*" },
+    { "key": "Access-Control-Allow-Methods", "value": "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS" },
+    { "key": "Access-Control-Allow-Headers", "value": "Content-Type, Origin, Accept, Authorization, Content-Length, X-Requested-With" }
+  ],
+  "proxyReqHeaders": [],
+  "proxyResHeaders": [],
+  "data": [],
+  "callbacks": []
+}

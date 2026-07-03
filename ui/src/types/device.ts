@@ -15,10 +15,6 @@ export interface Device {
   rssi?: number;
   btRssi?: string;
   ip?: string;
-  ssid?: string;
-  wifiRssi?: string;
-  linkSpeed?: string;
-  security?: string;
 }
 
 export interface LinkState {

@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { View, StyleSheet, Pressable, ScrollView, Modal, ActivityIndicator } from 'react-native';
+import {
+  View,
+  StyleSheet,
+  Pressable,
+  ScrollView,
+  Modal,
+  ActivityIndicator,
+  Platform,
+  useWindowDimensions,
+} from 'react-native';
 import { Text, Button, Icon, Snackbar } from 'react-native-paper';
 import { Device as BleDevice } from 'react-native-ble-plx';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
@@ -7,6 +16,7 @@ import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useBleScan } from '@/hooks/use-ble-scan';
 import { useMdnsScan } from '@/hooks/use-mdns-scan';
+import { useConnection } from '@/hooks/use-connection';
 import { createDeviceFromBle, createDeviceFromWifi, formatRssi } from '@/utils/device-helpers';
 import { createShadow } from '@/utils/shadow';
 import { fetchHealth } from '@/services/http';
@@ -26,9 +36,15 @@ function SheetLabel({ children }: { children: string }) {
   return <Text style={[styles.sheetLabel, { color: t.onSurfaceVar }]}>{children}</Text>;
 }
 
+const SHEET_CHROME_HEIGHT = 76;
+
 const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
   const t = useThemeTokens();
-  const { devices, selectedDevice, setSelectedDevice, addDevice, removeDevice } = useDevicesPanel();
+  const { height: windowHeight } = useWindowDimensions();
+  const scrollMaxHeight = windowHeight * 0.88 - SHEET_CHROME_HEIGHT;
+  const { devices, selectedDevice, setSelectedDevice, addDevice, removeDevice, updateDevice } =
+    useDevicesPanel();
+  const { disconnect } = useConnection();
   const {
     devices: bleDevices,
     scanning: bleScanning,
@@ -138,12 +154,39 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     }
   };
 
+  const handleConnect = async (device: (typeof devices)[0]) => {
+    if (device.ip) {
+      try {
+        const ok = await fetchHealth(`http://${device.ip}`);
+        if (ok) {
+          updateDevice(device.id, { connected: true });
+          setSnackbar(`Connected · ${device.short}`);
+          return;
+        }
+      } catch {}
+    }
+  };
+
+  const handleDisconnect = async (device: (typeof devices)[0]) => {
+    await disconnect(device.id);
+    updateDevice(device.id, { connected: false });
+    setSnackbar(`Disconnected · ${device.short}`);
+  };
+
   if (!visible) {
     return null;
   }
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
+    <Modal
+      visible={visible}
+      transparent
+      // react-native-web has no native animation driver, so Modal's JS-based
+      // "slide" animation is unreliable (the sheet can stay hidden even when
+      // visible). Skip the animation on web; keep it on native.
+      animationType={Platform.OS === 'web' ? 'none' : 'slide'}
+      onRequestClose={handleClose}
+    >
       <View style={styles.overlay}>
         <Pressable style={[styles.scrim, { backgroundColor: t.scrim }]} onPress={handleClose} />
         <View
@@ -162,13 +205,18 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
             <Text style={[styles.sheetTitle, { color: t.onSurface }]}>Devices</Text>
             <Pressable
               onPress={handleClose}
+              accessibilityLabel="Close devices"
               style={[styles.closeButton, { backgroundColor: t.surface2 }]}
             >
               <Icon source={mapIcon('close')} size={20} color={t.onSurfaceVar} />
             </Pressable>
           </View>
 
-          <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+          <ScrollView
+            style={[styles.scroll, { maxHeight: scrollMaxHeight }]}
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+          >
             {devices.length > 0 && (
               <>
                 <SheetLabel>YOUR DEVICES</SheetLabel>
@@ -179,13 +227,32 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
                     selected={selectedDevice?.id === device.id}
                     onPress={() => handleSelect(device)}
                     trailing={
-                      <Pressable
-                        onPress={() => removeDevice(device.id)}
-                        style={[styles.deleteButton, { backgroundColor: t.errorCont }]}
-                        accessibilityLabel={`Delete ${device.name}`}
-                      >
-                        <Icon source={mapIcon('delete')} size={18} color={t.error} />
-                      </Pressable>
+                      <View style={styles.actionsRow}>
+                        {device.connected ? (
+                          <Pressable
+                            onPress={() => handleDisconnect(device)}
+                            style={[styles.actionButton, { backgroundColor: t.surface2 }]}
+                            accessibilityLabel={`Disconnect ${device.name}`}
+                          >
+                            <Icon source={mapIcon('link_off')} size={18} color={t.onSurfaceVar} />
+                          </Pressable>
+                        ) : (
+                          <Pressable
+                            onPress={() => handleConnect(device)}
+                            style={[styles.actionButton, { backgroundColor: t.primaryCont }]}
+                            accessibilityLabel={`Connect ${device.name}`}
+                          >
+                            <Icon source={mapIcon('power')} size={18} color={t.primary} />
+                          </Pressable>
+                        )}
+                        <Pressable
+                          onPress={() => removeDevice(device.id)}
+                          style={[styles.actionButton, { backgroundColor: t.errorCont }]}
+                          accessibilityLabel={`Delete ${device.name}`}
+                        >
+                          <Icon source={mapIcon('delete')} size={18} color={t.error} />
+                        </Pressable>
+                      </View>
                     }
                   />
                 ))}
@@ -207,6 +274,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
                   <Pressable
                     key={id}
                     onPress={() => setTab(id)}
+                    accessibilityLabel={label}
                     style={[
                       styles.segmentButton,
                       { backgroundColor: active ? t.secCont : 'transparent' },
@@ -230,6 +298,12 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
                 );
               })}
             </View>
+
+            {tab === null && (
+              <Text style={[styles.addHint, { color: t.onSurfaceVar }]}>
+                Select Wi-Fi or Bluetooth to discover nearby devices.
+              </Text>
+            )}
 
             {tab === 'network' && <ManualEntry onAdd={handleAddManual} isAdding={isAdding} />}
 
@@ -350,7 +424,6 @@ const styles = StyleSheet.create({
   },
   sheet: {
     maxHeight: '88%',
-    minHeight: '55%',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     paddingTop: 12,
@@ -381,11 +454,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   scroll: {
-    flex: 1,
+    flexGrow: 0,
+    flexShrink: 1,
   },
   scrollContent: {
     paddingHorizontal: 12,
     paddingBottom: 24,
+    flexGrow: 0,
   },
   sheetLabel: {
     fontSize: 12,
@@ -417,6 +492,13 @@ const styles = StyleSheet.create({
   segmentLabel: {
     fontSize: 14,
     fontWeight: '500',
+  },
+  addHint: {
+    fontSize: 13,
+    lineHeight: 18,
+    paddingHorizontal: 14,
+    paddingTop: 4,
+    paddingBottom: 8,
   },
   scanHeader: {
     flexDirection: 'row',
@@ -456,7 +538,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingBottom: 12,
   },
-  deleteButton: {
+  actionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  actionButton: {
     width: 36,
     height: 36,
     borderRadius: 18,
