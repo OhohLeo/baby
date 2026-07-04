@@ -13,10 +13,10 @@ WORKDIR /app
 COPY package.json yarn.lock .yarnrc.yml ./
 COPY ui/package.json ui/
 COPY contracts/package.json contracts/
-COPY ui/tests/e2e/package.json ui/tests/e2e/
+COPY ui/tests/e2e/web/package.json ui/tests/e2e/web/
 RUN yarn workspaces focus baby-e2e-tests
 
-COPY ui/tests/e2e/playwright.config.ts ./
-COPY ui/tests/e2e/tests ./tests
+COPY ui/tests/e2e/web/playwright.config.ts ./
+COPY ui/tests/e2e/web/tests ./tests
 
 CMD ["npx", "playwright", "test", "--reporter=list"]

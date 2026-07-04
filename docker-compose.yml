@@ -35,7 +35,7 @@ services:
     profiles: [e2e]
     build:
       context: .
-      dockerfile: ui/tests/e2e/prism.Dockerfile
+      dockerfile: ui/tests/e2e/web/prism.Dockerfile
     networks:
       - baby-net
 
@@ -61,7 +61,7 @@ services:
     profiles: [e2e]
     build:
       context: .
-      dockerfile: ui/tests/e2e/Dockerfile
+      dockerfile: ui/tests/e2e/web/Dockerfile
     depends_on:
       ui-e2e:
         condition: service_healthy

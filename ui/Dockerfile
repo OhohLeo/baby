@@ -12,7 +12,7 @@ WORKDIR /project
 COPY package.json yarn.lock .yarnrc.yml ./
 COPY ui/package.json ui/
 COPY contracts/package.json contracts/
-COPY ui/tests/e2e/package.json ui/tests/e2e/
+COPY ui/tests/e2e/web/package.json ui/tests/e2e/web/
 RUN yarn workspaces focus ui
 
 COPY ui/ ui/

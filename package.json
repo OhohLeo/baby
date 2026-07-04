@@ -6,7 +6,7 @@
   "workspaces": [
     "ui",
     "contracts",
-    "ui/tests/e2e"
+    "ui/tests/e2e/web"
   ],
   "devDependencies": {
     "npm-check-updates": "^22.2.9"

@@ -1,11 +1,13 @@
 # baby — IoT monorepo
 
 Shared rules and context for **all** agents. This file is global context — it is *not* an agent
-persona. Personas live in `.opencode/agents/` (`main`, `feature`, `esp32`, `ui`).
+persona. Personas live in `.opencode/agents/` (`main`, `feature`, `esp32`, `ui`, `e2e-web`, `e2e-android`).
 
 ## Repository map
 - `esp32-s3/` — ESP32-S3 firmware (PlatformIO + Arduino framework, Wokwi simulator). Has its own `AGENTS.md`.
 - `ui/` — Expo / React Native app (TypeScript, expo-router). Has its own `AGENTS.md`.
+  - `ui/tests/e2e/web/` — Playwright E2E tests for the web app (owned by `@e2e-web`).
+  - `ui/tests/e2e/android/` — Maestro E2E flows for the Android app (owned by `@e2e-android`).
 - `.opencode/` — `agents/` and `skills/` for the orchestrator.
 - `features/` — `templates/` holds the blackboard blueprints; each feature gets its own `features/<feature-name>/` directory authored from them when it starts.
 - `scripts/` — helper/CI scripts. `.gitea/` — Gitea Actions CI.

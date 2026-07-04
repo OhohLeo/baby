@@ -1,0 +1,11 @@
+# Theme toggle is present and tappable. Its accessibilityLabel ("Toggle theme")
+# is stable across themes, so it stays matchable after the tap.
+# Selectors match the accessibilityLabel (Android contentDescription) — there
+# are no testIDs in the app, so Maestro's `id:` would not match.
+appId: com.anonymous.ui
+---
+- launchApp
+- assertVisible: 'Settings'
+- assertVisible: 'Toggle theme'
+- tapOn: 'Toggle theme'
+- assertVisible: 'Toggle theme'

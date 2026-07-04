@@ -3,5 +3,13 @@
   "permission": {
     "task": { "*": "allow" },
     "skill": { "*": "allow" }
+  },
+  "mcp": {
+    "maestro": {
+      "enabled": true,
+      "type": "local",
+      "command": ["/home/lmartin/.maestro/bin/maestro", "mcp"]
+    }
   }
 }
+
