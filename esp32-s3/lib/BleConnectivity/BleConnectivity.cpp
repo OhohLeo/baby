@@ -19,7 +19,7 @@ class CommandCallbackHandler : public BLECharacteristicCallbacks {
         std::string value = pCharacteristic->getValue();
         LOG_INFO(TAG_BLE, "Command received: %s", value.c_str());
 
-        if (value == cfg::BLE_PAYLOAD_PING) {
+        if (bleConnectivity::isPingPayload(value)) {
             if (pStatusChar) {
                 pStatusChar->setValue(cfg::BLE_PAYLOAD_PONG);
                 pStatusChar->notify();
@@ -170,6 +170,10 @@ bool trySetLinkReadyForTest() {
         return true;
     }
     return false;
+}
+
+bool isPingPayload(const std::string& value) {
+    return value == cfg::BLE_PAYLOAD_PING;
 }
 
 }

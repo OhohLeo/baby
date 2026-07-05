@@ -4,6 +4,8 @@
 #include <Arduino.h>
 #include <BLEServer.h>
 
+#include <string>
+
 namespace bleConnectivity {
 
 void init();
@@ -22,6 +24,7 @@ void emitLinkReady();
 bool isLinkReadyEmitted();
 void resetLinkReadyForTest();
 bool trySetLinkReadyForTest();
+bool isPingPayload(const std::string& value);
 
 }
 

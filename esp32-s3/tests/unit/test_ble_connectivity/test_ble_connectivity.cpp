@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <unity.h>
 #include "BleCommandParser.h"
+#include "BleConnectivity.h"
 
 void testParseProvCommand() {
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("PROV:MyWiFi,password123");
@@ -54,6 +55,42 @@ void testParseEmptyString() {
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
 }
 
+void testPingMatchesExactCase() {
+    TEST_ASSERT_TRUE(bleConnectivity::isPingPayload(std::string("PING")));
+}
+
+void testPingLowercaseIgnored() {
+    TEST_ASSERT_FALSE(bleConnectivity::isPingPayload(std::string("ping")));
+}
+
+void testPingWithNewlineIgnored() {
+    TEST_ASSERT_FALSE(bleConnectivity::isPingPayload(std::string("PING\n")));
+}
+
+void testPingWithTrailingSpaceIgnored() {
+    TEST_ASSERT_FALSE(bleConnectivity::isPingPayload(std::string("PING ")));
+}
+
+void testMalformedCommandIgnored() {
+    TEST_ASSERT_FALSE(bleConnectivity::isPingPayload(std::string("GARBAGE")));
+}
+
+void testLinkReadyFlagResetsOnDisconnect() {
+    bleConnectivity::resetLinkReadyForTest();
+    TEST_ASSERT_TRUE(bleConnectivity::trySetLinkReadyForTest());
+    TEST_ASSERT_TRUE(bleConnectivity::isLinkReadyEmitted());
+    bleConnectivity::resetLinkReadyForTest();
+    TEST_ASSERT_FALSE(bleConnectivity::isLinkReadyEmitted());
+    TEST_ASSERT_TRUE(bleConnectivity::trySetLinkReadyForTest());
+    TEST_ASSERT_TRUE(bleConnectivity::isLinkReadyEmitted());
+}
+
+void testLinkReadyNotReEmittedOnResubscribe() {
+    bleConnectivity::resetLinkReadyForTest();
+    TEST_ASSERT_TRUE(bleConnectivity::trySetLinkReadyForTest());
+    TEST_ASSERT_FALSE(bleConnectivity::trySetLinkReadyForTest());
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -70,6 +107,13 @@ void setup() {
     RUN_TEST(testParseUnknownCommand);
     RUN_TEST(testParseMalformedProvCommand);
     RUN_TEST(testParseEmptyString);
+    RUN_TEST(testPingMatchesExactCase);
+    RUN_TEST(testPingLowercaseIgnored);
+    RUN_TEST(testPingWithNewlineIgnored);
+    RUN_TEST(testPingWithTrailingSpaceIgnored);
+    RUN_TEST(testMalformedCommandIgnored);
+    RUN_TEST(testLinkReadyFlagResetsOnDisconnect);
+    RUN_TEST(testLinkReadyNotReEmittedOnResubscribe);
     UNITY_END();
 }
 
