@@ -1,5 +1,5 @@
-import DeviceInfoScreen from '@/screens/DeviceInfoScreen';
+import SettingsScreen from '@/screens/SettingsScreen';
 
 export default function HomeScreen() {
-  return <DeviceInfoScreen />;
+  return <SettingsScreen />;
 }

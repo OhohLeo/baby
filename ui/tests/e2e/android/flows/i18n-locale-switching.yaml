@@ -1,0 +1,14 @@
+# Switch the in-app language English -> French -> English via the LocaleToggle.
+# The toggle's own accessibilityLabel is translated, so after switching to
+# French it must be matched by its French label ("Changer de langue").
+# Requires the app to start in English — tests.sh pins the per-app locale to
+# 'en' before running (see e2e_android).
+appId: com.anonymous.ui
+---
+- launchApp
+- assertVisible: 'Settings'
+- assertVisible: 'Switch language'
+- tapOn: 'Switch language'
+- assertVisible: 'Paramètres'
+- tapOn: 'Changer de langue'
+- assertVisible: 'Settings'

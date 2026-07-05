@@ -1,0 +1,17 @@
+# Open the Devices sheet, switch to the Wi-Fi tab, and confirm the manual
+# HTTP entry (address field + add button) is shown.
+# Selectors match accessibilityLabels (Android contentDescription):
+#   "Devices"            - NavRail button that opens the sheet
+#   "Close devices"      - sheet close button
+#   "Wi-Fi"              - Wi-Fi/network segment tab
+#   "HTTP target address"- manual-entry text field
+#   "Add device"         - manual-entry add button
+appId: com.anonymous.ui
+---
+- launchApp
+- assertVisible: 'Settings'
+- tapOn: 'Devices'
+- assertVisible: 'Close devices'
+- tapOn: 'Wi-Fi'
+- assertVisible: 'HTTP target address'
+- assertVisible: 'Add device'

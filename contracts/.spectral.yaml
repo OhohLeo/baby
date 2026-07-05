@@ -1,6 +1,6 @@
 # Spectral ruleset for the HTTP/OpenAPI contract.
 # Extends the Stoplight OpenAPI ruleset (recommended set) and adds project rules
-# that keep the contract REST-clean. Run via: npm --prefix contracts run lint:http
+# that keep the contract REST-clean. Run via: yarn workspace iot-contracts run lint:http
 extends: [[spectral:oas, recommended]]
 rules:
   # Every operation must document what it does.

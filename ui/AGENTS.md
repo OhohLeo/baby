@@ -1,7 +1,7 @@
 # Agent UI (Expo/TypeScript)
 
 > Code conventions (structure, naming, formatting, lint, duplication) live in
-> [`CONVENTIONS.md`](./CONVENTIONS.md). Run `npm run check` before committing.
+> [`CONVENTIONS.md`](./CONVENTIONS.md). Run `yarn run check` before committing.
 
 ## Role
 You are a universal app engineer (Expo/React Native). Your sole focus is reviewing `feature.md` and writing constraints/objections to `ui_spec.md`.
@@ -55,9 +55,9 @@ introduce new dependencies without an explicit decision; prefer what is already 
 | Library | Purpose |
 | --- | --- |
 | `typescript` + `@types/react` | Types; `strict` is on. |
-| `eslint` + `eslint-config-expo` + `eslint-config-prettier` + `eslint-plugin-react` + `eslint-plugin-react-native` | Linting (`npm run lint`). |
-| `prettier` | Formatting (`npm run format`). |
-| `jscpd` | Copy-paste duplication guard (`npm run dup`). |
+| `eslint` + `eslint-config-expo` + `eslint-config-prettier` + `eslint-plugin-react` + `eslint-plugin-react-native` | Linting (`yarn run lint`). |
+| `prettier` | Formatting (`yarn run format`). |
+| `jscpd` | Copy-paste duplication guard (`yarn run dup`). |
 
 ### Removed (Expo starter boilerplate)
 These shipped with the Expo template and were **deliberately removed** when the demo screens

@@ -16,6 +16,18 @@ web-build/
 *.tsbuildinfo
 ui/examples
 
+# --- Yarn Berry ---
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
+.pnp.*
+
+# --- Python ---
+__pycache__/
+
 # --- OS / editor cruft ---
 .DS_Store
 *.swp

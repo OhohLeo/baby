@@ -4,8 +4,8 @@ info:
   version: 0.1.0
   description: >-
     Shared HTTP contract between the ESP32-S3 firmware and the Expo/React Native app.
-    No routes are defined yet — paths are added per feature once negotiated on the
-    blackboard (see the feature workflow in the root AGENTS.md).
+    Paths are added per feature once negotiated on the blackboard (see the feature
+    workflow in the root AGENTS.md).
   contact:
     name: baby
     url: https://github.com/lmartin/baby
@@ -15,6 +15,8 @@ info:
 tags:
   - name: Device
     description: Device information and status endpoints
+  - name: Data Transfer
+    description: File upload and data transfer endpoints
 servers:
   - url: http://baby.local
     description: ESP32-S3 device on the local network
@@ -40,9 +42,143 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /upload:
+    post:
+      operationId: uploadFile
+      summary: Upload file to device storage
+      description: >-
+        Chunked file upload endpoint. Accepts multipart/form-data or raw binary
+        streams. Files are streamed to SD card/SPIFFS in small chunks to avoid
+        memory exhaustion. For multipart uploads the supplied filename is used;
+        for raw octet-stream uploads the device generates a filename. Either way
+        the stored path is timestamp-prefixed (see UploadResult.filename).
+      tags:
+        - Data Transfer
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: File to upload
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+              description: Raw binary stream (device generates the stored filename)
+      responses:
+        '200':
+          description: File uploaded successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadResult'
+        '413':
+          description: Payload too large — file exceeds the device's per-upload size limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '507':
+          description: Insufficient storage — ran out of free space while writing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /status:
+    get:
+      operationId: getDeviceStatus
+      summary: Get device status
+      description: >-
+        Returns current device status including connection mode, IP address,
+        Wi-Fi RSSI, and available storage space.
+      tags:
+        - Device
+      responses:
+        '200':
+          description: Device status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceStatus'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /health:
+    get:
+      operationId: healthCheck
+      summary: Health check ping
+      description: Lightweight endpoint for reachability verification.
+      tags:
+        - Device
+      responses:
+        '200':
+          description: Device is reachable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                    example: ok
+                required: [status]
+                additionalProperties: false
+
 components:
   schemas:
     Revisions: { type: object, properties: { firmware_revision: { type: string, description: "Current firmware revision (format: vX.Y.Z)", pattern: '^v[0-9]+\.[0-9]+\.[0-9]+$', example: "v1.2.3" }, hardware_revision: { type: string, description: "Hardware revision identifier (format: vX.Y.Z)", pattern: '^v[0-9]+\.[0-9]+\.[0-9]+$', example: "v1.0.0" } }, required: [firmware_revision, hardware_revision], additionalProperties: false }
+
+    UploadResult:
+      type: object
+      properties:
+        filename:
+          type: string
+          description: Stored filename on device
+          example: "/uploads/20260620_222400_photo.jpg"
+        size:
+          type: integer
+          description: File size in bytes
+          example: 1048576
+      required: [filename, size]
+      additionalProperties: false
+
+    DeviceStatus:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [STA, AP, HOTSPOT, IDLE]
+          description: Current Wi-Fi connection mode
+          example: STA
+        ip:
+          type: string
+          description: Device IP address (absent when mode is IDLE / not connected)
+          example: "192.168.1.100"
+        ssid:
+          type: string
+          description: Connected Wi-Fi network SSID
+          example: "HomeWiFi"
+        rssi:
+          type: integer
+          description: Wi-Fi signal strength in dBm
+          example: -47
+        storage_free:
+          type: integer
+          description: Available storage in bytes
+          example: 1073741824
+      required: [mode, storage_free]
+      additionalProperties: false
 
     Error:
       type: object

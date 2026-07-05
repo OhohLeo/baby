@@ -2,7 +2,7 @@
 # Pre-commit gate for the monorepo.
 # Each block fires only when its own files are staged, so unrelated commits stay fast:
 #   - contracts/  → HTTP/OpenAPI (Spectral) + BLE GATT (ajv/JSON Schema) linters.
-#   - ui/         → Prettier, ESLint, tsc and jscpd (duplication) via `npm run check`.
+#   - ui/         → Prettier, ESLint, tsc, jscpd (duplication) and knip (unused files) via `yarn run check`.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -11,14 +11,8 @@ staged="$(git diff --cached --name-only --diff-filter=ACMR)"
 # --- contracts ------------------------------------------------------------
 if grep -q '^contracts/' <<<"$staged"; then
   echo "▶ contracts changed — validating…"
-  contracts_dir="$repo_root/contracts"
 
-  if [ ! -d "$contracts_dir/node_modules" ]; then
-    echo "  Installing contract linters (first run)…"
-    ( cd "$contracts_dir" && npm install --no-audit --no-fund --silent )
-  fi
-
-  if ! ( cd "$contracts_dir" && npm run --silent validate-all ); then
+  if ! ( cd "$repo_root" && yarn workspace iot-contracts run --silent validate-all ); then
     echo "✗ Contract validation failed — commit aborted." >&2
     echo "  Fix the errors above, then re-stage and commit." >&2
     exit 1
@@ -29,16 +23,10 @@ fi
 # --- ui -------------------------------------------------------------------
 if grep -q '^ui/' <<<"$staged"; then
   echo "▶ ui changed — checking (format, lint, types, duplication)…"
-  ui_dir="$repo_root/ui"
 
-  if [ ! -d "$ui_dir/node_modules" ]; then
-    echo "  Installing ui dependencies (first run)…"
-    ( cd "$ui_dir" && npm install --no-audit --no-fund --silent )
-  fi
-
-  if ! ( cd "$ui_dir" && npm run --silent check ); then
+  if ! ( cd "$repo_root" && yarn workspace ui run --silent check ); then
     echo "✗ UI checks failed — commit aborted." >&2
-    echo "  Run 'npm run format && npm run lint:fix' in ui/, fix remaining errors, then re-stage." >&2
+    echo "  Run 'yarn workspace ui run format && yarn workspace ui run lint:fix' in the repo root, fix remaining errors, then re-stage." >&2
     exit 1
   fi
   echo "✓ UI checks passed."

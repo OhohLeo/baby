@@ -1,0 +1,11 @@
+# Keep the E2E build context (repo root) small and deterministic.
+.git
+**/node_modules
+**/.pio
+**/.expo
+**/__pycache__
+**/*.pyc
+ui/dist
+ui/web-build
+**/.DS_Store
+*.log

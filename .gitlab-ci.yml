@@ -48,7 +48,7 @@ ui:check:
   image: docker:24
   script:
     - docker build -t ui-ci ui/
-    - docker run --rm ui-ci npm run check
+    - docker run --rm ui-ci yarn run check
   rules:
     - changes:
         - ui/**/*

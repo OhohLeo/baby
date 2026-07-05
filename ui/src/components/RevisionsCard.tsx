@@ -1,6 +1,8 @@
 import React from 'react';
 import { View, StyleSheet, FlatList } from 'react-native';
-import { Card, Text, Button, Icon, useTheme } from 'react-native-paper';
+import { Text, Button, Icon, useTheme } from 'react-native-paper';
+import { useLocale } from '@/contexts/LocaleContext';
+import M3Card from '@/components/M3Card';
 
 type Revision = {
   version: string;
@@ -18,6 +20,7 @@ type RevisionsCardProps = {
 const RevisionsCard: React.FC<RevisionsCardProps> = ({ revisions = [], onRollback, onSeeAll }) => {
   const theme = useTheme();
   const { colors } = theme;
+  const { t } = useLocale();
 
   const renderRevisionItem = ({ item }: { item: Revision }) => (
     <View style={styles.revisionItem}>
@@ -32,7 +35,7 @@ const RevisionsCard: React.FC<RevisionsCardProps> = ({ revisions = [], onRollbac
       <View style={styles.revisionActions}>
         {item.status === 'current' && (
           <Text variant="labelSmall" style={{ color: colors.primary }}>
-            Current
+            {t('common.current')}
           </Text>
         )}
         {item.status === 'rollback' && (
@@ -42,7 +45,7 @@ const RevisionsCard: React.FC<RevisionsCardProps> = ({ revisions = [], onRollbac
             compact
             style={styles.rollbackButton}
           >
-            Rollback
+            {t('common.rollback')}
           </Button>
         )}
       </View>
@@ -53,20 +56,20 @@ const RevisionsCard: React.FC<RevisionsCardProps> = ({ revisions = [], onRollbac
     <View style={styles.emptyState}>
       <Icon source="history" size={48} color={colors.onSurfaceVariant} />
       <Text variant="bodyMedium" style={{ color: colors.onSurfaceVariant, marginTop: 8 }}>
-        No revision history available
+        {t('revisions.noHistory')}
       </Text>
     </View>
   );
 
   return (
-    <Card style={styles.card} mode="elevated">
+    <M3Card elevated style={styles.card}>
       <View style={styles.header}>
         <Text variant="titleLarge" style={{ color: colors.onSurface }}>
-          Firmware Revisions
+          {t('revisions.title')}
         </Text>
         {onSeeAll && (
           <Button mode="text" onPress={onSeeAll}>
-            See all
+            {t('common.seeAll')}
           </Button>
         )}
       </View>
@@ -83,7 +86,7 @@ const RevisionsCard: React.FC<RevisionsCardProps> = ({ revisions = [], onRollbac
           scrollEnabled={false}
         />
       )}
-    </Card>
+    </M3Card>
   );
 };
 
