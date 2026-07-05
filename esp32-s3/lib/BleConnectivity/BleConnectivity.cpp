@@ -30,6 +30,8 @@ class CommandCallbackHandler : public BLECharacteristicCallbacks {
 
         if (commandCallback) {
             commandCallback(String(value.c_str()));
+        } else {
+            LOG_WARNING(TAG_BLE, "Unknown command ignored: %s", value.c_str());
         }
     }
 };
