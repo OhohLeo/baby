@@ -5,7 +5,10 @@
 #
 #   ./tests.sh e2e web                          - run Playwright E2E tests (Docker)
 #   ./tests.sh e2e android                      - run Maestro E2E flows (host + ADB device)
-#   ./tests.sh e2e                              - run both web and android
+#   ./tests.sh e2e esp32                        - run ESP32-S3 E2E tests (Wokwi + bleak)
+#   ./tests.sh e2e esp32 simulate               - Wokwi-serial E2E only (no hardware)
+#   ./tests.sh e2e esp32 real                   - bleak real-hardware E2E only
+#   ./tests.sh e2e                              - run web, android and esp32 (both)
 #   ./tests.sh e2e web tests/app.spec.ts:4      - run a single web test by path:line
 #   ./tests.sh e2e web "app loads"              - run web tests matching a grep pattern
 #
@@ -58,8 +61,16 @@ e2e_web() {
 e2e_android() {
     info "Running Android E2E flows: Maestro on physical device..."
 
+    if [[ "${SKIP_HARDWARE_E2E:-}" == "1" || "${SKIP_HARDWARE_E2E:-}" == "true" ]]; then
+        info "SKIP_HARDWARE_E2E=1 set — Android (real-hardware) E2E suite skipped"
+        success "Android E2E suite skipped (SKIP_HARDWARE_E2E=1)"
+        return 0
+    fi
+
     if ! adb devices | grep -q "device$"; then
         error "No ADB device connected"
+        error "Either connect the device, or skip hardware tests with:"
+        error "    SKIP_HARDWARE_E2E=1 $0 e2e android"
         return 1
     fi
 
@@ -98,6 +109,25 @@ e2e_android() {
     return $code
 }
 
+e2e_esp32() {
+    # 3rd arg (`TEST_FILTER`) is reused as the esp32 e2e sub-mode:
+    # simulate | real | both (default). Honors SKIP_HARDWARE_E2E=1
+    # (maps to `simulate` inside esp32-s3/test.sh).
+    local sub="${TEST_FILTER:-both}"
+    if [[ "${SKIP_HARDWARE_E2E:-}" == "1" || "${SKIP_HARDWARE_E2E:-}" == "true" ]] \
+       && [[ "$sub" == "both" ]]; then
+        sub="simulate"
+    fi
+
+    info "Running ESP32-S3 E2E tests (sub-mode: $sub)..."
+    local esp_test="$SCRIPT_DIR/esp32-s3/test.sh"
+    if [[ ! -x "$esp_test" ]]; then
+        error "ESP32-S3 test runner not found: $esp_test"
+        return 1
+    fi
+    "$esp_test" e2e "$sub"
+}
+
 e2e() {
     case "$TARGET" in
         web)
@@ -106,21 +136,26 @@ e2e() {
         android)
             e2e_android
             ;;
+        esp32)
+            e2e_esp32
+            ;;
         "")
-            info "Running both web and Android E2E suites..."
+            info "Running web, Android and ESP32-S3 E2E suites..."
             local web_code=0
             local android_code=0
+            local esp32_code=0
             e2e_web || web_code=$?
             e2e_android || android_code=$?
-            if [[ $web_code -ne 0 || $android_code -ne 0 ]]; then
-                error "One or more E2E suites failed (web: $web_code, android: $android_code)"
+            e2e_esp32 || esp32_code=$?
+            if [[ $web_code -ne 0 || $android_code -ne 0 || $esp32_code -ne 0 ]]; then
+                error "One or more E2E suites failed (web: $web_code, android: $android_code, esp32: $esp32_code)"
                 return 1
             fi
             success "All E2E suites passed"
             ;;
         *)
             error "Unknown E2E target: $TARGET"
-            echo "Usage: $0 e2e {web|android} [test-filter]"
+            echo "Usage: $0 e2e {web|android|esp32} [test-filter|simulate|real|both]"
             return 1
             ;;
     esac
@@ -130,12 +165,19 @@ case "$MODE" in
     e2e) e2e ;;
     *)
         error "Unknown mode: $MODE"
-        echo "Usage: $0 {e2e} [target] [test-filter]"
+        echo "Usage: $0 {e2e} [target] [filter-or-submode]"
         echo "  e2e web                          - Run Playwright E2E tests (Docker)"
         echo "  e2e android                      - Run Maestro E2E flows (host + ADB device)"
-        echo "  e2e                              - Run both web and android"
+        echo "  e2e esp32                        - Run ESP32-S3 E2E (Wokwi + bleak; both)"
+        echo "  e2e esp32 simulate               - Wokwi-serial E2E only (no hardware)"
+        echo "  e2e esp32 real                   - bleak real-hardware E2E only"
+        echo "  e2e                              - Run web, android and esp32 (both)"
         echo "  e2e web tests/app.spec.ts:4      - Run a single web test by path:line"
         echo "  e2e web \"app loads\"              - Run web tests matching a grep pattern"
+        echo ""
+        echo "Env vars:"
+        echo "  SKIP_HARDWARE_E2E=1 - skip the real-hardware E2E suites (android + esp32 'real')"
+        echo "                        (default: refuse to run if no hardware detected)"
         exit 1
         ;;
 esac
