@@ -11,6 +11,8 @@ static BLECharacteristic* pCommandChar = nullptr;
 static BLECharacteristic* pStatusChar = nullptr;
 static bleConnectivity::CommandCallback commandCallback = nullptr;
 
+volatile bool linkReadyEmitted = false;
+
 class CommandCallbackHandler : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic* pCharacteristic) override {
         String value = pCharacteristic->getValue().c_str();
@@ -24,6 +26,21 @@ class CommandCallbackHandler : public BLECharacteristicCallbacks {
 
 static CommandCallbackHandler commandHandler;
 
+class ServerCallbacks : public BLEServerCallbacks {
+    void onConnect(BLEServer* pServer) override {
+        linkReadyEmitted = false;
+        LOG_INFO(TAG_BLE, "Central connected");
+    }
+
+    void onDisconnect(BLEServer* pServer) override {
+        linkReadyEmitted = false;
+        LOG_INFO(TAG_BLE, "Central disconnected, resuming advertising");
+        pServer->startAdvertising();
+    }
+};
+
+static ServerCallbacks serverCallbacks;
+
 namespace bleConnectivity {
 
 void init() {
@@ -31,6 +48,7 @@ void init() {
     BLEDevice::setMTU(128);
 
     pServer = BLEDevice::createServer();
+    pServer->setCallbacks(&serverCallbacks);
 
     BLEService* pBabyControl = pServer->createService(cfg::BLE_SERVICE_BABY_CONTROL);
 
