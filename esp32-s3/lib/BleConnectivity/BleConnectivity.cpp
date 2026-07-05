@@ -5,6 +5,7 @@
 #include <BLEDevice.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
+#include <BLEDescriptor.h>
 
 static BLEServer* pServer = nullptr;
 static BLECharacteristic* pCommandChar = nullptr;
@@ -41,6 +42,17 @@ class ServerCallbacks : public BLEServerCallbacks {
 
 static ServerCallbacks serverCallbacks;
 
+class StatusCccdCallbacks : public BLEDescriptorCallbacks {
+    void onWrite(BLEDescriptor* pDescriptor) override {
+        BLE2902* pCccd = static_cast<BLE2902*>(pDescriptor);
+        if (pCccd->getNotifications()) {
+            bleConnectivity::emitLinkReady();
+        }
+    }
+};
+
+static StatusCccdCallbacks statusCccdCallbacks;
+
 namespace bleConnectivity {
 
 void init() {
@@ -62,7 +74,9 @@ void init() {
         cfg::BLE_CHAR_STATUS,
         BLECharacteristic::PROPERTY_NOTIFY
     );
-    pStatusChar->addDescriptor(new BLE2902());
+    BLE2902* pCccd = new BLE2902();
+    pCccd->setCallbacks(&statusCccdCallbacks);
+    pStatusChar->addDescriptor(pCccd);
 
     BLEService* pDeviceInfo = pServer->createService("0000180a-0000-1000-8000-00805f9b34fb");
     BLECharacteristic* pFirmwareRevision = pDeviceInfo->createCharacteristic(
@@ -118,6 +132,33 @@ BLECharacteristic* getCommandCharacteristic() {
 
 void setCommandCallback(CommandCallback callback) {
     commandCallback = callback;
+}
+
+void emitLinkReady() {
+    if (!linkReadyEmitted) {
+        linkReadyEmitted = true;
+        if (pStatusChar) {
+            pStatusChar->setValue(cfg::BLE_PAYLOAD_LINK_READY);
+            pStatusChar->notify();
+            LOG_INFO(TAG_BLE, "LINK_READY emitted");
+        }
+    }
+}
+
+bool isLinkReadyEmitted() {
+    return linkReadyEmitted;
+}
+
+void resetLinkReadyForTest() {
+    linkReadyEmitted = false;
+}
+
+bool trySetLinkReadyForTest() {
+    if (!linkReadyEmitted) {
+        linkReadyEmitted = true;
+        return true;
+    }
+    return false;
 }
 
 }

@@ -18,6 +18,11 @@ BLECharacteristic* getCommandCharacteristic();
 using CommandCallback = void (*)(const String& command);
 void setCommandCallback(CommandCallback callback);
 
+void emitLinkReady();
+bool isLinkReadyEmitted();
+void resetLinkReadyForTest();
+bool trySetLinkReadyForTest();
+
 }
 
 #endif
