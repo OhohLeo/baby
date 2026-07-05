@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { BleManager, Device, State, Subscription } from 'react-native-ble-plx';
-import { BLE_UUIDS, BLE_DEVICE_NAME_PREFIX } from '@/constants/ble';
+import { BLE_UUIDS, BLE_DEVICE_NAME_PREFIX, BLE_PAYLOAD_TOKENS } from '@/constants/ble';
 
 let manager: BleManager | null = null;
 
@@ -98,4 +98,29 @@ export function subscribeStatus(
       }
     },
   );
+}
+
+export async function readFirmwareRevision(deviceId: string): Promise<string> {
+  const mgr = initialize();
+  const characteristic = await mgr.readCharacteristicForDevice(
+    deviceId,
+    BLE_UUIDS.DEVICE_INFO_SERVICE,
+    BLE_UUIDS.FIRMWARE_REVISION_CHARACTERISTIC,
+  );
+  return characteristic.value ? atob(characteristic.value) : '';
+}
+
+export async function writePing(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_PAYLOAD_TOKENS.PING);
+}
+
+export function subscribeStatusTokens(
+  deviceId: string,
+  onToken: (token: string) => void,
+): Subscription {
+  return subscribeStatus(deviceId, (payload) => {
+    if (payload === BLE_PAYLOAD_TOKENS.LINK_READY || payload === BLE_PAYLOAD_TOKENS.PONG) {
+      onToken(payload);
+    }
+  });
 }
