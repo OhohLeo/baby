@@ -18,3 +18,11 @@ export const BLE_COMMANDS = {
   HOTSPOT: (ssid: string, password: string) => `HOTSPOT:${ssid},${password}`,
   TRANSFER_COMPLETE: 'TRANSFER_COMPLETE',
 };
+
+export const BLE_PAYLOAD_TOKENS = {
+  LINK_READY: 'LINK_READY',
+  PING: 'PING',
+  PONG: 'PONG',
+} as const;
+
+export const BLE_FIRMWARE_REVISION_E2E = 'baby-fw-1.0.0';
