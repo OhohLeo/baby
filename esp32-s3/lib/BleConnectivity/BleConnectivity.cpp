@@ -51,7 +51,7 @@ void init() {
         "00002a26-0000-1000-8000-00805f9b34fb",
         BLECharacteristic::PROPERTY_READ
     );
-    pFirmwareRevision->setValue("v0.1.0");
+    pFirmwareRevision->setValue(cfg::FIRMWARE_REVISION);
 
     pBabyControl->start();
     pDeviceInfo->start();
