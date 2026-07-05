@@ -22,9 +22,14 @@ jest.mock('react-native', () => ({
     check: jest.fn(),
     openSettings: jest.fn(),
   },
+  Dimensions: {
+    get: () => ({ width: 375, height: 812, scale: 1, fontScale: 1 }),
+    addEventListener: jest.fn(),
+    removeEventListener: jest.fn(),
+  },
   View: 'View',
   ScrollView: 'ScrollView',
-  StyleSheet: { create: <T>(s: T): T => s },
+  StyleSheet: { create: <T>(s: T): T => s, flatten: <T>(s: T): T => s },
   Pressable: 'Pressable',
   Linking: { openSettings: jest.fn(), openURL: jest.fn() },
 }));
