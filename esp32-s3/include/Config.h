@@ -65,6 +65,8 @@ constexpr char BLE_CHAR_STATUS[] = "a1b2c3d4-1234-5678-9abc-def01234567a";
 constexpr char FIRMWARE_REVISION[] = "baby-fw-1.0.0";
 
 constexpr char BLE_PAYLOAD_LINK_READY[] = "LINK_READY";
+constexpr char BLE_PAYLOAD_PING[] = "PING";
+constexpr char BLE_PAYLOAD_PONG[] = "PONG";
 
 }
 

@@ -16,11 +16,20 @@ volatile bool linkReadyEmitted = false;
 
 class CommandCallbackHandler : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic* pCharacteristic) override {
-        String value = pCharacteristic->getValue().c_str();
+        std::string value = pCharacteristic->getValue();
         LOG_INFO(TAG_BLE, "Command received: %s", value.c_str());
 
+        if (value == cfg::BLE_PAYLOAD_PING) {
+            if (pStatusChar) {
+                pStatusChar->setValue(cfg::BLE_PAYLOAD_PONG);
+                pStatusChar->notify();
+                LOG_INFO(TAG_BLE, "PONG emitted");
+            }
+            return;
+        }
+
         if (commandCallback) {
-            commandCallback(value);
+            commandCallback(String(value.c_str()));
         }
     }
 };
