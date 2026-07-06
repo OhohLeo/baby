@@ -49,7 +49,11 @@ void handleUpload() {
         }
 
         uint64_t freeSpace = SD_MMC.totalBytes() - SD_MMC.usedBytes();
-        uint64_t requiredSpace = upload.contentLength > 0 ? upload.contentLength : cfg::HTTP_CHUNK_SIZE;
+        // The ESP32 Arduino Core's HTTPUpload struct no longer exposes a declared
+        // `contentLength`; `totalSize` accumulates across chunks and is 0 at
+        // UPLOAD_FILE_START, so fall back to the chunk size as the minimum
+        // free-space requirement (was `upload.contentLength`).
+        uint64_t requiredSpace = upload.totalSize > 0 ? upload.totalSize : cfg::HTTP_CHUNK_SIZE;
         if (freeSpace < requiredSpace) {
             uploadFailed = true;
             LOG_ERROR(TAG_HTTP, "Upload: insufficient storage (%llu bytes free, %llu needed)",
