@@ -9,3 +9,6 @@ assets/
 
 # Hand-maintained prose docs — Prettier mangles nested code fences.
 *.md
+
+# Reference-only external example apps (unmodified upstream code).
+examples/

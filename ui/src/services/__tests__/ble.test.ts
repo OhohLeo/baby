@@ -1,3 +1,8 @@
+import { BleManager, State } from 'react-native-ble-plx';
+import * as blePlxMock from 'react-native-ble-plx';
+import * as ble from '@/services/ble';
+import { BLE_PAYLOAD_TOKENS, BLE_UUIDS } from '@/constants/ble';
+
 jest.mock('react-native-ble-plx', () => {
   const mockMonitor = jest.fn();
   const mockRead = jest.fn();
@@ -41,11 +46,6 @@ jest.mock('react-native-ble-plx', () => {
     },
   };
 });
-
-import { BleManager, State } from 'react-native-ble-plx';
-import * as blePlxMock from 'react-native-ble-plx';
-import * as ble from '@/services/ble';
-import { BLE_PAYLOAD_TOKENS, BLE_UUIDS } from '@/constants/ble';
 
 const mocks = blePlxMock as unknown as {
   __mocks: Record<string, jest.Mock>;

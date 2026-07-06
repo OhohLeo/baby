@@ -1,5 +1,13 @@
+import * as React from 'react';
 import { render } from '@testing-library/react-native';
 import { Platform } from 'react-native';
+import ConnectScreen from '@/screens/ConnectScreen';
+import { useBleConnection } from '@/hooks/use-ble-connection';
+import type { ConnectState } from '@/hooks/use-ble-connection';
+
+// `require()` inside a jest.mock() factory is the documented way to pull a
+// module without breaking jest's "no out-of-scope variables" rule (the babel
+// allowlist for mock factories permits `require`). Local alias only.
 
 // ConnectScreen must not import ble-plx at module load (web/iOS early-return).
 // Track whether ble-plx was ever required during a render.
@@ -18,33 +26,41 @@ jest.mock('@/hooks/use-ble-connection', () => ({
 }));
 
 jest.mock('react-native-paper', () => {
-  const React = require('react');
-  const PropTypes = { createElement: React.createElement };
   // Minimal Paper component stubs that pass through props (text, accessibilityLabel,
   // disabled, children) so the screen tests can assert visible strings + labels
   // without pulling in paper's heavy native dependencies (Animated, etc).
-  const passthrough = (type: string) =>
-    React.forwardRef((props: Record<string, unknown>, ref: unknown) => {
+  // All `React.forwardRef`s are given a displayName so the `react/display-name`
+  // lint rule is satisfied.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- jest.mock factory must self-contain its modules
+  const React = require('react');
+  const passthrough = (type: string) => {
+    const C = React.forwardRef((props: Record<string, unknown>, ref: unknown) => {
       React.useImperativeHandle(ref, () => ({}));
       const { children, ...rest } = props;
       return React.createElement(type, rest, children);
     });
+    C.displayName = type;
+    return C;
+  };
   const Text = React.forwardRef((props: Record<string, unknown>, ref: unknown) => {
     React.useImperativeHandle(ref, () => ({}));
     const { children, ...rest } = props;
     return React.createElement('Text', rest, children);
   });
+  Text.displayName = 'Text';
   const Button = React.forwardRef((props: Record<string, unknown>, ref: unknown) => {
     React.useImperativeHandle(ref, () => ({}));
     const { children, ...rest } = props;
     // Surface the disabled prop on the rendered element so tests can assert it.
     return React.createElement('Button', rest, children);
   });
+  Button.displayName = 'Button';
   const Card = React.forwardRef((props: Record<string, unknown>, ref: unknown) => {
     React.useImperativeHandle(ref, () => ({}));
     const { children, ...rest } = props;
     return React.createElement('Card', rest, children);
   });
+  Card.displayName = 'Card';
   (Card as unknown as { Title: unknown }).Title = passthrough('Card.Title');
   (Card as unknown as { Content: unknown }).Content = passthrough('Card.Content');
   const Banner = React.forwardRef((props: Record<string, unknown>, ref: unknown) => {
@@ -52,11 +68,13 @@ jest.mock('react-native-paper', () => {
     const { children, ...rest } = props;
     return React.createElement('Banner', rest, children);
   });
+  Banner.displayName = 'Banner';
   const ActivityIndicator = React.forwardRef((props: Record<string, unknown>, ref: unknown) => {
     React.useImperativeHandle(ref, () => ({}));
     return React.createElement('ActivityIndicator', props);
   });
-  return { Text, Button, Card, Banner, ActivityIndicator, PropTypes };
+  ActivityIndicator.displayName = 'ActivityIndicator';
+  return { Text, Button, Card, Banner, ActivityIndicator };
 });
 
 jest.mock('@/hooks/use-theme-tokens', () => ({
@@ -72,10 +90,6 @@ jest.mock('@/hooks/use-theme-tokens', () => ({
     railBg: '#faf',
   }),
 }));
-
-import ConnectScreen from '@/screens/ConnectScreen';
-import { useBleConnection } from '@/hooks/use-ble-connection';
-import type { ConnectState } from '@/hooks/use-ble-connection';
 
 const hookMock = useBleConnection as unknown as jest.Mock;
 

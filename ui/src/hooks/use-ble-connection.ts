@@ -34,7 +34,13 @@ export function useBleConnection() {
   const statusSubscription = useRef<Subscription | null>(null);
   const scanTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const devicesRef = useRef<Device[]>(devices);
-  devicesRef.current = devices;
+
+  // Keep devicesRef in sync without writing a ref during render (the
+  // `react-hooks/refs` rule forbids that). The scan-window timeout reads
+  // devicesRef.current long after this effect runs on every scan iteration.
+  useEffect(() => {
+    devicesRef.current = devices;
+  }, [devices]);
 
   const clearScanTimer = useCallback(() => {
     if (scanTimer.current) {
@@ -82,7 +88,7 @@ export function useBleConnection() {
     } catch {
       setState({ kind: 'error', reason: 'scan_failed' });
     }
-  }, [scanStart, stopScan, clearScanTimer, devices.length]);
+  }, [scanStart, stopScan, clearScanTimer]);
 
   const connectDevice = useCallback(
     async (device: Device) => {

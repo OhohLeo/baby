@@ -1,5 +1,11 @@
 // Shared ble-plx mock for the hook tests. The hook reaches ble service which
 // calls BleManager methods, plus useBleScan which also uses ble service.
+import { renderHook, act, waitFor } from '@testing-library/react-native';
+import * as blePlx from 'react-native-ble-plx';
+import { useBleConnection } from '@/hooks/use-ble-connection';
+import { BLE_PAYLOAD_TOKENS } from '@/constants/ble';
+import * as rnMock from 'react-native';
+
 jest.mock('react-native-ble-plx', () => {
   const monitorSub = { remove: jest.fn() };
   const monitor = jest.fn().mockReturnValue(monitorSub);
@@ -28,10 +34,8 @@ jest.mock('react-native-ble-plx', () => {
     Subscription: monitorSub,
     // Device instances returned from scan; the hook only reads device.id + name
     Device: function Device(this: unknown, id: string, name: string | null) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (this as any).id = id;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (this as any).name = name;
+      (this as { id: string }).id = id;
+      (this as { name: string | null }).name = name;
     },
     __monitorSub: monitorSub,
     __monitor: monitor,
@@ -71,11 +75,6 @@ jest.mock('react-native', () => ({
   Linking: { openSettings: jest.fn(), openURL: jest.fn() },
 }));
 
-import { renderHook, act, waitFor } from '@testing-library/react-native';
-import * as blePlx from 'react-native-ble-plx';
-import { useBleConnection } from '@/hooks/use-ble-connection';
-import { BLE_PAYLOAD_TOKENS } from '@/constants/ble';
-
 const m = blePlx as unknown as {
   __monitor: jest.Mock;
   __read: jest.Mock;
@@ -89,7 +88,6 @@ const m = blePlx as unknown as {
 
 // requestMultiple is provided by the react-native mock as a jest.fn; pull it
 // out via a typed cast so we can drive its resolved values per-test.
-import * as rnMock from 'react-native';
 const requestMultiple = (
   rnMock as unknown as {
     PermissionsAndroid: { requestMultiple: jest.Mock };
