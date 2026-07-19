@@ -1,9 +1,11 @@
 #include <Arduino.h>
+#include <BLEDevice.h>
 
 #include <array>
 
-#include "BleConnectivity.h"
 #include "BleCommandParser.h"
+#include "BleConnectivity.h"
+#include "ButtonPress.h"
 #include "CameraHandler.h"
 #include "Config.h"
 #include "DeepSleep.h"
@@ -12,7 +14,6 @@
 #include "MdnsManager.h"
 #include "Storage.h"
 #include "WifiManager.h"
-#include <BLEDevice.h>
 #include "driver/rtc_io.h"
 #include "esp_sleep.h"
 #include "esp_task_wdt.h"
@@ -25,13 +26,42 @@ static constexpr gpio_num_t BUTTON_GPIO = static_cast<gpio_num_t>(cfg::ButtonPin
 // `shutdownRequested` is set from the BLE write callback (TRANSFER_COMPLETE) and
 // consumed in loop(), so the BLE stack is never torn down from inside its own
 // callback. `lastActivityMs` drives the idle-timeout deep sleep.
+//
+// `s_connectivityMode` selects the idle timeout used by `loop()`:
+//   - ColdBoot       : not a button wake; existing connectivity behavior.
+//   - PhotoWake      : short-press wake; photo captured, 5 min idle.
+//   - LongPressWindow: long-press wake; 2 min BLE advertising window, anchored
+//                      at the threshold-crossing instant via `s_modeStartMs`.
+// On any non-PING app-level BLE command during LongPressWindow, the device
+// promotes to PhotoWake for the rest of the session (see handleBleCommand).
+enum class ConnectivityMode : uint8_t {
+    ColdBoot,
+    PhotoWake,
+    LongPressWindow,
+};
+
 static volatile bool shutdownRequested = false;
 static volatile uint32_t lastActivityMs = 0;
+static ConnectivityMode s_connectivityMode = ConnectivityMode::ColdBoot;
+static uint32_t s_modeStartMs = 0;
 
 void handleBleCommand(const String& command) {
+    // Activity promotion: any command that reaches us means the app did
+    // something app-level. PING is short-circuited inside onWrite at
+    // BleConnectivity.cpp and never reaches this callback, so it cannot
+    // promote — it is a link-level heartbeat. If we are inside the long-press
+    // advertising window, switch to full connectivity idle timeout for the
+    // rest of the session so provisioning / commands are not capped at 2 min.
+    if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
+        s_connectivityMode = ConnectivityMode::PhotoWake;
+        LOG_INFO(TAG_SYS,
+                 "App activity during advertising window: "
+                 "promoting to full connectivity mode (idle timeout %lu ms)",
+                 static_cast<unsigned long>(cfg::IDLE_TIMEOUT_MS));
+    }
     lastActivityMs = millis();
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(command);
-    
+
     switch (cmd.type) {
         case bleCommandParser::CommandType::PROV:
             LOG_INFO(TAG_BLE, "PROV command: %s", cmd.ssid.c_str());
@@ -45,7 +75,7 @@ void handleBleCommand(const String& command) {
                 bleConnectivity::notifyErrorWifi();
             }
             break;
-            
+
         case bleCommandParser::CommandType::START_SOFTAP:
             LOG_INFO(TAG_BLE, "START_SOFTAP command");
             if (wifiManager::startSoftAP()) {
@@ -57,7 +87,7 @@ void handleBleCommand(const String& command) {
                 bleConnectivity::notifyErrorWifi();
             }
             break;
-            
+
         case bleCommandParser::CommandType::HOTSPOT:
             LOG_INFO(TAG_BLE, "HOTSPOT command: %s", cmd.ssid.c_str());
             if (wifiManager::connectHotspot(cmd.ssid, cmd.password)) {
@@ -70,14 +100,14 @@ void handleBleCommand(const String& command) {
                 bleConnectivity::notifyErrorWifi();
             }
             break;
-            
+
         case bleCommandParser::CommandType::TRANSFER_COMPLETE:
             LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command, requesting radio shutdown");
             // Defer teardown to loop(): calling BLEDevice::deinit() here would free
             // the BLE stack from inside its own GATT write callback (use-after-free).
             shutdownRequested = true;
             break;
-            
+
         default:
             LOG_WARNING(TAG_BLE, "Unknown command type");
             break;
@@ -190,7 +220,7 @@ void setup() {
 
     bleConnectivity::init();
     bleConnectivity::setCommandCallback(handleBleCommand);
-    
+
     if (wifiManager::hasStoredCredentials()) {
         LOG_INFO(TAG_SYS, "Stored credentials found, attempting auto-reconnect");
         if (wifiManager::autoReconnect()) {
@@ -219,6 +249,9 @@ void setup() {
     operationalBootCount++;
 
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION
+    // NOTE: long-press advertising window is gated off in Wokwi simulation for
+    // Phase 1. The diverged loop below still serves single-press capture tests
+    // (the simulation covers deep-sleep wake + capturePhoto only).
     LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
 
     while (true) {
@@ -232,11 +265,41 @@ void setup() {
 
     if (cause == ESP_SLEEP_WAKEUP_EXT1) {
         LOG_INFO(TAG_SYS, "[BOOT] EXT1 wakeup, count=%ld", static_cast<long>(operationalBootCount));
-        capturePhoto();
+        // Classify the press. The button was LOW at the wake instant and is
+        // polled here (no ISR). We begin the timing reference at "now" and
+        // poll until the press is classified as Short (release before
+        // threshold) or Long (threshold crossed, still held). The 20 ms
+        // poll cadence matches the existing waitForButtonRelease() debounce.
+        buttonPress::begin(/*held=*/digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW);
+        buttonPress::PressPhase phase = buttonPress::PressPhase::Idle;
+        while (phase == buttonPress::PressPhase::Idle) {
+            phase = buttonPress::poll(digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW);
+            delay(cfg::BUTTON_DEBOUNCE_MS);
+        }
+        if (phase == buttonPress::PressPhase::Long) {
+            s_connectivityMode = ConnectivityMode::LongPressWindow;
+            // Window is measured from the 2 s threshold-crossing instant,
+            // not from release. Subtract the threshold so a 4 s hold leaves
+            // exactly 2 minutes of window, not 1:58.
+            s_modeStartMs = millis() - cfg::BUTTON_LONG_PRESS_MS;
+            LOG_INFO(TAG_SYS,
+                     "Long-press wake: BLE advertising window active "
+                     "(%lu ms budget)",
+                     static_cast<unsigned long>(cfg::BLE_ADVERTISING_WINDOW_MS));
+            // Skip photo capture on long-press.
+        } else {
+            s_connectivityMode = ConnectivityMode::PhotoWake;
+            capturePhoto();
+        }
+        buttonPress::reset();
     } else {
         LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
+        s_connectivityMode = ConnectivityMode::ColdBoot;
     }
 
+    // Mandatory on both paths: without this we re-arm EXT1 (ANY_LOW) and call
+    // esp_deep_sleep_start() while the button is still pressed, waking again
+    // immediately and looping forever.
     waitForButtonRelease();
 
     // Stay awake to serve BLE provisioning + HTTP; loop() pumps the HTTP server and
@@ -271,6 +334,22 @@ void loop() {
         LOG_INFO(TAG_SYS, "Idle timeout reached, entering deep sleep");
         configureExt1Wakeup();
         enterDeepSleep();
+    }
+
+    // Mode-aware idle timeout. The 2-min advertising window is anchored at
+    // the long-press threshold-crossing instant (s_modeStartMs, NOT
+    // lastActivityMs), so a held press does not "consume" the window budget.
+    // Promotion from LongPressWindow -> PhotoWake (in handleBleCommand) makes
+    // subsequent idle checks fall into the 5-min branch above.
+    if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
+        if (millis() - s_modeStartMs > cfg::BLE_ADVERTISING_WINDOW_MS) {
+            LOG_INFO(TAG_SYS,
+                     "BLE advertising window elapsed (%lu ms), "
+                     "entering deep sleep",
+                     static_cast<unsigned long>(cfg::BLE_ADVERTISING_WINDOW_MS));
+            configureExt1Wakeup();
+            enterDeepSleep();
+        }
     }
 #endif
 }
