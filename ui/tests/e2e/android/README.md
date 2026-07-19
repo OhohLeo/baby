@@ -18,10 +18,16 @@ signing setup is needed.
 
 ```bash
 # From the repo root: builds the release APK and installs it on the device.
-./build.sh
+./build.sh ui
+
+# Build only, skip the adb install step:
+./build.sh ui --no-install
+
+# Or directly from ui/:
+cd ui && ./build.sh
 
 # Or manually:
-cd ui && npx expo prebuild --platform android   # first time only
+npx expo prebuild --platform android   # first time only
 cd android && ./gradlew assembleRelease
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```

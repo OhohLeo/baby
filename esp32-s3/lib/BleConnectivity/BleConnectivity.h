@@ -4,6 +4,8 @@
 #include <Arduino.h>
 #include <BLEServer.h>
 
+#include <string>
+
 namespace bleConnectivity {
 
 void init();
@@ -17,6 +19,12 @@ BLECharacteristic* getCommandCharacteristic();
 
 using CommandCallback = void (*)(const String& command);
 void setCommandCallback(CommandCallback callback);
+
+void emitLinkReady();
+bool isLinkReadyEmitted();
+void resetLinkReadyForTest();
+bool trySetLinkReadyForTest();
+bool isPingPayload(const std::string& value);
 
 }
 

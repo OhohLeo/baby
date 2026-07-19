@@ -67,15 +67,15 @@ When reviewing `feature.md`, if you find technical details that belong in `esp32
    - Address any compilation errors or warnings before proceeding.
 5. **Testing**:
    - Validate the firmware in the Wokwi simulator or on real hardware if available.
-   - Use `./test.sh build` to compile all test suites without uploading.
-   - Use `./test.sh run` to upload and execute tests on hardware.
+   - Use `./build.sh` to compile all test suites without uploading.
+   - Use `./build.sh --deploy` to build and flash the firmware to hardware.
    - Ensure the feature works as expected and does not interfere with existing functionality.
 6. **Post-Implementation Test Validation** (mandatory after feature implementation):
    - After all feature commits are complete, run the full test suite:
      ```bash
      ./test.sh all
      ```
-   - This runs: main firmware build + test compilation + lint (fail on HIGH defects).
+   - This runs: main firmware build (via `./build.sh`) + lint (fail on HIGH defects).
    - Document test results in `features/<feature-name>/negotiation.log` as `tested:` lines.
    - If tests fail, fix issues before marking implementation complete.
 7. **E2E Test Planning** (mandatory during review phase):

@@ -16,6 +16,6 @@ WORKDIR /project
 
 COPY . .
 
-RUN chmod +x test.sh
+RUN chmod +x test.sh build.sh
 
 CMD ["./test.sh", "all"]

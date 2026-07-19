@@ -18,7 +18,7 @@ esp32:build:
   image: docker:24
   script:
     - docker build -t esp32-ci esp32-s3/
-    - docker run --rm esp32-ci ./test.sh build
+    - docker run --rm esp32-ci ./build.sh
   rules:
     - changes:
         - esp32-s3/**/*
@@ -38,7 +38,7 @@ esp32:test:
   image: docker:24
   script:
     - docker build -t esp32-ci esp32-s3/
-    - docker run --rm esp32-ci ./test.sh build wokwi
+    - docker run --rm esp32-ci ./build.sh wokwi
   rules:
     - changes:
         - esp32-s3/**/*
