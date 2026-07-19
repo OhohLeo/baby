@@ -2,26 +2,20 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MODE="${1:-build}"
+MODE="${1:-}"
 
 info() { echo -e "\033[1;34m[INFO]\033[0m $*"; }
 success() { echo -e "\033[1;32m[PASS]\033[0m $*"; }
 error() { echo -e "\033[1;31m[FAIL]\033[0m $*" >&2; }
 
-build() {
-    local env="${1:-}"
-    local env_flag=""
-    if [[ -n "$env" ]]; then
-        env_flag="-e $env"
-    fi
-
-    info "Building main firmware..."
-    pio run -d "$SCRIPT_DIR" $env_flag
-    success "Main firmware built"
-
-    info "Building test suites..."
-    pio test -d "$SCRIPT_DIR" $env_flag --without-testing --without-uploading
-    success "All test suites compiled"
+usage() {
+    echo "Usage: $0 {run|lint|e2e|all} [arg]"
+    echo "  (Building firmware + test suites is now handled by ./build.sh.)"
+    echo "  run   - Upload firmware to hardware"
+    echo "  lint  - Run static analysis (fail on HIGH defects)"
+    echo "  e2e   - Run E2E tests (sub-mode: simulate|real|both, default both)"
+    echo "  all   - Build (via ./build.sh) + lint (full CI gate)"
+    exit "${1:-0}"
 }
 
 run() {
@@ -113,32 +107,37 @@ e2e() {
 
 all() {
     info "Running full CI gate..."
-    build
+    "$SCRIPT_DIR/build.sh" build
     lint
     success "All checks passed"
 }
 
 case "$MODE" in
-    build) build "${2:-}" ;;
+    "") usage 1 ;;
     run) run ;;
     lint) lint ;;
     e2e) e2e "${2:-both}" ;;
     all) all ;;
     *)
         error "Unknown mode: $MODE"
-        echo "Usage: $0 {build|run|lint|e2e|all} [arg]"
-        echo "  build - Compile firmware and tests (default)"
+        echo "Usage: $0 {run|lint|e2e|all} [arg]"
+        echo "  (Building firmware + test suites is now handled by ./build.sh.)"
         echo "  run   - Upload firmware to hardware"
         echo "  lint  - Run static analysis (fail on HIGH defects)"
         echo "  e2e   - Run E2E tests. Sub-mode (2nd arg):"
         echo "           simulate - Wokwi serial tests only (no hardware needed)"
         echo "           real     - bleak real-hardware witnesses only (needs ESP32-S3)"
         echo "           both     - simulate + real (default; needs ESP32-S3)"
-        echo "  all   - Build + lint (full CI gate)"
+        echo "  all   - Build (via ./build.sh) + lint (full CI gate)"
         echo ""
         echo "Env vars:"
         echo "  SKIP_HARDWARE_E2E=1 - shorthand for 'e2e simulate' (backward-compat)"
         echo "                        (default for 'both': refuse if no ESP32-S3 detected)"
+        echo ""
+        echo "For firmware + test compilation (with optional flash):"
+        echo "  ./build.sh                # build only"
+        echo "  ./build.sh --deploy       # build + flash to connected ESP32-S3"
+        echo "  ./build.sh --help"
         exit 1
         ;;
 esac

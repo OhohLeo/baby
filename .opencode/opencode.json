@@ -9,6 +9,14 @@
       "enabled": true,
       "type": "local",
       "command": ["/home/lmartin/.maestro/bin/maestro", "mcp"]
+    },
+    "ble": {
+      "type": "local",
+      "command": ["/home/lmartin/.platformio/penv/bin/ble_mcp"],
+      "environment": {
+        "BLE_MCP_ALLOW_WRITES": "true",  // Set to "true" if you want OpenCode to write/send commands to BLE characteristics
+        "BLE_MCP_PLUGINS": "all"         // Allows OpenCode to execute custom Python plugins for advanced device handling
+      }
     }
   }
 }
