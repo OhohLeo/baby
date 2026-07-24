@@ -362,6 +362,15 @@ unsigned long getDroppedLinesForTest() {
 }
 
 void resetForTest() {
+    // Lazily allocate the ring mutex so Unity host tests — which never call
+    // `bleLogStreaming::init(BLECharacteristic*)` (the device's firmware entry
+    // would, but tests run their own `setup()`) — can still exercise enqueue /
+    // drain paths without also spawning the `log_ble_stream` task. Idempotent:
+    // main firmware init() has already created the mutex; this becomes a
+    // no-op for the alloc step.
+    if (s_mutex == nullptr) {
+        s_mutex = xSemaphoreCreateMutex();
+    }
     s_bleStreaming.store(false);
     s_negotiatedMtu.store(0);
     s_centralSubscribed.store(false);
