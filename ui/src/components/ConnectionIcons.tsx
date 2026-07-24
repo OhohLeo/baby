@@ -1,36 +1,39 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Icon } from 'react-native-paper';
-import { ConnectionState } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 
-type IconState = ConnectionState;
-
 type ConnectionIconsProps = {
-  btState: IconState;
-  wifiState: IconState;
+  paired: boolean;
   size?: number;
   gap?: number;
 };
 
-const ConnectionIcons: React.FC<ConnectionIconsProps> = ({
-  btState,
-  wifiState,
-  size = 20,
-  gap = 8,
-}) => {
+const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ paired, size = 20, gap = 8 }) => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
 
-  const colorFor = (state: IconState) => (state === 'connected' ? t.primary : t.outline);
+  if (!paired) {
+    // Keep a placeholder so the row's vertical rhythm is stable when toggling;
+    // no icons and no a11y labels are exposed for an unpaired device.
+    return <View style={[styles.row, { gap }]} />;
+  }
 
   return (
     <View style={[styles.row, { gap }]}>
-      <View accessibilityLabel={`Bluetooth ${btState}`} style={styles.iconWrap}>
-        <Icon source={mapIcon('bluetooth')} size={size} color={colorFor(btState)} />
+      <View
+        accessibilityLabel={`${translate('common.bluetooth')} ${translate('common.paired')}`}
+        style={styles.iconWrap}
+      >
+        <Icon source={mapIcon('bluetooth')} size={size} color={t.primary} />
       </View>
-      <View accessibilityLabel={`Wi-Fi ${wifiState}`} style={styles.iconWrap}>
-        <Icon source={mapIcon('wifi')} size={size} color={colorFor(wifiState)} />
+      <View
+        accessibilityLabel={`${translate('common.wifi')} ${translate('common.present')}`}
+        style={styles.iconWrap}
+      >
+        <Icon source={mapIcon('wifi')} size={size} color={t.primary} />
       </View>
     </View>
   );
