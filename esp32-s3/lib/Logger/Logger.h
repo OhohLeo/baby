@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>  // size_t (BleLogSinkFn signature)
 #include <cstdint>
 
 // Module tags
@@ -54,6 +55,16 @@ namespace logger {
     // to SD. Call before deep sleep / power-down so buffered file logs are not
     // lost and no async SD write races the shutdown path.
     void shutdown();
+
+    // BLE log-streaming sink registration. Logger stays BLE-agnostic: a BLE
+    // subsystem (`bleLogStreaming::logStreamingEnqueue`) registers its
+    // enqueue callback here at init time. Passing `nullptr` unregisters the
+    // sink (e.g. on disconnect). See feature.md §2 for the on-wire framing
+    // (one JSON newline-terminated log line per BLE notification) and see
+    // Logger.cpp §sink for how the third fan-out branch calls this callback
+    // with the same `json_line` payload Serial/SD emit.
+    using BleLogSinkFn = void (*)(const char* data, size_t len);
+    void setBleLogSink(BleLogSinkFn sink);
 }
 
 // ============================================================================

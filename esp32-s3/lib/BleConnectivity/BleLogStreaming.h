@@ -48,11 +48,25 @@ bool isLogStreaming();
 void startLogStreaming();
 void stopLogStreaming();
 
+// Enqueue a complete, already-formatted log line (the same `json_line` pay-
+// load Serial / SD emit from `logger::log()`) into the BLE log ring buffer.
+// Drop-oldest on overflow: advances the tail past the oldest bytes until
+// room exists for the whole line. Best-effort: never blocks the caller for
+// more than ~10 ms on the ring mutex, and silently drops the line if room
+// is unavailable (an unbuffered log line longer than the 4096 B ring cannot
+// happen given the 400 B json_line cap in Logger.cpp).
+// Self-checks `isLogStreaming()` and short-circuits when idle, so the cost
+// of `logger::log()` while idle is one atomic load + nothing else.
+void logStreamingEnqueue(const char* data, size_t len);
+
 // Test-only entry points. `setNegotiatedMtuForTest` lets a Unity host test
 // force a known negotiated MTU so the refuse-below-256 guard fires without a
-// live BLE link. Always administer `resetForTest()` at setUp/tearDown.
+// live BLE link. `getDroppedLinesForTest` reflects drop-oldest evictions
+// (for the ring-buffer overflow test). Always administer `resetForTest()` at
+// setUp/tearDown.
 void setNegotiatedMtuForTest(uint16_t mtu);
 uint16_t getNegotiatedMtuForTest();
+unsigned long getDroppedLinesForTest();
 
 // Test-only reset of streaming state. Mirrors the
 // `resetLinkReadyForTest` pattern in BleConnectivity.

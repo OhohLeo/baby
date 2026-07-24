@@ -46,12 +46,22 @@ void onLogControlWrite(uint8_t opcode);
 // True while the device is emitting Log Stream notifications.
 bool isLogStreaming();
 
+// Enqueue a complete, already-formatted log line into the BLE log ring buffer
+// (drop-oldest on overflow). Called by `logger::log()` as the third sink
+// after Serial and the SD ring; no log format fork — the payload is the same
+// `json_line` string Serial/SD emit. Self-checks `isLogStreaming()` and
+// short-circuits when idle.
+void logStreamingEnqueue(const char* data, size_t len);
+
 // Test-only entry points for the cached negotiated MTU (mirrors the
 // trySetLinkReadyForTest / resetLinkReadyForTest pattern): let a Unity host
 // test pin a known MTU value so the refuse-below-256 START path fires without
 // a live BLE link.
 void setNegotiatedMtuForTest(uint16_t mtu);
 uint16_t getNegotiatedMtuForTest();
+
+// Test-only: drop-oldest eviction count (for the ring-buffer overflow test).
+unsigned long getDroppedLinesForTest();
 
 // Test-only reset of the streaming flag (mirrors resetLinkReadyForTest).
 void resetLogStreamingForTest();

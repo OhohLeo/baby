@@ -182,6 +182,13 @@ void init() {
     // the ring buffer + stream task).
     bleLogStreaming::init();
 
+    // Register the BLE log sink with the Logger so `logger::log()` enqueues
+    // the same `json_line` payload Serial/SD emit when streaming is active.
+    // Inverts the dependency so the Logger lib never needs to know about
+    // BLE headers (PlatformIO LDF would otherwise not propagate the ESP32
+    // BLE Arduino headers into the Logger library compile path).
+    logger::setBleLogSink(&bleLogStreaming::logStreamingEnqueue);
+
     LOG_INFO(TAG_BLE, "BLE GATT server initialized");
 }
 
@@ -269,6 +276,10 @@ bool isLogStreaming() {
     return bleLogStreaming::isLogStreaming();
 }
 
+void logStreamingEnqueue(const char* data, size_t len) {
+    bleLogStreaming::logStreamingEnqueue(data, len);
+}
+
 void setNegotiatedMtuForTest(uint16_t mtu) {
     bleLogStreaming::setNegotiatedMtuForTest(mtu);
 }
@@ -277,8 +288,12 @@ uint16_t getNegotiatedMtuForTest() {
     return bleLogStreaming::getNegotiatedMtuForTest();
 }
 
+unsigned long getDroppedLinesForTest() {
+    return bleLogStreaming::getDroppedLinesForTest();
+}
+
 void resetLogStreamingForTest() {
     bleLogStreaming::resetForTest();
 }
 
-}
+}  // namespace bleConnectivity

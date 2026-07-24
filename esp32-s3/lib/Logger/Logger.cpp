@@ -4,6 +4,14 @@
 #include <cstdio>
 #include <array>
 
+// BLE log-streaming sink: Logger stays BLE-agnostic by calling a registered
+// function pointer (set via `logger::setBleLogSink`); the BleConnectivity lib
+// registers `bleLogStreaming::logStreamingEnqueue` at init. This avoids
+// importing `<BLEServer.h>` (and the whole ESP32 BLE Arduino framework
+// headers) into the Logger library compile path, which PlatformIO's library
+// dependency finder would not otherwise propagate to Logger.
+static void (*s_bleSinkOrNull)(const char*, size_t) = nullptr;
+
 #if LOG_ENABLE_FILE
 #include <SD_MMC.h>
 #include <freertos/FreeRTOS.h>
@@ -110,6 +118,22 @@ void log(LogLevel level, const char* tag, const char* fmt, ...) {
         }
     }
 #endif
+
+    // BLE log-streaming sink (feature.md §2): when the BLE subsystem is
+    // streaming log lines, enqueue the same `json_line` payload Serial and SD
+    // emit — no log format fork. The registered sink (`bleLogStreaming::
+    // logStreamingEnqueue` from BleConnectivity::init()) takes the BLE ring
+    // mutex (drop-oldest on overflow) and self-checks `isLogStreaming()`, so
+    // the idle cost is a single atomic load; the function pointer is unset
+    // when the BLE subsystem never registered a sink (no link). Best-effort /
+    // lossy: a guaranteed drop is preferable to blocking the logger task.
+    // The ring buffer's drop counter emits a Serial-only WARNING at 100-line
+    // boundaries — never a `LOG_WARNING`, to avoid recursing back through
+    // this enqueue path.
+    if (s_bleSinkOrNull != nullptr && len > 0 &&
+        len < static_cast<int>(json_line.size())) {
+        s_bleSinkOrNull(json_line.data(), static_cast<size_t>(len));
+    }
 }
 
 auto write(LogLevel level, const char* tag, const char* message) -> bool {
@@ -205,7 +229,10 @@ void init() {
     if (s_initialized) {
         return;
     }
-    
+
+    // s_bleSinkOrNull is already initialized at static construction (nullptr);
+    // the BLE subsystem registers a sink via setBleLogSink() during its init().
+
 #if LOG_ENABLE_FILE
     s_ring_buffer.head = 0;
     s_ring_buffer.tail = 0;
@@ -256,9 +283,9 @@ void shutdown() {
         }
     }
 
-    // Drain whatever remains in the ring buffer to SD. flush() moves at most
-    // ~1 KB per call, so loop until empty (bounded to avoid spinning if a write
-    // keeps failing).
+// Drain whatever remains in the ring buffer to SD. flush() moves at most
+    // ~1 KB per call, so loop until empty (bounded to avoid spinning if a
+    // write keeps failing).
     if (s_sd_ready && s_ring_buffer.mutex) {
         size_t guard = 0;
         size_t maxIters = (LOG_RING_BUFFER_SIZE / 1024) + 2;
@@ -267,6 +294,14 @@ void shutdown() {
         }
     }
 #endif
+}
+
+void setBleLogSink(BleLogSinkFn sink) {
+    // Atomic store on a word-aligned function pointer (32-bit aligned slot
+    // on ESP32). The `log()` hot path reads `s_bleSinkOrNull` non-blockingly
+    // and calls the latest registered sink. Passing nullptr unregisters a
+    // sink — `log()` then skips the BLE branch.
+    s_bleSinkOrNull = sink;
 }
 
 }  // namespace logger
