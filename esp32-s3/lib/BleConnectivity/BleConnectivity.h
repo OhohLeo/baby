@@ -63,6 +63,12 @@ uint16_t getNegotiatedMtuForTest();
 // Test-only: drop-oldest eviction count (for the ring-buffer overflow test).
 unsigned long getDroppedLinesForTest();
 
+// Test-only: synchronous dequeue + truncate+`\n` cap of the next queued log
+// line. Used by Unity host tests to assert fragment-size contract invariants
+// (`min(MTU,512)-3` byte cap, payload ends in `\n`) without driving the
+// FreeRTOS stream task.
+bool drainOneLogLineForTest(char* outBuf, size_t outSize, size_t* outWritten);
+
 // Test-only reset of the streaming flag (mirrors resetLinkReadyForTest).
 void resetLogStreamingForTest();
 

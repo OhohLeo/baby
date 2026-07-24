@@ -115,6 +115,23 @@ class StatusCccdCallbacks : public BLEDescriptorCallbacks {
 
 static StatusCccdCallbacks statusCccdCallbacks;
 
+// Log Stream CCCD callbacks: a central writing the CCCD's Client Characteristic
+// Configuration (enable/disable notifications) flips the
+// `bleLogStreaming::s_centralSubscribed` flag. The stream task gates `notify()`
+// on this flag so notifications never go into an unsubscribed peer.
+class LogStreamCccdCallbacks : public BLEDescriptorCallbacks {
+    void onWrite(BLEDescriptor* pDescriptor) override {
+        BLE2902* pCccd = static_cast<BLE2902*>(pDescriptor);
+        // bit 0 = notifications, bit 1 = indications; enabling either counts
+        // as "central subscribed" for Log Stream's NOTIFY-only characteristic.
+        bool enabled =
+            (pCccd->getNotifications() != 0) || (pCccd->getIndications() != 0);
+        bleLogStreaming::onStreamCccdEnabled(enabled);
+    }
+};
+
+static LogStreamCccdCallbacks logStreamCccdCallbacks;
+
 namespace bleConnectivity {
 
 void init() {
@@ -157,15 +174,15 @@ void init() {
     pLogControlChar->setCallbacks(&logControlHandler);
 
     // Log Stream — device→app notifications of UTF-8 log lines. A BLE2902
-    // CCCD is added (mirrors pStatusChar above). The central-subscribed state
-    // tracking and the `log_ble_stream` FreeRTOS task are added in a later
-    // commit; the CCCD here lets a central subscribe once the stream task is in
-    // place.
+    // CCCD is attached (mirrors pStatusChar); the CCCD `onWrite` flips the
+    // `bleLogStreaming::s_centralSubscribed` flag so the `log_ble_stream`
+    // task gates `notify()` on subscription state.
     pLogStreamChar = pBabyControl->createCharacteristic(
         cfg::BLE_CHAR_LOG_STREAM,
         BLECharacteristic::PROPERTY_NOTIFY
     );
     BLE2902* pLogStreamCccd = new BLE2902();
+    pLogStreamCccd->setCallbacks(&logStreamCccdCallbacks);
     pLogStreamChar->addDescriptor(pLogStreamCccd);
 
     BLEService* pDeviceInfo = pServer->createService("0000180a-0000-1000-8000-00805f9b34fb");
@@ -178,9 +195,13 @@ void init() {
     pBabyControl->start();
     pDeviceInfo->start();
 
-    // Initialize BLE log streaming subsystem (no-op until later commits add
-    // the ring buffer + stream task).
-    bleLogStreaming::init();
+    // Initialize BLE log streaming subsystem. `init(pLogStreamChar)` allocates
+    // the BLE log ring mutex, zeroes the ring, caches the Log Stream
+    // characteristic pointer, and spawns the `log_ble_stream` FreeRTOS task
+    // (4096 B stack, core 0) that drains the ring → notifies the central one
+    // line per notify when both streaming is on and a peer has subscribed via
+    // the Log Stream CCCD.
+    bleLogStreaming::init(pLogStreamChar);
 
     // Register the BLE log sink with the Logger so `logger::log()` enqueues
     // the same `json_line` payload Serial/SD emit when streaming is active.
@@ -290,6 +311,10 @@ uint16_t getNegotiatedMtuForTest() {
 
 unsigned long getDroppedLinesForTest() {
     return bleLogStreaming::getDroppedLinesForTest();
+}
+
+bool drainOneLogLineForTest(char* outBuf, size_t outSize, size_t* outWritten) {
+    return bleLogStreaming::drainOneLogLineForTest(outBuf, outSize, outWritten);
 }
 
 void resetLogStreamingForTest() {

@@ -4,6 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 
+// Forward declaration — the impl TU pulls in the real BLECharacteristic
+// header; users of this public API only carry the pointer around.
+class BLECharacteristic;
+
 // BLE log streaming subsystem.
 //
 // On-wire contract (NORMATIVE, see feature.md §2 and
@@ -22,9 +26,24 @@
 
 namespace bleLogStreaming {
 
-// Allocates subsystem state (no-op until the log_ble_stream task is added in
-// a later commit). Safe to call repeatedly.
-void init();
+// Allocates subsystem state: the BLE log ring mutex, head/tail indices, and
+// the `log_ble_stream` FreeRTOS task (4096 B stack, core 0, priority 1). The
+// task reads the Log Stream characteristic once per iteration when both
+// `isLogStreaming()` and a central has subscribed via the Log Stream CCCD.
+// Idempotent: the second invocation only refreshes `pLogStreamChar` (mutex +
+// task are kept allocated for the device's lifetime; the disconnect teardown
+// zeroes head/tail + flags instead, see `onDisconnect()`).
+// `pLogStreamChar` must outlive the device's BLE GATT session (it is owned by
+// BleConnectivity::init()).
+void init(BLECharacteristic* pLogStreamChar);
+
+// Mirrors the Log Stream CCCD's "central subscribed" state. The stream task
+// gates `notify()` on this flag so it never notifies an unsubscribed peer.
+// Calls from `BLEDescriptorCallbacks::onWrite` on the CCCD for Log Stream.
+void onStreamCccdEnabled(bool enabled);
+
+// True iff a central has subscribed to Log Stream notifications (CCCD bit set).
+bool isCentralSubscribed();
 
 // Decode a single Log Control opcode byte. Implements the idempotency +
 // unknown-opcode semantics pinned in feature.md §2 / gatt-profile.yaml.
@@ -62,11 +81,15 @@ void logStreamingEnqueue(const char* data, size_t len);
 // Test-only entry points. `setNegotiatedMtuForTest` lets a Unity host test
 // force a known negotiated MTU so the refuse-below-256 guard fires without a
 // live BLE link. `getDroppedLinesForTest` reflects drop-oldest evictions
-// (for the ring-buffer overflow test). Always administer `resetForTest()` at
+// (for the ring-buffer overflow test). `drainOneLogLineForTest` performs a
+// single synchronous dequeue + truncate+`\n` cap step so the fragment-size
+// contract (`min(MTU,512)-3`, trailing `\n`) can be asserted without driving
+// the FreeRTOS stream task. Always administer `resetForTest()` at
 // setUp/tearDown.
 void setNegotiatedMtuForTest(uint16_t mtu);
 uint16_t getNegotiatedMtuForTest();
 unsigned long getDroppedLinesForTest();
+bool drainOneLogLineForTest(char* outBuf, size_t outSize, size_t* outWritten);
 
 // Test-only reset of streaming state. Mirrors the
 // `resetLinkReadyForTest` pattern in BleConnectivity.

@@ -3,13 +3,16 @@
 #include "Config.h"
 #include "Logger.h"
 
-#include <Arduino.h>  // Serial.printf for the Serial-only drop warning
+#include <Arduino.h>  // Serial.printf for Serial-only drop warning
+#include <BLECharacteristic.h>
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <string>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
 
 namespace bleLogStreaming {
 
@@ -44,7 +47,132 @@ static SemaphoreHandle_t s_mutex = nullptr;
 static std::atomic<unsigned long> s_droppedLines{0};
 static std::atomic<unsigned long> s_lastDropNotice{0};
 
-void init() {
+// --- Stream task side: char pointer + CCCD subscription flag ----------------
+// Cached at init() once `BleConnectivity::init()` has created the Log Stream
+// characteristic. The stream task reads it once per iteration. The atomic
+// `s_centralSubscribed` flips on/off from the `BLE2902` CCCD descriptor's
+// `onWrite` (Log Stream subscriptions are write events on CCCD).
+static BLECharacteristic* s_pLogStreamChar = nullptr;
+static std::atomic<bool> s_centralSubscribed{false};
+static TaskHandle_t s_streamTaskHandle = nullptr;
+
+void onStreamCccdEnabled(bool enabled) {
+    s_centralSubscribed.store(enabled);
+}
+
+bool isCentralSubscribed() {
+    return s_centralSubscribed.load();
+}
+
+// Unlocked ring-level query — caller holds `s_mutex`.
+static size_t ringAvailableUnlocked() {
+    const size_t head = s_head.load();
+    const size_t tail = s_tail.load();
+    return (head - tail + cfg::LOG_BLE_RING_BUFFER_SIZE) %
+           cfg::LOG_BLE_RING_BUFFER_SIZE;
+}
+
+// Dequeue exactly one newline-terminated log line from the ring, applying
+// the contract-pinned fragment cap (`min(MTU,512)-3`) and the truncate+`\n`
+// rule (lossy, never corrupt). Caller-allocated `outBuf` must hold at least
+// `cap` bytes. Sets `*outWritten` to the emitted byte count, including the
+// trailing `\n`. Returns false (with `*outWritten = 0`) when the ring is
+// empty. NOTE: holds `s_mutex` while scanning; the scan length is bounded by
+// the 400 B json_line cap so this is fast.
+static bool s_drainOneLine(char* outBuf, size_t outSize, size_t* outWritten) {
+    if (outWritten != nullptr) *outWritten = 0;
+    if (outBuf == nullptr || outSize == 0 || s_mutex == nullptr) return false;
+
+    // cap = min(negotiated MTU, BLE_LOG_APP_BUFFER_MAX) - 3
+    const uint16_t negotiated = s_negotiatedMtu.load();
+    const size_t appMax = static_cast<size_t>(cfg::BLE_LOG_APP_BUFFER_MAX);
+    const size_t rawCap = (static_cast<size_t>(negotiated) < appMax)
+                              ? static_cast<size_t>(negotiated)
+                              : appMax;
+    const size_t cap = (rawCap > 3) ? rawCap - 3 : 0;
+    if (cap == 0 || cap > outSize) return false;
+
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(10)) != pdTRUE) return false;
+
+    const size_t N = cfg::LOG_BLE_RING_BUFFER_SIZE;
+    size_t head = s_head.load();
+    size_t tail = s_tail.load();
+
+    if (head == tail) {
+        // Empty ring — nothing to emit.
+        xSemaphoreGive(s_mutex);
+        return false;
+    }
+
+    size_t n = 0;
+    bool gotNewline = false;
+    bool truncated = false;
+    while (head != tail) {
+        char c = s_ring[tail];
+        tail = (tail + 1) % N;
+        if (c == '\n') {
+            gotNewline = true;
+            break;
+        }
+        if (n + 1 < cap) {  // keep coal at least one byte for trailing '\n'
+            outBuf[n++] = c;
+        } else {
+            // Lines longer than cap-1 are discarded past the cap to keep the
+            // next notify's frame intact (lossy, never corrupt).
+            truncated = true;
+        }
+    }
+    s_tail.store(tail);
+    xSemaphoreGive(s_mutex);
+
+    (void)truncated;  // tracked for clarity; observability is via Serial here
+    (void)gotNewline;
+    // Contract: every notify payload ends with `\n`, regardless of source.
+    outBuf[n++] = '\n';
+
+    if (outWritten != nullptr) *outWritten = n;
+    return true;
+}
+
+// `log_ble_stream` FreeRTOS task (4096 B stack, core 0, priority 1).
+// Drains the BLE log ring buffer and emits one notify per dequeued line.
+// Gated on `s_bleStreaming && s_centralSubscribed && s_pLogStreamChar != nullptr`
+// so it idles silently when the central unsubscribed or streaming was STOPped.
+// ~5 ms self-pacing sweep; longer slice when the ring is > 75% full to let the
+// stack drain.
+static void streamTask(void* /*arg*/) {
+    std::array<char, cfg::BLE_LOG_APP_BUFFER_MAX> lineBuf{};
+    while (true) {
+        size_t written = 0;
+        bool didNotify = false;
+        if (s_bleStreaming.load() && s_centralSubscribed.load() &&
+            s_pLogStreamChar != nullptr) {
+            if (s_drainOneLine(lineBuf.data(), lineBuf.size(), &written)) {
+                s_pLogStreamChar->setValue(
+                    std::string(lineBuf.data(), written));
+                s_pLogStreamChar->notify();
+                didNotify = true;
+            }
+        }
+
+        const size_t threshold = (cfg::LOG_BLE_RING_BUFFER_SIZE * 3) / 4;
+        size_t level = 0;
+        if (s_mutex != nullptr &&
+            xSemaphoreTake(s_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+            level = ringAvailableUnlocked();
+            xSemaphoreGive(s_mutex);
+        }
+        if (!didNotify || level > threshold) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+    }
+    // Never returns; task is deleted only on device shutdown via the
+    // BLE teardown path (NOT done from this task itself).
+}
+
+void init(BLECharacteristic* pLogStreamChar) {
     // Idempotent — allocating the mutex once is the only allocation; head/tail
     // are zeroed on subsequent init() calls too.
     if (s_mutex == nullptr) {
@@ -58,6 +186,20 @@ void init() {
     }
     s_head.store(0);
     s_tail.store(0);
+    s_pLogStreamChar = pLogStreamChar;
+    if (s_streamTaskHandle == nullptr) {
+        if (xTaskCreatePinnedToCore(streamTask, "log_ble_stream", 4096,
+                                    nullptr, 1, &s_streamTaskHandle,
+                                    0) != pdPASS) {
+            s_streamTaskHandle = nullptr;
+            Serial.println("{\"level\":50,\"tag\":\"BLE\","
+                           "\"msg\":\"log_ble_stream task alloc failed\"}");
+        }
+    }
+}
+
+bool drainOneLogLineForTest(char* outBuf, size_t outSize, size_t* outWritten) {
+    return s_drainOneLine(outBuf, outSize, outWritten);
 }
 
 void onNegotiatedMtu(uint16_t mtu) {
@@ -195,6 +337,7 @@ unsigned long getDroppedLinesForTest() {
 void resetForTest() {
     s_bleStreaming.store(false);
     s_negotiatedMtu.store(0);
+    s_centralSubscribed.store(false);
     if (s_mutex != nullptr &&
         xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         s_head.store(0);
