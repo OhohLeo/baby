@@ -26,8 +26,12 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({
 
   return (
     <View style={[styles.row, { gap }]}>
-      <Icon source={mapIcon('bluetooth')} size={size} color={colorFor(btState)} />
-      <Icon source={mapIcon('wifi')} size={size} color={colorFor(wifiState)} />
+      <View accessibilityLabel={`Bluetooth ${btState}`} style={styles.iconWrap}>
+        <Icon source={mapIcon('bluetooth')} size={size} color={colorFor(btState)} />
+      </View>
+      <View accessibilityLabel={`Wi-Fi ${wifiState}`} style={styles.iconWrap}>
+        <Icon source={mapIcon('wifi')} size={size} color={colorFor(wifiState)} />
+      </View>
     </View>
   );
 };
@@ -36,6 +40,10 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  iconWrap: {
+    // No layout changes; only used to expose an accessibility label per icon so
+    // tests (and screen readers) can target individual connection-state icons.
   },
 });
 

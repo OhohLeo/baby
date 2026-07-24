@@ -16,6 +16,7 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
   return (
     <M3Card elevated style={styles.card} contentStyle={styles.content}>
       <View style={styles.row}>
+        <ConnectionIcons btState={device.btState} wifiState={device.wifiState} size={22} />
         <Text
           style={[
             styles.address,
@@ -26,7 +27,6 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
         >
           {device.transport === 'bluetooth' ? device.name || '—' : (device.ip ?? '—')}
         </Text>
-        <ConnectionIcons btState={device.btState} wifiState={device.wifiState} size={22} />
       </View>
     </M3Card>
   );
@@ -42,7 +42,6 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 12,
   },
   address: {

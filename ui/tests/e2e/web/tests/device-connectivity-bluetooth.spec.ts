@@ -5,8 +5,16 @@ import { test, expect, Page } from '@playwright/test';
 async function openDevicesSheet(page: Page) {
   await expect(async () => {
     await page.getByLabel('Open devices').click();
-    await expect(page.getByLabel('Close devices')).toBeVisible({ timeout: 2000 });
+    await expect(page.getByLabel('Add device')).toBeVisible({ timeout: 2000 });
   }).toPass({ timeout: 15000 });
+}
+
+// The sheet opens in "Your devices" (list) view; switch to the "Add new
+// devices" view where the Wi-Fi/Bluetooth segments live.
+async function openAddView(page: Page) {
+  await openDevicesSheet(page);
+  await page.getByLabel('Add device').click();
+  await expect(page.getByLabel('Wi-Fi')).toBeVisible({ timeout: 5000 });
 }
 
 // Installs a stub `navigator.bluetooth.requestDevice` BEFORE the Expo web bundle
@@ -114,15 +122,15 @@ test.describe('Device Connectivity — Web Bluetooth', () => {
   });
 
   test('Bluetooth tab is offered on the web app', async ({ page }) => {
-    await openDevicesSheet(page);
+    await openAddView(page);
     await expect(page.getByLabel('Bluetooth')).toBeVisible();
   });
 
   test('selecting Bluetooth and triggering the picker adds the device', async ({ page }) => {
-    await openDevicesSheet(page);
+    await openAddView(page);
     // The Bluetooth tab reveals the scan header; since Web Bluetooth has no
     // continuous scan, "scanning" begins (startScan → requestDevice resolves
-    // immediately) and the device appears in the "ADD A DEVICE" list with
+    // immediately) and the device appears in the "Add new devices" list with
     // an Add affordance.
     await page.getByLabel('Bluetooth').click();
     // The picker resolves synchronously; the found device row has an Add button.
