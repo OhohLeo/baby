@@ -1,4 +1,4 @@
-import { Device, Transport } from '@/types/device';
+import { Device, Transport, ConnectionState } from '@/types/device';
 
 export function formatRssi(rssi?: number | string): string {
   if (rssi === undefined || rssi === null || rssi === '') {
@@ -29,6 +29,12 @@ export function normalizeDevice(
   raw: Partial<Device> & Pick<Device, 'id' | 'name' | 'transport'>,
 ): Device {
   const meta = inferDeviceMeta(raw.name);
+  const connected = raw.connected ?? false;
+  const isBle = raw.transport === 'bluetooth';
+  const btState: ConnectionState =
+    raw.btState ?? (isBle ? (connected ? 'connected' : 'disconnected') : 'disconnected');
+  const wifiState: ConnectionState =
+    raw.wifiState ?? (isBle ? 'disconnected' : connected ? 'connected' : 'disconnected');
   return {
     id: raw.id,
     name: raw.name,
@@ -36,7 +42,9 @@ export function normalizeDevice(
     type: raw.type ?? meta.type,
     icon: raw.icon ?? meta.icon,
     transport: raw.transport,
-    connected: raw.connected ?? false,
+    connected,
+    btState,
+    wifiState,
     mac: raw.mac,
     btRssi: raw.btRssi ?? (raw.rssi !== undefined ? formatRssi(raw.rssi) : undefined),
     ip: raw.ip,

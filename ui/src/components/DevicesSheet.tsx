@@ -132,7 +132,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
       }
       const host = target.replace(/^https?:\/\//, '').split('/')[0];
       const device = createDeviceFromWifi(`manual-${host}`, host, host, host);
-      addDevice({ ...device, connected: true });
+      addDevice({ ...device, connected: true, wifiState: 'connected' });
       handleClose();
     } catch (err) {
       const message =
@@ -162,7 +162,11 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
       try {
         const ok = await fetchHealth(`http://${device.ip}`);
         if (ok) {
-          updateDevice(device.id, { connected: true });
+          const transportKey = device.transport === 'bluetooth' ? 'btState' : 'wifiState';
+          updateDevice(device.id, {
+            connected: true,
+            [transportKey]: 'connected',
+          });
           setSnackbar(translate('devicesSheet.connectedMessage', { name: device.short }));
           return;
         }
@@ -172,7 +176,11 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
 
   const handleDisconnect = async (device: (typeof devices)[0]) => {
     await disconnect(device.id);
-    updateDevice(device.id, { connected: false });
+    updateDevice(device.id, {
+      connected: false,
+      btState: 'disconnected',
+      wifiState: 'disconnected',
+    });
     setSnackbar(translate('devicesSheet.disconnectedMessage', { name: device.short }));
   };
 

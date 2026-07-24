@@ -5,8 +5,6 @@ import Constants from 'expo-constants';
 import AppBar from '@/components/AppBar';
 import SectionLabel from '@/components/SectionLabel';
 import DeviceCard from '@/components/DeviceCard';
-import BleSection from '@/components/BleSection';
-import WifiSection from '@/components/WifiSection';
 import M3Card from '@/components/M3Card';
 import InfoRow from '@/components/InfoRow';
 import M3Divider from '@/components/M3Divider';
@@ -79,20 +77,6 @@ const SettingsScreen = () => {
             </View>
           </View>
         </M3Card>
-      )}
-
-      {device && device.transport === 'bluetooth' && (
-        <>
-          <SectionLabel>{translate('common.bluetooth')}</SectionLabel>
-          <BleSection device={device} />
-        </>
-      )}
-
-      {device?.connected && (
-        <>
-          <SectionLabel>{translate('common.wifi')}</SectionLabel>
-          <WifiSection device={device} />
-        </>
       )}
 
       <SectionLabel>{translate('common.about')}</SectionLabel>

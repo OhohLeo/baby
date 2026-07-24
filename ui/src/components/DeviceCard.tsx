@@ -3,9 +3,8 @@ import { View, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
 import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
-import { useLocale } from '@/contexts/LocaleContext';
-import StatusDot from './StatusDot';
 import M3Card from './M3Card';
+import ConnectionIcons from './ConnectionIcons';
 
 type DeviceCardProps = {
   device: Device;
@@ -13,7 +12,6 @@ type DeviceCardProps = {
 
 const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
   const t = useThemeTokens();
-  const { t: translate } = useLocale();
 
   return (
     <M3Card elevated style={styles.card} contentStyle={styles.content}>
@@ -28,19 +26,7 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
         >
           {device.transport === 'bluetooth' ? device.name || '—' : (device.ip ?? '—')}
         </Text>
-        <View
-          style={[
-            styles.statusPill,
-            { backgroundColor: device.connected ? t.secCont : t.surface2 },
-          ]}
-        >
-          <StatusDot connected={device.connected} pulse={device.connected} size={7} />
-          <Text
-            style={[styles.statusText, { color: device.connected ? t.onSecCont : t.onSurfaceVar }]}
-          >
-            {device.connected ? translate('common.connected') : translate('common.disconnected')}
-          </Text>
-        </View>
+        <ConnectionIcons btState={device.btState} wifiState={device.wifiState} size={22} />
       </View>
     </M3Card>
   );
@@ -71,18 +57,6 @@ const styles = StyleSheet.create({
   name: {
     fontFamily: 'normal',
     letterSpacing: 0,
-  },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 28,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-  },
-  statusText: {
-    fontSize: 12,
-    fontWeight: '500',
   },
 });
 
