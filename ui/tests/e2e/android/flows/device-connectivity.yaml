@@ -1,17 +1,33 @@
-# Open the Devices sheet, switch to the Wi-Fi tab, and confirm the manual
-# HTTP entry (address field + add button) is shown.
+# Open the Devices sheet (list view), switch to the Add new devices view,
+# pick the Wi-Fi tab, and confirm the manual HTTP entry (address field + add
+# button) is shown.
 # Selectors match accessibilityLabels (Android contentDescription):
-#   "Devices"            - NavRail button that opens the sheet
-#   "Close devices"      - sheet close button
+#   "Devices"            - NavRail button that opens the sheet (list view)
+#   "Your devices"       - sheet title in list view (open sentinel)
+#   "Add device" (#1)    - header "+" button that switches to the add view
+#   "Add new devices"    - sheet title in add view (switch sentinel)
 #   "Wi-Fi"              - Wi-Fi/network segment tab
 #   "HTTP target address"- manual-entry text field
-#   "Add device"         - manual-entry add button
+#   "Add device" (#2)    - manual-entry add button (header is now "Back")
+# Do NOT use clearState — it wipes the per-app locale pin (set by tests.sh)
+# which makes subsequent flows render in the device's system locale.
 appId: com.anonymous.ui
 ---
 - launchApp
-- assertVisible: 'Settings'
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 15000
 - tapOn: 'Devices'
-- assertVisible: 'Close devices'
+- extendedWaitUntil:
+    visible: 'Your devices'
+    timeout: 10000
+- waitForAnimationToEnd
+- tapOn: 'Add device'
+- extendedWaitUntil:
+    visible: 'Add new devices'
+    timeout: 10000
+- waitForAnimationToEnd
 - tapOn: 'Wi-Fi'
+- waitForAnimationToEnd
 - assertVisible: 'HTTP target address'
 - assertVisible: 'Add device'

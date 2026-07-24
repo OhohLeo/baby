@@ -31,6 +31,9 @@ const en = {
     disconnectDevice: 'Disconnect {{name}}',
     connectDevice: 'Connect {{name}}',
     deleteDevice: 'Delete {{name}}',
+    back: 'Back',
+    yourDevices: 'Your devices',
+    addDevice: 'Add new devices',
   },
   settings: {
     selectedDevice: 'Selected device',
@@ -63,7 +66,8 @@ const en = {
     scanningNetwork: 'Scanning local network…',
     scanningBle: 'Scanning for BLE devices…',
     found: '{{count}} found',
-    bleUnsupported: 'Bluetooth scanning requires the iOS or Android app.',
+    bleUnsupported:
+      'Bluetooth is not available in this browser. Use Chrome/Edge desktop or the iOS/Android app.',
     networkUnsupported:
       'Network discovery requires the iOS or Android app. Use manual entry above.',
     connectionFailed: 'Connection failed',
@@ -77,6 +81,7 @@ const en = {
     addressPlaceholder: '192.168.1.x or host.local',
     blePrefix: 'BLE',
     httpSuffix: 'HTTP',
+    noDevices: 'No devices yet. Tap + to add one.',
   },
   connectSteps: {
     detecting: 'Detecting equipment',
@@ -139,6 +144,9 @@ export type TranslationDictionary = {
     disconnectDevice: string;
     connectDevice: string;
     deleteDevice: string;
+    back: string;
+    yourDevices: string;
+    addDevice: string;
   };
   settings: {
     selectedDevice: string;
@@ -184,6 +192,7 @@ export type TranslationDictionary = {
     addressPlaceholder: string;
     blePrefix: string;
     httpSuffix: string;
+    noDevices: string;
   };
   connectSteps: {
     detecting: string;

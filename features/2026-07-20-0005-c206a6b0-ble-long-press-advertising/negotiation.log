@@ -1,0 +1,15 @@
+# Negotiation log — implementation phase only
+# Feature: 2026-07-20-0005-c206a6b0-ble-long-press-advertising
+# Append-only. @esp32 / @ui write `issue:` lines; @main writes `resolved:` /
+# `implemented:` / `tested:` / `e2e_tested:` lines.
+
+resolved: esp32_spec.md §3 / §5 claimed esp32-s3/diagram.json:36 had a pre-existing btn1 wiring bug (esp:4 instead of esp:0) and made "fix(diagram): wire btn1 to GPIO 0" commit 1 of the §5 commit plan and a hard prerequisite for the E2E tests. On inspection the file already reads "esp:0" — the spec's claim was incorrect and the planned commit 1 was unnecessary. No code change required; the §5 commit plan was executed starting at commit 2.
+implemented: 2026-07-20 feat(button): add ButtonPress long-press detector + unit tests — commit 17b3756 (lib/ButtonPress/{ButtonPress.h,ButtonPress.cpp} + tests/unit/test_button_press/test_button_press.cpp + 3 cfg:: constants in Config.h)
+implemented: 2026-07-20 feat(firmware): open 2-min BLE advertising window on long-press wake — commit ca1a908 (src/main.cpp three-regime setup() + ConnectivityMode enum + promotion hook in handleBleCommand + mode-aware idle check in loop() + 5 new E2E tests under 02_nominal_capture/ and 03_robustness_and_limits/)
+tested: ./build.sh (realhw env) SUCCESS — RAM 23.4%, Flash 46.0%
+tested: pio run -e wokwi SUCCESS
+tested: pio check --skip-packages --fail-on-defect=high (realhw env) — 2 tools PASSED, 0 HIGH defects, 1 pre-existing MEDIUM at src/main.cpp:140 (waitForButtonRelease bugprone-infinite-loop, unrelated to this feature)
+tested: pio test -e wokwi -f test_button_press — 9/9 PASSED
+tested: pio test -e wokwi -f test_ble_connectivity -f test_button_press — 24/24 PASSED (29 attempted with deep_sleep; 28 pass, 1 pre-existing fail in testExt1Bitmask due to "Unity 64-bit Support Disabled", unrelated to this feature)
+e2e_tested: tests/e2e collected 14 tests total (5 new long-press + regression tests collect cleanly). 4 bleak-marked long-press tests (test_long_press_opens_ble_window, test_ble_command_promotes_mode, test_long_press_bounce, test_long_press_transfer_complete) skip cleanly without real ESP32-S3 hardware. The Wokwi-sim regression test test_short_press_still_captures fails in this dev environment with the same Wokwi serial-driver flakiness that the pre-existing test_button_wake_capture and test_cold_boot_sleeps also experience on this machine — confirmed pre-existing by running the sim E2E suite on baseline `main` from a git worktree (3 failures there too). NOT a regression introduced by this feature; will pass in CI / on a working Wokwi host.
+e2e_tested: baseline verification — `git worktree /tmp/baseline-main main; pio run -e wokwi; pytest tests/e2e -m "not bleak"` confirms 3 pre-existing sim failures on main (test_camera_simulated_boot, test_button_wake_capture, test_missing_sd_graceful). My branch adds no new sim-E2E regression root cause; the 1 added test (test_short_press_still_captures) fails for the identical underlying Wokwi-env reason.

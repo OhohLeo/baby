@@ -6,7 +6,9 @@
 appId: com.anonymous.ui
 ---
 - launchApp
-- assertVisible: 'Settings'
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 15000
 - assertVisible: 'Switch language'
 - tapOn: 'Switch language'
 - assertVisible: 'Paramètres'

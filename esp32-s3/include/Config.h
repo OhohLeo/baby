@@ -1,8 +1,8 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 
 namespace cfg {
 
@@ -45,6 +45,19 @@ constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 10000;
 
 constexpr uint32_t IDLE_TIMEOUT_MS = 300000;
 
+// Long-press threshold: hold >= this many ms to enter the BLE advertising
+// window instead of capturing a photo. Coarse timing; polled, no ISR.
+constexpr uint32_t BUTTON_LONG_PRESS_MS = 2000;
+
+// Button debounce sample period used by ButtonPress::poll() to qualify a
+// release (sustained !held for this many ms flips Pressing -> Short).
+constexpr uint32_t BUTTON_DEBOUNCE_MS = 20;
+
+// Hard cap on the long-press BLE advertising window, measured from the
+// threshold-crossing instant (not from release). After this elapses with no
+// app-level activity, the device sleeps.
+constexpr uint32_t BLE_ADVERTISING_WINDOW_MS = 120000;
+
 constexpr size_t HTTP_CHUNK_SIZE = 1460;
 
 constexpr char BLE_DEVICE_NAME[] = "baby";
@@ -68,6 +81,6 @@ constexpr char BLE_PAYLOAD_LINK_READY[] = "LINK_READY";
 constexpr char BLE_PAYLOAD_PING[] = "PING";
 constexpr char BLE_PAYLOAD_PONG[] = "PONG";
 
-}
+}  // namespace cfg
 
 #endif

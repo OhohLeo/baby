@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Platform } from 'react-native';
 import { Device } from 'react-native-ble-plx';
 import * as ble from '@/services/ble';
 
@@ -15,7 +16,11 @@ export function useBleScan() {
 
     if (!supported) {
       setScanning(false);
-      setError('Bluetooth scanning requires the iOS or Android app.');
+      setError(
+        Platform.OS === 'web'
+          ? 'Bluetooth is not enabled in this browser. On Chrome/Edge, enable chrome://flags/#experimental-web-platform-features (and pair a Bluetooth adapter).'
+          : 'Bluetooth scanning requires the iOS or Android app.',
+      );
       return;
     }
 

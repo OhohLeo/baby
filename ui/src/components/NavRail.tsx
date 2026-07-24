@@ -1,7 +1,6 @@
 import React from 'react';
-import { View, StyleSheet, Pressable, Platform } from 'react-native';
+import { View, StyleSheet, Pressable } from 'react-native';
 import { Text, Icon } from 'react-native-paper';
-import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
@@ -19,7 +18,6 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const insets = useSafeAreaInsets();
-  const router = useRouter();
 
   return (
     <View
@@ -41,19 +39,6 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
             {translate('common.settings')}
           </Text>
         </Pressable>
-
-        {Platform.OS === 'android' && (
-          <Pressable
-            style={styles.navItem}
-            accessibilityLabel="Connect"
-            onPress={() => router.navigate('/connect')}
-          >
-            <View style={[styles.navIndicator, { backgroundColor: t.secCont }]}>
-              <Icon source={mapIcon('bluetooth')} size={22} color={t.onSecCont} />
-            </View>
-            <Text style={[styles.navLabel, { color: t.onSurface }]}>Connect</Text>
-          </Pressable>
-        )}
       </View>
 
       <LocaleToggle />

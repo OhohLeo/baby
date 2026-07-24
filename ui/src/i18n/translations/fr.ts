@@ -33,6 +33,9 @@ const fr: TranslationDictionary = {
     disconnectDevice: 'Déconnecter {{name}}',
     connectDevice: 'Connecter {{name}}',
     deleteDevice: 'Supprimer {{name}}',
+    back: 'Retour',
+    yourDevices: 'Vos appareils',
+    addDevice: 'Ajouter de nouveaux appareils',
   },
   settings: {
     selectedDevice: 'Appareil sélectionné',
@@ -66,7 +69,8 @@ const fr: TranslationDictionary = {
     scanningNetwork: 'Scan du réseau local…',
     scanningBle: 'Scan des appareils BLE…',
     found: '{{count}} trouvé(s)',
-    bleUnsupported: "Le scan Bluetooth nécessite l'application iOS ou Android.",
+    bleUnsupported:
+      "Le Bluetooth n'est pas disponible dans ce navigateur. Utilisez Chrome/Edge sur ordinateur ou l'application iOS/Android.",
     networkUnsupported:
       "La découverte réseau nécessite l'application iOS ou Android. Utilisez la saisie manuelle ci-dessus.",
     connectionFailed: 'Échec de la connexion',
@@ -80,6 +84,7 @@ const fr: TranslationDictionary = {
     addressPlaceholder: '192.168.1.x ou hôte.local',
     blePrefix: 'BLE',
     httpSuffix: 'HTTP',
+    noDevices: 'Aucun appareil. Touchez + pour en ajouter un.',
   },
   connectSteps: {
     detecting: "Détection de l'équipement",

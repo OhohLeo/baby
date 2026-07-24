@@ -3,9 +3,8 @@ import { View, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
 import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
-import { useLocale } from '@/contexts/LocaleContext';
-import StatusDot from './StatusDot';
 import M3Card from './M3Card';
+import ConnectionIcons from './ConnectionIcons';
 
 type DeviceCardProps = {
   device: Device;
@@ -13,27 +12,21 @@ type DeviceCardProps = {
 
 const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
   const t = useThemeTokens();
-  const { t: translate } = useLocale();
 
   return (
     <M3Card elevated style={styles.card} contentStyle={styles.content}>
       <View style={styles.row}>
-        <Text style={[styles.address, styles.mono, { color: t.onSurface }]} numberOfLines={1}>
-          {device.ip ?? '—'}
-        </Text>
-        <View
+        <ConnectionIcons btState={device.btState} wifiState={device.wifiState} size={22} />
+        <Text
           style={[
-            styles.statusPill,
-            { backgroundColor: device.connected ? t.secCont : t.surface2 },
+            styles.address,
+            device.transport === 'bluetooth' ? styles.name : styles.mono,
+            { color: t.onSurface },
           ]}
+          numberOfLines={1}
         >
-          <StatusDot connected={device.connected} pulse={device.connected} size={7} />
-          <Text
-            style={[styles.statusText, { color: device.connected ? t.onSecCont : t.onSurfaceVar }]}
-          >
-            {device.connected ? translate('common.connected') : translate('common.disconnected')}
-          </Text>
-        </View>
+          {device.transport === 'bluetooth' ? device.name || '—' : (device.ip ?? '—')}
+        </Text>
       </View>
     </M3Card>
   );
@@ -49,7 +42,6 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 12,
   },
   address: {
@@ -61,17 +53,9 @@ const styles = StyleSheet.create({
     fontFamily: 'monospace',
     letterSpacing: 0.2,
   },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 28,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-  },
-  statusText: {
-    fontSize: 12,
-    fontWeight: '500',
+  name: {
+    fontFamily: 'normal',
+    letterSpacing: 0,
   },
 });
 
