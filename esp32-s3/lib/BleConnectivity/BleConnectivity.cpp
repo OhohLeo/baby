@@ -97,6 +97,14 @@ class ServerCallbacks : public BLEServerCallbacks {
 
     void onDisconnect(BLEServer* pServer) override {
         linkReadyEmitted = false;
+        // Streaming teardown BEFORE the existing `startAdvertising()` so
+        // (a) the producer (logger::log) stops enqueuing into a teardown-bound
+        // BLE ring, and (b) the `log_ble_stream` never notifies the
+        // previously-subscribed central after the link dropped. The
+        // `bleLogStreaming::onDisconnect()` helper flips streaming off,
+        // clears central-subscribed, zeroes the cached MTU, and drops the
+        // ring buffer.
+        bleLogStreaming::onDisconnect();
         LOG_INFO(TAG_BLE, "Central disconnected, resuming advertising");
         pServer->startAdvertising();
     }

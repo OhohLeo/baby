@@ -64,6 +64,33 @@ bool isCentralSubscribed() {
     return s_centralSubscribed.load();
 }
 
+void onDisconnect() {
+    // Ordered teardown (§3.b "Disconnect semantics"):
+    //   1. Stop the producer (logger::log) from enqueuing into the BLE ring —
+    //      `isLogStreaming()` self-checks on every enqueue.
+    //   2. Clear the central-subscribed flag so the `log_ble_stream` task
+    //      stops calling notify() on the (now-stale) characteristic.
+    //   3. Reset cached MTU — a fresh central re-negotiates on connect /
+    //      MTU-change, so leaving a stale value would risk fooling the START
+    //      guard. Reset to 0 leaves the START guard conservative (refuses
+    //      below 256).
+    //   4. Drop the BLE log ring buffer's head/tail to zero (any partially
+    //      queued lines are discarded).
+    //
+    // NOTE: do NOT delete the `log_ble_stream` task or free the mutex here —
+    // the device's BLE GATT session lives for the device's lifetime; the next
+    // `onConnect` will resume enqueuing.
+    s_bleStreaming.store(false);
+    s_centralSubscribed.store(false);
+    s_negotiatedMtu.store(0);
+    if (s_mutex != nullptr &&
+        xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        s_head.store(0);
+        s_tail.store(0);
+        xSemaphoreGive(s_mutex);
+    }
+}
+
 // Unlocked ring-level query — caller holds `s_mutex`.
 static size_t ringAvailableUnlocked() {
     const size_t head = s_head.load();

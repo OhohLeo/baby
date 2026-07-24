@@ -45,6 +45,14 @@ void onStreamCccdEnabled(bool enabled);
 // True iff a central has subscribed to Log Stream notifications (CCCD bit set).
 bool isCentralSubscribed();
 
+// Disconnect teardown (§3.b Disconnect semantics): flips streaming off, clears
+// the central-subscribed flag, zeroes MTU (so a stale value doesn't fool the
+// next central's START path), and drops the BLE log ring buffer's head/tail.
+// Called from `ServerCallbacks::onDisconnect` BEFORE the existing
+// `startAdvertising()` so notifications never bleed into the previous
+// central once a fresh link is established.
+void onDisconnect();
+
 // Decode a single Log Control opcode byte. Implements the idempotency +
 // unknown-opcode semantics pinned in feature.md §2 / gatt-profile.yaml.
 // Idempotent START-while-streaming and STOP-while-idle are INFO no-ops; an
