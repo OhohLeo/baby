@@ -5,13 +5,13 @@ import {
   BLE_DEVICE_NAME_PREFIX,
   BLE_PAYLOAD_TOKENS,
   BLE_LOG_OPCODES,
-  BLE_LOG_LINE_MAX,
 } from '@/constants/ble';
 import type {
   BluetoothDevice,
   BluetoothRemoteGATTCharacteristic,
   BluetoothRemoteGATTServer,
 } from '@/types/web-bluetooth';
+import { LogLineReassembler, parseLogLine } from '@/types/log-line';
 
 let manager: BleManager | null = null;
 
@@ -256,14 +256,17 @@ export async function stopLogStreaming(deviceId: string): Promise<void> {
 
 /**
  * Subscribe to Log Stream notifications and emit one reassembled UTF-8 log line
- * per notification (truncated at BLE_LOG_LINE_MAX, trailing '\n' stripped).
- * Returns a `Subscription` whose `remove()` halts notifications.
+ * per notification (trailing '\n' stripped, truncated at the cap). One
+ * `LogLineReassembler` per subscription buffers any partial fragments across the
+ * notification callback. Returns a `Subscription` whose `remove()` halts
+ * notifications.
  */
 export function subscribeLogStream(deviceId: string, onLine: (line: string) => void): Subscription {
   if (Platform.OS === 'web') {
     return subscribeLogStreamWeb(deviceId, onLine) as unknown as Subscription;
   }
   const mgr = initialize();
+  const reassembler = new LogLineReassembler();
   return mgr.monitorCharacteristicForDevice(
     deviceId,
     BLE_UUIDS.BABY_CONTROL_SERVICE,
@@ -274,21 +277,13 @@ export function subscribeLogStream(deviceId: string, onLine: (line: string) => v
         return;
       }
       if (characteristic?.value) {
-        onLine(parseLogLineValue(atob(characteristic.value)));
+        const line = reassembler.push(atob(characteristic.value));
+        if (line !== null) {
+          onLine(line);
+        }
       }
     },
   );
-}
-
-/**
- * Minimal inline reassembly used by `subscribeLogStream` (commit-stage): the
- * contract guarantees one '\n'-terminated line per notification, so strip the
- * terminator and cap at BLE_LOG_LINE_MAX. `log-line.ts` (§4.4) reuses the same
- * rule set for its byte-buffered reassembler.
- */
-function parseLogLineValue(raw: string): string {
-  const line = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
-  return line.length > BLE_LOG_LINE_MAX ? line.slice(0, BLE_LOG_LINE_MAX) : line;
 }
 
 // ---------------------------------------------------------------------------
@@ -515,7 +510,7 @@ export function subscribeLogStreamWeb(
     deviceId,
     BLE_UUIDS.BABY_CONTROL_SERVICE,
     BLE_UUIDS.LOG_STREAM_CHARACTERISTIC,
-    (value) => callback(parseLogLineValue(decoder.decode(value))),
+    (value) => callback(parseLogLine(decoder.decode(value))),
     'Log Stream startNotifications',
   );
 }
