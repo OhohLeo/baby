@@ -1,4 +1,5 @@
 #include "BleConnectivity.h"
+#include "BleLogStreaming.h"
 #include "Config.h"
 #include "Logger.h"
 
@@ -39,6 +40,22 @@ class CommandCallbackHandler : public BLECharacteristicCallbacks {
 };
 
 static CommandCallbackHandler commandHandler;
+
+// Log Control (a1b2c3d4-...567b) writes carry exactly one uint8 opcode.
+// Forward to bleLogStreaming for decode (idempotency + unknown opcode handling
+// per feature.md §2 / contracts/ble/gatt-profile.yaml).
+class LogControlCallbackHandler : public BLECharacteristicCallbacks {
+    void onWrite(BLECharacteristic* pCharacteristic) override {
+        std::string value = pCharacteristic->getValue();
+        if (value.empty()) {
+            LOG_WARNING(TAG_BLE, "Log Control write with empty payload ignored");
+            return;
+        }
+        bleLogStreaming::onLogControlWrite(static_cast<uint8_t>(value[0]));
+    }
+};
+
+static LogControlCallbackHandler logControlHandler;
 
 class ServerCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer* pServer) override {
@@ -97,12 +114,15 @@ void init() {
 
     // Log Control — app→device Start/Stop for log streaming (uint8 opcode).
     // Spec §4 / contracts/ble/gatt-profile.yaml defines the on-wire opcodes
-    // (START=0x01, STOP=0x00, 0x02–0xFF unknown→WARNING+ignore); the
-    // `onWrite` callback decoding those opcodes lands in a later commit.
+    // (START=0x01, STOP=0x00, 0x02–0xFF unknown→WARNING+ignore). The
+    // `onWrite` callback decoding those opcodes lives in
+    // `bleLogStreaming::onLogControlWrite` (forwarded via
+    // `LogControlCallbackHandler`).
     pLogControlChar = pBabyControl->createCharacteristic(
         cfg::BLE_CHAR_LOG_CONTROL,
         BLECharacteristic::PROPERTY_WRITE
     );
+    pLogControlChar->setCallbacks(&logControlHandler);
 
     // Log Stream — device→app notifications of UTF-8 log lines. A BLE2902
     // CCCD is added (mirrors pStatusChar above). The central-subscribed state
@@ -125,6 +145,10 @@ void init() {
 
     pBabyControl->start();
     pDeviceInfo->start();
+
+    // Initialize BLE log streaming subsystem (no-op until later commits add
+    // the ring buffer + stream task).
+    bleLogStreaming::init();
 
     LOG_INFO(TAG_BLE, "BLE GATT server initialized");
 }
@@ -201,6 +225,20 @@ bool trySetLinkReadyForTest() {
 
 bool isPingPayload(const std::string& value) {
     return value == cfg::BLE_PAYLOAD_PING;
+}
+
+// --- BLE log streaming wrappers (forward to bleLogStreaming) ----------------
+
+void onLogControlWrite(uint8_t opcode) {
+    bleLogStreaming::onLogControlWrite(opcode);
+}
+
+bool isLogStreaming() {
+    return bleLogStreaming::isLogStreaming();
+}
+
+void resetLogStreamingForTest() {
+    bleLogStreaming::resetForTest();
 }
 
 }
