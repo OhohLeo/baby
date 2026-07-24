@@ -8,6 +8,8 @@
 #include <BLE2902.h>
 #include <BLEDescriptor.h>
 
+#include <esp_gatts_api.h>  // esp_ble_gatts_cb_param_t (onMtuChanged payload)
+
 static BLEServer* pServer = nullptr;
 static BLECharacteristic* pCommandChar = nullptr;
 static BLECharacteristic* pStatusChar = nullptr;
@@ -60,7 +62,37 @@ static LogControlCallbackHandler logControlHandler;
 class ServerCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer* pServer) override {
         linkReadyEmitted = false;
-        LOG_INFO(TAG_BLE, "Central connected");
+        // Capture the post-connect peer MTU via Bluedroid's getPeerMTU(connId).
+        // The MTU exchange that finalizes the negotiated value arrives later
+        // (ESP_GATTS_MTU_EVT → onMtuChanged below), but caching here too means
+        // a START opcode written immediately after connect sees a sensible
+        // value — defaulting to BLE_MTU_MIN_STREAMING so the Log Control
+        // START path refuses streaming if the lookup is unavailable (matches
+        // the contract: device REFUSES to start below 256).
+        uint16_t mtu = cfg::BLE_MTU_MIN_STREAMING;
+        uint16_t connId = pServer->getConnId();
+        if (connId != 0) {
+            mtu = pServer->getPeerMTU(connId);
+        }
+        bleLogStreaming::onNegotiatedMtu(mtu);
+        LOG_INFO(TAG_BLE, "Central connected, MTU=%u (conn_id=%u)",
+                 static_cast<unsigned int>(mtu),
+                 static_cast<unsigned int>(connId));
+    }
+
+    void onMtuChanged(BLEServer* /*pServer*/,
+                      esp_ble_gatts_cb_param_t* param) override {
+        // Cache the negotiated MTU when the central/peripheral MTU exchange
+        // (triggered by BLEDevice::setMTU(512)) completes. This is the
+        // canonical update point for the refuse-below-256 START guard and
+        // for the per-notify fragment cap `min(MTU,512)-3`.
+        if (param == nullptr) {
+            return;
+        }
+        uint16_t mtu = param->mtu.mtu;
+        bleLogStreaming::onNegotiatedMtu(mtu);
+        LOG_INFO(TAG_BLE, "Negotiated MTU updated=%u",
+                 static_cast<unsigned int>(mtu));
     }
 
     void onDisconnect(BLEServer* pServer) override {
@@ -235,6 +267,14 @@ void onLogControlWrite(uint8_t opcode) {
 
 bool isLogStreaming() {
     return bleLogStreaming::isLogStreaming();
+}
+
+void setNegotiatedMtuForTest(uint16_t mtu) {
+    bleLogStreaming::setNegotiatedMtuForTest(mtu);
+}
+
+uint16_t getNegotiatedMtuForTest() {
+    return bleLogStreaming::getNegotiatedMtuForTest();
 }
 
 void resetLogStreamingForTest() {

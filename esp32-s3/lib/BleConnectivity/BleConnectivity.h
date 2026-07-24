@@ -39,11 +39,19 @@ bool isPingPayload(const std::string& value);
 // on-wire semantics mirrored here.
 
 // Decodes a single Log Control opcode (incoming app write). Idempotent
-// START/STOP per the pinned table; 0x02–0xFF → WARNING + ignore.
+// START/STOP per the pinned table; 0x02–0xFF → WARNING + ignore; START
+// refuses streaming (WARNING) if the cached negotiated MTU is below 256.
 void onLogControlWrite(uint8_t opcode);
 
 // True while the device is emitting Log Stream notifications.
 bool isLogStreaming();
+
+// Test-only entry points for the cached negotiated MTU (mirrors the
+// trySetLinkReadyForTest / resetLinkReadyForTest pattern): let a Unity host
+// test pin a known MTU value so the refuse-below-256 START path fires without
+// a live BLE link.
+void setNegotiatedMtuForTest(uint16_t mtu);
+uint16_t getNegotiatedMtuForTest();
 
 // Test-only reset of the streaming flag (mirrors resetLinkReadyForTest).
 void resetLogStreamingForTest();

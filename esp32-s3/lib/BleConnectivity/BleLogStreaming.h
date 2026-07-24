@@ -29,8 +29,16 @@ void init();
 // Decode a single Log Control opcode byte. Implements the idempotency +
 // unknown-opcode semantics pinned in feature.md §2 / gatt-profile.yaml.
 // Idempotent START-while-streaming and STOP-while-idle are INFO no-ops; an
-// unknown opcode (0x02–0xFF) is logged WARNING and ignored.
+// unknown opcode (0x02–0xFF) is logged WARNING and ignored. START also
+// refuses streaming if the cached negotiated MTU is below the contract-pinned
+// floor (BLE_MTU_MIN_STREAMING = 256), emitting WARNING and leaving streaming
+// off.
 void onLogControlWrite(uint8_t opcode);
+
+// Cache the negotiated BLE MTU following a central connect. The Log Control
+// START handler and the `log_ble_stream` task read this non-blockingly to
+// enforce the refuse-below-256 guard and the `min(MTU,512)-3` fragment cap.
+void onNegotiatedMtu(uint16_t mtu);
 
 // Reflects the operational streaming flag driven by START/STOP opcodes.
 bool isLogStreaming();
@@ -39,6 +47,12 @@ bool isLogStreaming();
 // can drive the state without a char write.
 void startLogStreaming();
 void stopLogStreaming();
+
+// Test-only entry points. `setNegotiatedMtuForTest` lets a Unity host test
+// force a known negotiated MTU so the refuse-below-256 guard fires without a
+// live BLE link. Always administer `resetForTest()` at setUp/tearDown.
+void setNegotiatedMtuForTest(uint16_t mtu);
+uint16_t getNegotiatedMtuForTest();
 
 // Test-only reset of streaming state. Mirrors the
 // `resetLinkReadyForTest` pattern in BleConnectivity.
