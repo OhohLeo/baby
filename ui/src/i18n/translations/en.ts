@@ -15,6 +15,7 @@ const en = {
     connected: 'Connected',
     disconnected: 'Disconnected',
     paired: 'Paired',
+    present: 'Present',
     off: 'Off',
     rescan: 'Rescan',
     grant: 'Grant',
@@ -34,6 +35,7 @@ const en = {
     back: 'Back',
     yourDevices: 'Your devices',
     addDevice: 'Add new devices',
+    toggleLogStreaming: 'Toggle log streaming for {{name}}',
   },
   settings: {
     selectedDevice: 'Selected device',
@@ -50,6 +52,17 @@ const en = {
     role: 'Role',
     roleValue: 'Triggers Wi-Fi link',
     notPaired: 'Not paired.',
+  },
+  logs: {
+    sectionTitle: 'Logs',
+    startStreaming: 'Start streaming',
+    stopStreaming: 'Stop streaming',
+    streaming: 'Streaming…',
+    idle: 'Idle',
+    empty: 'No log lines yet.',
+    stopped: 'Streaming stopped',
+    bufferTruncated: 'Buffer full — oldest lines evicted',
+    viewLabel: 'Log view for {{name}}',
   },
   wifi: {
     connected: 'Connected',
@@ -128,6 +141,7 @@ export type TranslationDictionary = {
     connected: string;
     disconnected: string;
     paired: string;
+    present: string;
     off: string;
     rescan: string;
     grant: string;
@@ -147,6 +161,7 @@ export type TranslationDictionary = {
     back: string;
     yourDevices: string;
     addDevice: string;
+    toggleLogStreaming: string;
   };
   settings: {
     selectedDevice: string;
@@ -163,6 +178,17 @@ export type TranslationDictionary = {
     role: string;
     roleValue: string;
     notPaired: string;
+  };
+  logs: {
+    sectionTitle: string;
+    startStreaming: string;
+    stopStreaming: string;
+    streaming: string;
+    idle: string;
+    empty: string;
+    stopped: string;
+    bufferTruncated: string;
+    viewLabel: string;
   };
   wifi: {
     connected: string;

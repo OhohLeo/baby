@@ -17,6 +17,7 @@ const fr: TranslationDictionary = {
     connected: 'Connecté',
     disconnected: 'Déconnecté',
     paired: 'Appairé',
+    present: 'Présent',
     off: 'Éteint',
     rescan: 'Rescanner',
     grant: 'Accorder',
@@ -36,6 +37,7 @@ const fr: TranslationDictionary = {
     back: 'Retour',
     yourDevices: 'Vos appareils',
     addDevice: 'Ajouter de nouveaux appareils',
+    toggleLogStreaming: 'Activer le flux de journaux pour {{name}}',
   },
   settings: {
     selectedDevice: 'Appareil sélectionné',
@@ -53,6 +55,17 @@ const fr: TranslationDictionary = {
     role: 'Rôle',
     roleValue: 'Déclenche la liaison Wi-Fi',
     notPaired: 'Non appairé.',
+  },
+  logs: {
+    sectionTitle: 'Journaux',
+    startStreaming: 'Démarrer le flux',
+    stopStreaming: 'Arrêter le flux',
+    streaming: 'Flux en cours…',
+    idle: 'Inactif',
+    empty: 'Aucun journal.',
+    stopped: 'Flux arrêté',
+    bufferTruncated: 'Tampon plein — lignes les plus anciennes supprimées',
+    viewLabel: 'Vue des journaux pour {{name}}',
   },
   wifi: {
     connected: 'Connecté',
