@@ -63,7 +63,8 @@ const en = {
     scanningNetwork: 'Scanning local network…',
     scanningBle: 'Scanning for BLE devices…',
     found: '{{count}} found',
-    bleUnsupported: 'Bluetooth scanning requires the iOS or Android app.',
+    bleUnsupported:
+      'Bluetooth is not available in this browser. Use Chrome/Edge desktop or the iOS/Android app.',
     networkUnsupported:
       'Network discovery requires the iOS or Android app. Use manual entry above.',
     connectionFailed: 'Connection failed',

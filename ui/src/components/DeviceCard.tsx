@@ -18,8 +18,15 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
   return (
     <M3Card elevated style={styles.card} contentStyle={styles.content}>
       <View style={styles.row}>
-        <Text style={[styles.address, styles.mono, { color: t.onSurface }]} numberOfLines={1}>
-          {device.ip ?? '—'}
+        <Text
+          style={[
+            styles.address,
+            device.transport === 'bluetooth' ? styles.name : styles.mono,
+            { color: t.onSurface },
+          ]}
+          numberOfLines={1}
+        >
+          {device.transport === 'bluetooth' ? device.name || '—' : (device.ip ?? '—')}
         </Text>
         <View
           style={[
@@ -60,6 +67,10 @@ const styles = StyleSheet.create({
   mono: {
     fontFamily: 'monospace',
     letterSpacing: 0.2,
+  },
+  name: {
+    fontFamily: 'normal',
+    letterSpacing: 0,
   },
   statusPill: {
     flexDirection: 'row',

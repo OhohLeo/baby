@@ -66,7 +66,8 @@ const fr: TranslationDictionary = {
     scanningNetwork: 'Scan du réseau local…',
     scanningBle: 'Scan des appareils BLE…',
     found: '{{count}} trouvé(s)',
-    bleUnsupported: "Le scan Bluetooth nécessite l'application iOS ou Android.",
+    bleUnsupported:
+      "Le Bluetooth n'est pas disponible dans ce navigateur. Utilisez Chrome/Edge sur ordinateur ou l'application iOS/Android.",
     networkUnsupported:
       "La découverte réseau nécessite l'application iOS ou Android. Utilisez la saisie manuelle ci-dessus.",
     connectionFailed: 'Échec de la connexion',
