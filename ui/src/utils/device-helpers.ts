@@ -45,6 +45,7 @@ export function normalizeDevice(
     connected,
     btState,
     wifiState,
+    paired: raw.paired ?? false,
     mac: raw.mac,
     btRssi: raw.btRssi ?? (raw.rssi !== undefined ? formatRssi(raw.rssi) : undefined),
     ip: raw.ip,
