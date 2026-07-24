@@ -10,6 +10,8 @@
 static BLEServer* pServer = nullptr;
 static BLECharacteristic* pCommandChar = nullptr;
 static BLECharacteristic* pStatusChar = nullptr;
+static BLECharacteristic* pLogControlChar = nullptr;
+static BLECharacteristic* pLogStreamChar = nullptr;
 static bleConnectivity::CommandCallback commandCallback = nullptr;
 
 volatile bool linkReadyEmitted = false;
@@ -68,7 +70,11 @@ namespace bleConnectivity {
 
 void init() {
     BLEDevice::init(cfg::BLE_DEVICE_NAME);
-    BLEDevice::setMTU(128);
+    // Bump the negotiated MTU to the contract-pinned target (512) before
+    // createServer(). Bluedroid supports up to 512; the device later REFUSES to
+    // start log streaming if the negotiated MTU drops below BLE_MTU_MIN_STREAMING
+    // (256). See feature.md §2 / contracts/ble/gatt-profile.yaml.
+    BLEDevice::setMTU(cfg::BLE_MTU_TARGET);
 
     pServer = BLEDevice::createServer();
     pServer->setCallbacks(&serverCallbacks);
@@ -88,6 +94,27 @@ void init() {
     BLE2902* pCccd = new BLE2902();
     pCccd->setCallbacks(&statusCccdCallbacks);
     pStatusChar->addDescriptor(pCccd);
+
+    // Log Control — app→device Start/Stop for log streaming (uint8 opcode).
+    // Spec §4 / contracts/ble/gatt-profile.yaml defines the on-wire opcodes
+    // (START=0x01, STOP=0x00, 0x02–0xFF unknown→WARNING+ignore); the
+    // `onWrite` callback decoding those opcodes lands in a later commit.
+    pLogControlChar = pBabyControl->createCharacteristic(
+        cfg::BLE_CHAR_LOG_CONTROL,
+        BLECharacteristic::PROPERTY_WRITE
+    );
+
+    // Log Stream — device→app notifications of UTF-8 log lines. A BLE2902
+    // CCCD is added (mirrors pStatusChar above). The central-subscribed state
+    // tracking and the `log_ble_stream` FreeRTOS task are added in a later
+    // commit; the CCCD here lets a central subscribe once the stream task is in
+    // place.
+    pLogStreamChar = pBabyControl->createCharacteristic(
+        cfg::BLE_CHAR_LOG_STREAM,
+        BLECharacteristic::PROPERTY_NOTIFY
+    );
+    BLE2902* pLogStreamCccd = new BLE2902();
+    pLogStreamChar->addDescriptor(pLogStreamCccd);
 
     BLEService* pDeviceInfo = pServer->createService("0000180a-0000-1000-8000-00805f9b34fb");
     BLECharacteristic* pFirmwareRevision = pDeviceInfo->createCharacteristic(

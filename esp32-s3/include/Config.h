@@ -74,6 +74,26 @@ constexpr uint8_t SOFTAP_MAX_CLIENTS = 1;
 constexpr char BLE_SERVICE_BABY_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def012345678";
 constexpr char BLE_CHAR_COMMAND[] = "a1b2c3d4-1234-5678-9abc-def012345679";
 constexpr char BLE_CHAR_STATUS[] = "a1b2c3d4-1234-5678-9abc-def01234567a";
+constexpr char BLE_CHAR_LOG_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def01234567b";
+constexpr char BLE_CHAR_LOG_STREAM[]  = "a1b2c3d4-1234-5678-9abc-def01234567c";
+
+// BLE log streaming opcodes (Log Control characteristic, uint8).
+// NORMATIVE per feature.md §2 / contracts/ble/gatt-profile.yaml.
+constexpr uint8_t BLE_LOG_OPCODE_STOP  = 0x00;
+constexpr uint8_t BLE_LOG_OPCODE_START = 0x01;
+
+// BLE MTU policy (per feature.md §2 / gatt-profile.yaml).
+//   target    : requested via BLEDevice::setMTU(...); max supported by Bluedroid.
+//   min       : below this, the device REFUSES to start streaming (WARNING).
+//   app_max   : the app MUST buffer up to this many bytes per log line.
+constexpr uint16_t BLE_MTU_TARGET         = 512;
+constexpr uint16_t BLE_MTU_MIN_STREAMING  = 256;
+constexpr uint16_t BLE_LOG_APP_BUFFER_MAX = 512;
+
+// BLE log ring buffer (device-side LOG stream staging). Drop-oldest on
+// overflow; bounded so the producer (logger::log) never blocks the BLE/HTTP
+// task. Sized in bytes.
+constexpr size_t LOG_BLE_RING_BUFFER_SIZE = 4096;
 
 constexpr char FIRMWARE_REVISION[] = "baby-fw-1.0.0";
 
