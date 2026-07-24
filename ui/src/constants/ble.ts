@@ -2,9 +2,18 @@ export const BLE_UUIDS = {
   BABY_CONTROL_SERVICE: 'a1b2c3d4-1234-5678-9abc-def012345678',
   COMMAND_CHARACTERISTIC: 'a1b2c3d4-1234-5678-9abc-def012345679',
   STATUS_CHARACTERISTIC: 'a1b2c3d4-1234-5678-9abc-def01234567a',
+  LOG_CONTROL_CHARACTERISTIC: 'a1b2c3d4-1234-5678-9abc-def01234567b',
+  LOG_STREAM_CHARACTERISTIC: 'a1b2c3d4-1234-5678-9abc-def01234567c',
   DEVICE_INFO_SERVICE: '0000180a-0000-1000-8000-00805f9b34fb',
   FIRMWARE_REVISION_CHARACTERISTIC: '00002a26-0000-1000-8000-00805f9b34fb',
 };
+
+// Pinned in feature.md §2 + contracts/ble/gatt-profile.yaml Log Control comment.
+// START begins streaming; STOP halts it; 0x02–0xFF are unknown (device logs+ignores).
+export const BLE_LOG_OPCODES = { START: 0x01, STOP: 0x00 } as const;
+
+// Max in-app buffered log line length (bytes) — feature.md §2: app MUST support 512 B.
+export const BLE_LOG_LINE_MAX = 512;
 
 export const BLE_DEVICE_NAME_PREFIX = 'baby';
 
