@@ -2,7 +2,7 @@ export type Transport = 'bluetooth' | 'wifi';
 
 export type ConnectionPhase = 'idle' | 'detecting' | 'wifi' | 'done' | 'error';
 
-export type ConnectionState = 'connected' | 'disconnected';
+export type ConnectionState = 'connected' | 'disconnected' | 'connecting' | 'error';
 
 export interface Device {
   id: string;

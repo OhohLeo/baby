@@ -16,6 +16,8 @@ const fr: TranslationDictionary = {
     wifi: 'Wi-Fi',
     connected: 'Connecté',
     disconnected: 'Déconnecté',
+    connecting: 'Connexion',
+    error: 'Erreur',
     paired: 'Appairé',
     present: 'Présent',
     off: 'Éteint',
@@ -122,6 +124,14 @@ const fr: TranslationDictionary = {
       one: 'Vous avez {{count}} message non lu',
       other: 'Vous avez {{count}} messages non lus',
     },
+  },
+  notifications: {
+    title: 'Notifications',
+    empty: 'Aucun événement de connexion.',
+    clearAll: 'Tout effacer',
+    openLabel: 'Ouvrir les notifications',
+    closeLabel: 'Fermer les notifications',
+    removeLabel: 'Supprimer la notification',
   },
 };
 

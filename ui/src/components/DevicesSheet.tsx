@@ -8,12 +8,14 @@ import {
   Platform,
   useWindowDimensions,
 } from 'react-native';
-import { Text, Icon, Snackbar } from 'react-native-paper';
+import { Text, Icon } from 'react-native-paper';
 import { Device } from '@/types/device';
+import type { NotifyPayload } from '@/types/notification';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
+import { useNotificationsStore } from '@/stores/notifications-store';
 import { createShadow } from '@/utils/shadow';
 import DevicesList from './DevicesList';
 import DevicesAdd from './DevicesAdd';
@@ -31,10 +33,14 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
   const { height: windowHeight } = useWindowDimensions();
   const scrollMaxHeight = windowHeight * 0.88 - SHEET_CHROME_HEIGHT;
   const { devices, setSelectedDevice } = useDevicesPanel();
+  const push = useNotificationsStore((state) => state.push);
   const [view, setView] = useState<'list' | 'add'>('list');
-  const [snackbar, setSnackbar] = useState('');
   // Empty list skips straight to add — no empty-state placeholder.
   const effectiveView = devices.length === 0 ? 'add' : view;
+
+  const handleNotify = ({ kind, message }: NotifyPayload) => {
+    push(kind, message);
+  };
 
   const handleClose = () => {
     setView('list');
@@ -105,22 +111,12 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
             keyboardShouldPersistTaps="handled"
           >
             {effectiveView === 'list' && (
-              <DevicesList onSelect={handleSelect} onSnackbar={setSnackbar} />
+              <DevicesList onSelect={handleSelect} onNotify={handleNotify} />
             )}
-            {effectiveView === 'add' && (
-              <DevicesAdd onDone={handleClose} onSnackbar={setSnackbar} />
-            )}
+            {effectiveView === 'add' && <DevicesAdd onDone={handleBack} onNotify={handleNotify} />}
           </ScrollView>
         </View>
       </View>
-      <Snackbar
-        visible={!!snackbar}
-        onDismiss={() => setSnackbar('')}
-        duration={3000}
-        elevation={0}
-      >
-        {snackbar}
-      </Snackbar>
     </Modal>
   );
 };

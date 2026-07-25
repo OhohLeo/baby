@@ -1,22 +1,21 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Device } from '@/types/device';
 import { normalizeDevice } from '@/utils/device-helpers';
 
 const STORAGE_KEY = '@devices';
 
+async function persistDevices(devices: Device[]) {
+  try {
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(devices));
+  } catch (error) {
+    console.error('Failed to save devices:', error);
+  }
+}
+
 export function useDevices() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<Device | null>(null);
-
-  const saveDevices = async (newDevices: Device[]) => {
-    try {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(newDevices));
-      setDevices(newDevices);
-    } catch (error) {
-      console.error('Failed to save devices:', error);
-    }
-  };
 
   useEffect(() => {
     const loadDevices = async () => {
@@ -48,31 +47,35 @@ export function useDevices() {
     loadDevices();
   }, []);
 
-  const addDevice = (device: Device) => {
+  const addDevice = useCallback((device: Device) => {
     const normalized = normalizeDevice(device);
-    const newDevices = [...devices.filter((d) => d.id !== normalized.id), normalized];
-    saveDevices(newDevices);
+    setDevices((prev) => {
+      const next = [...prev.filter((d) => d.id !== normalized.id), normalized];
+      void persistDevices(next);
+      return next;
+    });
     setSelectedDevice(normalized);
-  };
+  }, []);
 
-  const removeDevice = (deviceId: string) => {
-    const newDevices = devices.filter((d) => d.id !== deviceId);
-    saveDevices(newDevices);
-    if (selectedDevice?.id === deviceId) {
-      setSelectedDevice(null);
-    }
-  };
+  const removeDevice = useCallback((deviceId: string) => {
+    setDevices((prev) => {
+      const next = prev.filter((d) => d.id !== deviceId);
+      void persistDevices(next);
+      return next;
+    });
+    setSelectedDevice((prev) => (prev?.id === deviceId ? null : prev));
+  }, []);
 
-  const updateDevice = (deviceId: string, updates: Partial<Device>) => {
-    const newDevices = devices.map((d) =>
-      d.id === deviceId ? normalizeDevice({ ...d, ...updates }) : d,
+  const updateDevice = useCallback((deviceId: string, updates: Partial<Device>) => {
+    setDevices((prev) => {
+      const next = prev.map((d) => (d.id === deviceId ? normalizeDevice({ ...d, ...updates }) : d));
+      void persistDevices(next);
+      return next;
+    });
+    setSelectedDevice((prev) =>
+      prev?.id === deviceId ? normalizeDevice({ ...prev, ...updates }) : prev,
     );
-    saveDevices(newDevices);
-    if (selectedDevice?.id === deviceId) {
-      const updated = newDevices.find((d) => d.id === deviceId) ?? null;
-      setSelectedDevice(updated);
-    }
-  };
+  }, []);
 
   return { devices, selectedDevice, setSelectedDevice, addDevice, removeDevice, updateDevice };
 }

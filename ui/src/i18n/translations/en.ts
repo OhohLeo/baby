@@ -14,6 +14,8 @@ const en = {
     wifi: 'Wi-Fi',
     connected: 'Connected',
     disconnected: 'Disconnected',
+    connecting: 'Connecting',
+    error: 'Error',
     paired: 'Paired',
     present: 'Present',
     off: 'Off',
@@ -119,6 +121,14 @@ const en = {
       other: 'You have {{count}} unread messages',
     },
   },
+  notifications: {
+    title: 'Notifications',
+    empty: 'No connection events yet.',
+    clearAll: 'Clear all',
+    openLabel: 'Open notifications',
+    closeLabel: 'Close notifications',
+    removeLabel: 'Remove notification',
+  },
 };
 
 export default en;
@@ -139,6 +149,8 @@ export type TranslationDictionary = {
     wifi: string;
     connected: string;
     disconnected: string;
+    connecting: string;
+    error: string;
     paired: string;
     present: string;
     off: string;
@@ -241,5 +253,13 @@ export type TranslationDictionary = {
       one: string;
       other: string;
     };
+  };
+  notifications: {
+    title: string;
+    empty: string;
+    clearAll: string;
+    openLabel: string;
+    closeLabel: string;
+    removeLabel: string;
   };
 };

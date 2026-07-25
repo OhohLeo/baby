@@ -7,7 +7,6 @@ import SectionLabel from '@/components/SectionLabel';
 import DeviceCard from '@/components/DeviceCard';
 import M3Card from '@/components/M3Card';
 import InfoRow from '@/components/InfoRow';
-import M3Divider from '@/components/M3Divider';
 import PermissionBanner from '@/components/PermissionBanner';
 import LogsSection from '@/components/LogsSection';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
@@ -90,12 +89,6 @@ const SettingsScreen = () => {
       <SectionLabel>{translate('common.about')}</SectionLabel>
       <M3Card style={styles.sectionCard}>
         <InfoRow icon="apps" label={translate('settings.appVersion')} value={appVersion} />
-        <M3Divider inset={52} />
-        <InfoRow
-          icon="hub"
-          label={translate('settings.transport')}
-          value={translate('settings.transportValue')}
-        />
       </M3Card>
     </ScrollView>
   );

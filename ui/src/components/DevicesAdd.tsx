@@ -8,8 +8,11 @@ import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useBleScan } from '@/hooks/use-ble-scan';
 import { useMdnsScan } from '@/hooks/use-mdns-scan';
-import { createDeviceFromBle, createDeviceFromWifi, formatRssi } from '@/utils/device-helpers';
+import { createDeviceFromBle, createDeviceFromWifi } from '@/utils/device-helpers';
+import { connectDeviceWithSnackbar } from '@/utils/connect-device';
 import { fetchHealth } from '@/services/http';
+import { Device } from '@/types/device';
+import type { NotifyPayload } from '@/types/notification';
 import DeviceRow from './DeviceRow';
 import ManualEntry from './ManualEntry';
 
@@ -17,13 +20,13 @@ type AddTab = 'network' | 'bluetooth';
 
 type DevicesAddProps = {
   onDone: () => void;
-  onSnackbar: (message: string) => void;
+  onNotify: (payload: NotifyPayload) => void;
 };
 
-const DevicesAdd: React.FC<DevicesAddProps> = ({ onDone, onSnackbar }) => {
+const DevicesAdd: React.FC<DevicesAddProps> = ({ onDone, onNotify }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
-  const { addDevice } = useDevicesPanel();
+  const { addDevice, updateDevice } = useDevicesPanel();
   const {
     devices: bleDevices,
     scanning: bleScanning,
@@ -68,6 +71,10 @@ const DevicesAdd: React.FC<DevicesAddProps> = ({ onDone, onSnackbar }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, bleSupported, mdnsSupported]);
 
+  const connectAfterAdd = (device: Device) => {
+    connectDeviceWithSnackbar(device, { updateDevice, onNotify, translate });
+  };
+
   const handleAddBle = (bleDevice: BleDevice) => {
     const device = createDeviceFromBle(
       bleDevice.id,
@@ -75,14 +82,18 @@ const DevicesAdd: React.FC<DevicesAddProps> = ({ onDone, onSnackbar }) => {
       bleDevice.id,
       bleDevice.rssi ?? undefined,
     );
-    addDevice(device);
+    // Mark connecting immediately so the list row blinks while GATT pairing
+    // continues in the background after we switch back to the devices list.
+    addDevice({ ...device, btState: 'connecting' });
     onDone();
+    connectAfterAdd(device);
   };
 
   const handleAddMdns = (host: string, name: string, ip?: string) => {
     const device = createDeviceFromWifi(`mdns-${host}`, name, host, ip);
     addDevice(device);
     onDone();
+    connectAfterAdd(device);
   };
 
   const handleAddManual = async (target: string) => {
@@ -91,17 +102,27 @@ const DevicesAdd: React.FC<DevicesAddProps> = ({ onDone, onSnackbar }) => {
     try {
       const ok = await fetchHealth(target);
       if (!ok) {
-        onSnackbar(translate('devicesSheet.connectionFailedTarget', { target }));
+        onNotify({
+          kind: 'connection_failed',
+          message: translate('devicesSheet.connectionFailedTarget', { target }),
+        });
         return;
       }
       const host = target.replace(/^https?:\/\//, '').split('/')[0];
       const device = createDeviceFromWifi(`manual-${host}`, host, host, host);
       addDevice({ ...device, connected: true, wifiState: 'connected' });
+      onNotify({
+        kind: 'connected',
+        message: translate('devicesSheet.connectedMessage', { name: device.short }),
+      });
       onDone();
     } catch (err) {
       const message =
         err instanceof Error ? err.message : translate('devicesSheet.connectionFailed');
-      onSnackbar(translate('devicesSheet.connectionFailedMessage', { message }));
+      onNotify({
+        kind: 'connection_failed',
+        message: translate('devicesSheet.connectionFailedMessage', { message }),
+      });
     } finally {
       setIsAdding(false);
     }
@@ -141,7 +162,6 @@ const DevicesAdd: React.FC<DevicesAddProps> = ({ onDone, onSnackbar }) => {
                 { backgroundColor: active ? t.secCont : 'transparent' },
               ]}
             >
-              {active && <Icon source={mapIcon('check')} size={18} color={t.onSecCont} />}
               <Icon
                 source={mapIcon(icon)}
                 size={18}
@@ -227,9 +247,6 @@ const DevicesAdd: React.FC<DevicesAddProps> = ({ onDone, onSnackbar }) => {
                 </Button>
               }
             />
-            <Text style={[styles.foundMeta, { color: t.onSurfaceVar }]}>
-              {translate('devicesSheet.blePrefix')} · {formatRssi(bleDevice.rssi ?? undefined)}
-            </Text>
           </View>
         ))}
 
