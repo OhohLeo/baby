@@ -27,6 +27,20 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
   const topInset = Platform.OS !== 'web' ? insets.top : 0;
   const mainStyle = [styles.main, { paddingTop: topInset }];
 
+  // The bell and the panel only exist while there is something to show. Clearing
+  // the last notification from an open panel unmounts it with `centerOpen` still
+  // true, so the next notification would pop the panel open on its own — and
+  // unread, since `markAllRead` only runs on an explicit toggle. Adjusted during
+  // render rather than in an effect (https://react.dev/learn/you-might-not-need-an-effect)
+  // so the panel never renders open against an empty list.
+  const [hadNotifications, setHadNotifications] = useState(hasNotifications);
+  if (hadNotifications !== hasNotifications) {
+    setHadNotifications(hasNotifications);
+    if (!hasNotifications) {
+      setCenterOpen(false);
+    }
+  }
+
   const handleToggleCenter = () => {
     setCenterOpen((open) => {
       const next = !open;

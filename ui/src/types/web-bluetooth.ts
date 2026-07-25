@@ -66,6 +66,8 @@ export interface BluetoothDevice extends EventTarget {
   readonly id: string;
   readonly name?: string;
   readonly gatt?: BluetoothRemoteGATTServer;
+  /** Revoke this origin's permission for the device, so `getDevices()` drops it. Chrome 101+. */
+  forget?(): Promise<void>;
   addEventListener(
     type: 'gattserverdisconnected',
     listener: (this: this, ev: Event) => unknown,
@@ -87,6 +89,8 @@ export interface RequestDeviceOptions {
 export interface Bluetooth extends EventTarget {
   getAvailability?(): Promise<boolean>;
   requestDevice(options?: RequestDeviceOptions): Promise<BluetoothDevice>;
+  /** Previously permitted devices for this origin (no chooser). Chrome 85+. */
+  getDevices?(): Promise<BluetoothDevice[]>;
 }
 
 declare global {

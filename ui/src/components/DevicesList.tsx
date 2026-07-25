@@ -85,7 +85,10 @@ const DevicesList: React.FC<DevicesListProps> = ({ onSelect, onNotify }) => {
                 </Pressable>
               ) : null}
               <Pressable
-                onPress={() => removeDevice(device.id)}
+                onPress={() => {
+                  void ble.forgetWebDevice(device.id);
+                  removeDevice(device.id);
+                }}
                 style={[styles.actionButton, { backgroundColor: t.errorCont }]}
                 accessibilityLabel={translate('nav.deleteDevice', {
                   name: device.name,

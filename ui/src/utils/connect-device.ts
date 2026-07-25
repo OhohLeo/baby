@@ -21,9 +21,14 @@ export async function connectDevice(
   { updateDevice, connectionFailedMessage }: ConnectDeviceDeps,
 ): Promise<void> {
   if (device.transport === 'wifi') {
+    updateDevice(device.id, { wifiState: 'connecting', connected: false });
     const target = device.ip ? `http://${device.ip}` : undefined;
     const ok = await fetchHealth(target);
     if (!ok) {
+      // Mirror the BLE failure path: a device whose health check just failed
+      // must not keep reporting `connected`, or DevicesList goes on offering
+      // Disconnect for a link that is gone.
+      updateDevice(device.id, { connected: false, wifiState: 'error' });
       throw new Error(connectionFailedMessage);
     }
     updateDevice(device.id, { connected: true, wifiState: 'connected' });

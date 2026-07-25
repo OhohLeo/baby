@@ -32,6 +32,17 @@ services:
         properties: [write]
         format: string
 
+      # Status — device→app notifications. Free-form UTF-8 tokens, some with a
+      # `:`-separated argument: LINK_READY, PONG, CONNECTED:<mode>, ERROR_WIFI,
+      # IP_READY:<ip>, and LOG_REFUSED_MTU:<negotiated_mtu>. The app MUST ignore
+      # tokens it does not recognise.
+      #
+      # LOG_REFUSED_MTU:<negotiated_mtu> (NORMATIVE) — emitted when a START
+      # opcode is refused because the negotiated MTU is below the 256 minimum.
+      # Log Control is write-without-response-class and cannot NACK, so this is
+      # the ONLY signal that streaming did not start; without it the app shows a
+      # live stream over an empty view. Centrals that cannot raise their MTU
+      # (iOS/CoreBluetooth caps ATT MTU at 185) always take this path.
       - name: Status
         uuid: a1b2c3d4-1234-5678-9abc-def01234567a
         properties: [notify]

@@ -92,7 +92,8 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     }
 
     void onDisconnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo, int reason) override {
-        (void)reason;
+        (void)pServer;
+        (void)connInfo;
         linkReadyEmitted = false;
         // Streaming teardown BEFORE the existing `startAdvertising()` so
         // (a) the producer (logger::log) stops enqueuing into a teardown-bound
@@ -102,7 +103,12 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         // clears central-subscribed, zeroes the cached MTU, and drops the
         // ring buffer.
         bleLogStreaming::onDisconnect();
-        LOG_INFO(TAG_BLE, "Central disconnected, resuming advertising");
+        // reason is a NimBLE HCI status (often BLE_HS_HCI_ERR(hci_code)).
+        // Desktop Web Bluetooth (BlueZ) has been observed to drop within tens
+        // of ms after connect when advertising preferred intervals are too
+        // aggressive; logging the code makes that diagnosable on-serial.
+        LOG_INFO(TAG_BLE, "Central disconnected, reason=0x%04x, resuming advertising",
+                 static_cast<unsigned int>(reason));
         NimBLEDevice::getAdvertising()->start();
         // Keep isAdvertising() honest: this path restarts the advertiser
         // without going through bleConnectivity::startAdvertising().
@@ -245,7 +251,13 @@ void startAdvertising() {
     if (!advertisingConfigured) {
         pAdvertising->addServiceUUID(cfg::BLE_SERVICE_BABY_CONTROL);
         pAdvertising->enableScanResponse(true);
-        pAdvertising->setPreferredParams(0x06, 0x12);
+        // Prefer connection intervals that desktop BlueZ / Chrome Web Bluetooth
+        // will accept. The previous 0x06–0x12 (7.5–22.5 ms) range is fine for
+        // Android phones but causes Chrome on Linux to complete gatt.connect()
+        // and then drop the link within ~30 ms — before getPrimaryService —
+        // which surfaces in the app as "GATT Server is disconnected".
+        // 0x18–0x28 = 30–50 ms (1.25 ms units).
+        pAdvertising->setPreferredParams(0x18, 0x28);
         // NimBLE 2.x no longer advertises the device name by default; set it
         // explicitly so the app still sees "baby" in scan results (mirrors
         // Bluedroid, which auto-advertised the init() name).

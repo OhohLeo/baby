@@ -107,6 +107,11 @@ constexpr char FIRMWARE_REVISION[] = "baby-fw-1.0.0";
 constexpr char BLE_PAYLOAD_LINK_READY[] = "LINK_READY";
 constexpr char BLE_PAYLOAD_PING[] = "PING";
 constexpr char BLE_PAYLOAD_PONG[] = "PONG";
+// Emitted on Status as `LOG_REFUSED_MTU:<negotiated>` when a START opcode is
+// refused because the negotiated MTU is below BLE_MTU_MIN_STREAMING. Log
+// Control cannot NACK, so this is the only way the app learns the stream never
+// started.
+constexpr char BLE_PAYLOAD_LOG_REFUSED_MTU[] = "LOG_REFUSED_MTU";
 
 }  // namespace cfg
 

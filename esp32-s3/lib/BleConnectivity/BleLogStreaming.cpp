@@ -1,5 +1,6 @@
 #include "BleLogStreaming.h"
 
+#include "BleConnectivity.h"  // notifyStatus for the out-of-band START refusal
 #include "Config.h"
 #include "Logger.h"
 
@@ -74,6 +75,22 @@ static void serialOnlyLog(LogLevel level, const char* fmt, ...) {
                   "\"v\":0}\n",
                   static_cast<int>(level), TAG_BLE, msg.data(),
                   static_cast<unsigned long>(millis()));
+}
+
+// Fold `n` lost lines into the drop counter, emitting one Serial-only WARNING
+// each time the running total crosses a 100-line boundary. Serial-only:
+// `LOG_WARNING` would route back through `logger::log()` into the ring — from
+// the enqueue path that is direct recursion, and from the stream task it would
+// enqueue a new line for every dropped one while the ring is already saturated.
+static void s_recordDroppedLines(unsigned long n) {
+    if (n == 0) {
+        return;
+    }
+    const unsigned long total = s_droppedLines.fetch_add(n) + n;
+    if (total >= s_lastDropNotice.load() + 100UL) {
+        s_lastDropNotice.store(total);
+        serialOnlyLog(LogLevel::WARN, "BLE log ring dropped %lu line(s)", total);
+    }
 }
 
 void onStreamCccdEnabled(bool enabled) {
@@ -198,7 +215,17 @@ static void streamTask(void* /*arg*/) {
             // allocation on what is otherwise an allocation-free path.
             s_pLogStreamChar->setValue(
                 reinterpret_cast<uint8_t*>(lineBuf.data()), written);
-            s_pLogStreamChar->notify();
+            if (!s_pLogStreamChar->notify()) {
+                // Out of mbufs: the host stack could not queue the packet. The
+                // line is already off the ring and cannot be put back, so count
+                // it as a drop — otherwise the app sees a gap with no drop
+                // indication at all — and stop draining so the batch does not
+                // shred the rest of the ring against a full tx queue. The tick
+                // of backoff below lets the controller flush the connection
+                // event and recycle the buffers.
+                s_recordDroppedLines(1);
+                break;
+            }
             ++notified;
         }
 
@@ -264,6 +291,14 @@ void onLogControlWrite(uint8_t opcode) {
                 LOG_WARNING(TAG_BLE, "Start refused: MTU %u < %u",
                             static_cast<unsigned int>(mtu),
                             static_cast<unsigned int>(cfg::BLE_MTU_MIN_STREAMING));
+                // Log Control is write-without-response-class and cannot NACK,
+                // so a silent refusal leaves the app showing "Streaming" with
+                // an empty view forever — which is exactly what a central that
+                // cannot raise its MTU (iOS caps ATT MTU at 185) always gets.
+                // Report it out-of-band on Status, alongside CONNECTED:/
+                // ERROR_WIFI/IP_READY:.
+                bleConnectivity::notifyStatus(String(cfg::BLE_PAYLOAD_LOG_REFUSED_MTU) +
+                                              ":" + String(mtu));
                 break;
             }
             s_bleStreaming.store(true);
@@ -368,17 +403,7 @@ void logStreamingEnqueue(const char* data, size_t len) {
     s_tail.store(tail);
     xSemaphoreGive(s_mutex);
 
-    if (droppedLines > 0) {
-        unsigned long total = s_droppedLines.fetch_add(droppedLines) + droppedLines;
-        // Serial-only — emitting via `LOG_WARNING` would route back through
-        // `logger::log()` into this enqueue path during a running-stream
-        // overflow (recursion).
-        if (total >= s_lastDropNotice.load() + 100UL) {
-            s_lastDropNotice.store(total);
-            serialOnlyLog(LogLevel::WARN,
-                          "BLE log ring dropped %lu line(s)", total);
-        }
-    }
+    s_recordDroppedLines(droppedLines);
 }
 
 unsigned long getDroppedLinesForTest() {
