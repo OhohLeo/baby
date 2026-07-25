@@ -29,6 +29,8 @@ export const ICON_MAP: Record<string, string> = {
   wifi_tethering: 'wifi-strength-4',
   translate: 'translate',
   arrow_back: 'arrow-left',
+  notifications: 'bell',
+  notifications_none: 'bell-outline',
 };
 
 export function mapIcon(name: string): string {

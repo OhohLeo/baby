@@ -16,6 +16,8 @@ export const TOKENS = {
     onPrimaryCont: '#00210f',
     secCont: '#d6e8dd',
     onSecCont: '#10231a',
+    /** Bluetooth status accent (connecting / connected icons). */
+    bluetooth: '#1976d2',
     error: '#ba1a1a',
     errorCont: '#ffdad6',
     onErrorCont: '#410002',
@@ -41,6 +43,8 @@ export const TOKENS = {
     onPrimaryCont: '#b9f0cf',
     secCont: '#27372e',
     onSecCont: '#cdeeda',
+    /** Bluetooth status accent (connecting / connected icons). */
+    bluetooth: '#64b5f6',
     error: '#ffb4ab',
     errorCont: '#93000a',
     onErrorCont: '#ffdad6',

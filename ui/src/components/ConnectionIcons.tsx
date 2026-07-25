@@ -1,37 +1,84 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { View, StyleSheet, Animated } from 'react-native';
 import { Icon } from 'react-native-paper';
-import { ConnectionState } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
-
-type IconState = ConnectionState;
+import { ConnectionState } from '@/types/device';
 
 type ConnectionIconsProps = {
-  btState: IconState;
-  wifiState: IconState;
+  btState: ConnectionState;
+  /** @deprecated Wi-Fi icon is hidden for now; kept so callers compile unchanged. */
+  wifiState?: ConnectionState;
+  /** @deprecated Icon colour is driven by `btState` only. */
+  paired?: boolean;
   size?: number;
   gap?: number;
 };
 
-const ConnectionIcons: React.FC<ConnectionIconsProps> = ({
-  btState,
-  wifiState,
-  size = 20,
-  gap = 8,
-}) => {
-  const t = useThemeTokens();
+const BLINK_HALF_MS = 500;
 
-  const colorFor = (state: IconState) => (state === 'connected' ? t.primary : t.outline);
+/**
+ * Bluetooth connection iconography:
+ *  - connecting — theme bluetooth blue, 1 s opacity blink;
+ *  - connected  — solid bluetooth blue;
+ *  - error      — theme error red;
+ *  - disconnected — empty slot of the same size (no layout shift).
+ * Wi-Fi icon is intentionally not rendered for now.
+ */
+const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ btState, size = 20 }) => {
+  const t = useThemeTokens();
+  const { t: translate } = useLocale();
+  const [opacity] = useState(() => new Animated.Value(1));
+
+  useEffect(() => {
+    if (btState !== 'connecting') {
+      opacity.stopAnimation();
+      opacity.setValue(1);
+      return;
+    }
+
+    const blink = Animated.loop(
+      Animated.sequence([
+        Animated.timing(opacity, {
+          toValue: 0.2,
+          duration: BLINK_HALF_MS,
+          useNativeDriver: true,
+        }),
+        Animated.timing(opacity, {
+          toValue: 1,
+          duration: BLINK_HALF_MS,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    blink.start();
+    return () => {
+      blink.stop();
+      opacity.stopAnimation();
+      opacity.setValue(1);
+    };
+  }, [btState, opacity]);
+
+  if (btState === 'disconnected') {
+    return <View style={{ width: size, height: size }} />;
+  }
+
+  const color = btState === 'error' ? t.error : t.bluetooth;
+
+  const stateLabel =
+    btState === 'connecting'
+      ? translate('common.connecting')
+      : btState === 'error'
+        ? translate('common.error')
+        : translate('common.connected');
+  const btLabel = `${translate('common.bluetooth')} ${stateLabel}`;
 
   return (
-    <View style={[styles.row, { gap }]}>
-      <View accessibilityLabel={`Bluetooth ${btState}`} style={styles.iconWrap}>
-        <Icon source={mapIcon('bluetooth')} size={size} color={colorFor(btState)} />
-      </View>
-      <View accessibilityLabel={`Wi-Fi ${wifiState}`} style={styles.iconWrap}>
-        <Icon source={mapIcon('wifi')} size={size} color={colorFor(wifiState)} />
-      </View>
+    <View style={styles.row}>
+      <Animated.View accessibilityLabel={btLabel} style={[styles.iconWrap, { opacity }]}>
+        <Icon source={mapIcon('bluetooth')} size={size} color={color} />
+      </Animated.View>
     </View>
   );
 };
@@ -42,8 +89,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   iconWrap: {
-    // No layout changes; only used to expose an accessibility label per icon so
-    // tests (and screen readers) can target individual connection-state icons.
+    // Wrapper exposes the a11y label and hosts the blink opacity animation.
   },
 });
 

@@ -50,6 +50,9 @@ introduce new dependencies without an explicit decision; prefer what is already 
 | `react-native-paper` | **Primary UI / design system.** Use its components (`Card`, `Text`, `ActivityIndicator`, `Banner`, …) instead of hand-rolling styled views. Requires a `PaperProvider` at the root (`src/app/_layout.tsx`). |
 | `react-native-safe-area-context` | Safe-area insets (peer of expo-router & paper). |
 | `react-native-screens` | Native navigation primitives (peer of expo-router). |
+| `zustand` | Lightweight global state (notification center). Persist via middleware + MMKV. |
+| `react-native-mmkv` | Synchronous key-value storage (Zustand persist backend). Requires `react-native-nitro-modules`. |
+| `react-native-nitro-modules` | Native module runtime peer of `react-native-mmkv`. |
 
 ### Tooling (`devDependencies`)
 | Library | Purpose |

@@ -1,11 +1,17 @@
 import { Platform } from 'react-native';
 import { BleManager, Device, State, Subscription } from 'react-native-ble-plx';
-import { BLE_UUIDS, BLE_DEVICE_NAME_PREFIX, BLE_PAYLOAD_TOKENS } from '@/constants/ble';
+import {
+  BLE_UUIDS,
+  BLE_DEVICE_NAME_PREFIX,
+  BLE_PAYLOAD_TOKENS,
+  BLE_LOG_OPCODES,
+} from '@/constants/ble';
 import type {
   BluetoothDevice,
   BluetoothRemoteGATTCharacteristic,
   BluetoothRemoteGATTServer,
 } from '@/types/web-bluetooth';
+import { LogLineReassembler } from '@/types/log-line';
 
 let manager: BleManager | null = null;
 
@@ -174,6 +180,134 @@ export function subscribeStatusTokens(
   });
 }
 
+/**
+ * Watch Status for the device refusing a START opcode over the MTU floor.
+ *
+ * Log Control is write-without-response-class, so a refusal is invisible on the
+ * write path — the app would otherwise show "Streaming" with an empty view
+ * forever. That is the guaranteed outcome on iOS, where CoreBluetooth caps the
+ * ATT MTU at 185 and the central cannot request more (`pairDevice` only calls
+ * `requestMTU` on Android). `negotiatedMtu` is NaN if the device omits it.
+ */
+export function subscribeLogStartRefused(
+  deviceId: string,
+  onRefused: (negotiatedMtu: number) => void,
+): Subscription {
+  const prefix = `${BLE_PAYLOAD_TOKENS.LOG_REFUSED_MTU}:`;
+  return subscribeStatus(deviceId, (payload) => {
+    if (payload.startsWith(prefix)) {
+      onRefused(Number.parseInt(payload.slice(prefix.length), 10));
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// BLE pairing + log streaming (feature: BLE logs pairing)
+//
+// Log Control opcodes (NORMATIVE, see feature.md §2 + gatt-profile.yaml):
+//   START = 0x01, STOP = 0x00. Writes use the write-without-response class.
+// Log Stream framing: exactly one UTF-8 '\n'-terminated JSON line per notify;
+// over-cap lines are truncated+tterminated. App buffers ≤ BLE_LOG_LINE_MAX.
+// ---------------------------------------------------------------------------
+
+/** Encode a single uint8 opcode as the base64 payload expected by ble-plx. */
+function opcodeToBase64(opcode: number): string {
+  return btoa(String.fromCharCode(opcode));
+}
+
+/** Decode a base64 notification payload (ble-plx) into its raw bytes. */
+function base64ToBytes(payload: string): Uint8Array {
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/** Write one Log Control opcode (native). Shared by start/stop. */
+async function writeLogControl(deviceId: string, opcode: number): Promise<void> {
+  const mgr = initialize();
+  await mgr.writeCharacteristicWithoutResponseForDevice(
+    deviceId,
+    BLE_UUIDS.BABY_CONTROL_SERVICE,
+    BLE_UUIDS.LOG_CONTROL_CHARACTERISTIC,
+    opcodeToBase64(opcode),
+  );
+}
+
+/**
+ * Lightweight BLE pairing for the BLE transport — the Wi-Fi transports keep the
+ * HTTP reachability check. Connects, discovers services/characteristics and
+ * (Android-only) requests an MTU of 512 as a fallback; the device is responsible
+ * for negotiating MTU per feature.md §2.
+ *
+ * NOTE: this is a GATT connect, NOT BLE bonding — no link-layer security is
+ * established (see the SECURITY note in contracts/ble/gatt-profile.yaml).
+ */
+export async function pairDevice(deviceId: string): Promise<Device> {
+  if (Platform.OS === 'web') {
+    return connectWeb(deviceId) as unknown as Promise<Device>;
+  }
+  // Reuse `connect` for the connect+discover sequence, then add the Android-only
+  // MTU fallback (decision #5) and cache the live `Device` for the log-stream
+  // helpers. iOS does not allow the central to request an MTU; the device sets it.
+  const device = await connect(deviceId);
+  if (Platform.OS === 'android') {
+    try {
+      await device.requestMTU(512);
+    } catch {
+      // The device negotiates MTU independently; treat a refusal as a no-op.
+    }
+  }
+  return device;
+}
+
+/** Begin streaming: write START (0x01) to the Log Control characteristic. */
+export async function startLogStreaming(deviceId: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    return startLogStreamingWeb(deviceId);
+  }
+  return writeLogControl(deviceId, BLE_LOG_OPCODES.START);
+}
+
+/** Halt streaming: write STOP (0x00) to the Log Control characteristic. */
+export async function stopLogStreaming(deviceId: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    return stopLogStreamingWeb(deviceId);
+  }
+  return writeLogControl(deviceId, BLE_LOG_OPCODES.STOP);
+}
+
+/**
+ * Subscribe to Log Stream notifications and emit each reassembled UTF-8 log line
+ * (trailing '\n' stripped, truncated at the byte cap). One `LogLineReassembler`
+ * per subscription buffers partial fragments across notifications; the same
+ * reassembler backs the Web path, so both transports decode identically.
+ * Returns a `Subscription` whose `remove()` halts notifications.
+ */
+export function subscribeLogStream(deviceId: string, onLine: (line: string) => void): Subscription {
+  if (Platform.OS === 'web') {
+    return subscribeLogStreamWeb(deviceId, onLine) as unknown as Subscription;
+  }
+  const mgr = initialize();
+  const reassembler = new LogLineReassembler();
+  return mgr.monitorCharacteristicForDevice(
+    deviceId,
+    BLE_UUIDS.BABY_CONTROL_SERVICE,
+    BLE_UUIDS.LOG_STREAM_CHARACTERISTIC,
+    (error, characteristic) => {
+      if (error) {
+        console.error('BLE Log Stream monitor error:', error);
+        return;
+      }
+      if (characteristic?.value) {
+        reassembler.push(base64ToBytes(characteristic.value)).forEach(onLine);
+      }
+    },
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Web (Web Bluetooth API) implementation
 //
@@ -192,6 +326,9 @@ type WebDeviceEntry = {
   device: BluetoothDevice;
   server?: BluetoothRemoteGATTServer;
   chars: Map<string, BluetoothRemoteGATTCharacteristic>;
+  disconnectHooked?: boolean;
+  /** In-flight `gatt.connect()`, shared by concurrent `ensureConnected` callers. */
+  connecting?: Promise<BluetoothRemoteGATTServer>;
 };
 
 const webDevices = new Map<string, WebDeviceEntry>();
@@ -202,20 +339,113 @@ function peekChar(server: BluetoothRemoteGATTServer, service: string, characteri
   return server.getPrimaryService(service).then((svc) => svc.getCharacteristic(characteristic));
 }
 
+/**
+ * Resolve a cached Web Bluetooth device handle.
+ *
+ * Unlike native BLE (reconnect by MAC/id), Web Bluetooth only exposes a live
+ * `BluetoothDevice` after `requestDevice` / `getDevices`. Disconnect must NOT
+ * drop that handle — otherwise Connect after Disconnect throws
+ * "Unknown Web Bluetooth device". After a page reload the in-memory map is
+ * empty; `getDevices()` rehydrates previously permitted devices for this origin.
+ */
+async function resolveWebEntry(deviceId: string): Promise<WebDeviceEntry> {
+  const cached = webDevices.get(deviceId);
+  if (cached) {
+    return cached;
+  }
+
+  const getDevices = navigator.bluetooth?.getDevices;
+  if (typeof getDevices === 'function') {
+    try {
+      const granted = await getDevices.call(navigator.bluetooth);
+      for (const device of granted) {
+        if (!webDevices.has(device.id)) {
+          webDevices.set(device.id, { device, chars: new Map() });
+        }
+      }
+    } catch (err) {
+      console.warn('Web Bluetooth getDevices failed:', err);
+    }
+  }
+
+  const rehydrated = webDevices.get(deviceId);
+  if (rehydrated) {
+    return rehydrated;
+  }
+
+  throw new Error(`Unknown Web Bluetooth device: ${deviceId}`);
+}
+
+/**
+ * Drop our cached view of the link when the peripheral goes away.
+ *
+ * The device disconnects on its own — deep sleep, the 2-minute advertising
+ * window, the idle timeout — with no call from us. Web Bluetooth invalidates
+ * every service and characteristic object obtained over a GATT link the moment
+ * that link drops, but `entry.server` stayed truthy and `entry.chars` kept
+ * handing back dead objects, so the next call surfaced as
+ * "getPrimaryService ... GATT Server is disconnected". The native transport has
+ * no equivalent hole: ble-plx tracks connection state itself.
+ */
+function hookDisconnect(entry: WebDeviceEntry): void {
+  if (entry.disconnectHooked) {
+    return;
+  }
+  entry.disconnectHooked = true;
+  entry.device.addEventListener('gattserverdisconnected', () => {
+    entry.server = undefined;
+    entry.chars.clear();
+  });
+}
+
+/**
+ * Resolve a live GATT server, reconnecting if the link has dropped. Re-calling
+ * `gatt.connect()` needs no fresh user gesture once the device has been granted
+ * through the chooser, and every caller here is already behind one.
+ */
+async function ensureConnected(entry: WebDeviceEntry): Promise<BluetoothRemoteGATTServer> {
+  if (entry.server?.connected === true) {
+    return entry.server;
+  }
+  // De-duplicate concurrent callers: pairing and a Start toggle can both land
+  // here with `server` unset and would otherwise each fire `gatt.connect()`,
+  // which the peripheral sees as a connect→drop→connect storm.
+  if (entry.connecting) {
+    return entry.connecting;
+  }
+  const gatt = entry.device.gatt;
+  if (!gatt) {
+    throw new Error('Selected device has no GATT server');
+  }
+  // Anything cached was obtained over the dead link and is now invalid.
+  entry.chars.clear();
+  hookDisconnect(entry);
+  entry.connecting = gatt
+    .connect()
+    .then((server) => {
+      entry.server = server;
+      return server;
+    })
+    .finally(() => {
+      entry.connecting = undefined;
+    });
+  return entry.connecting;
+}
+
 async function getCharacteristic(
   entry: WebDeviceEntry,
   service: string,
   characteristic: string,
 ): Promise<BluetoothRemoteGATTCharacteristic> {
   const key = `${service}:${characteristic}`;
+  // Resolve the server first: a reconnect clears the cache, so reading it any
+  // earlier could return a characteristic bound to the previous link.
+  const server = await ensureConnected(entry);
   const cached = entry.chars.get(key);
   if (cached) {
     return cached;
   }
-  if (!entry.server) {
-    throw new Error('GATT server not connected');
-  }
-  const char = await peekChar(entry.server, service, characteristic);
+  const char = await peekChar(server, service, characteristic);
   entry.chars.set(key, char);
   return char;
 }
@@ -242,7 +472,17 @@ export async function startScanWeb(onDeviceFound: OnDeviceFound): Promise<void> 
     console.error('Web Bluetooth requestDevice error:', err);
     return;
   }
-  webDevices.set(picked.id, { device: picked, chars: new Map() });
+  // Re-picking an already-known device through the chooser must not drop its
+  // live `server` and `disconnectHooked` state — overwriting the entry left the
+  // GATT link open with nothing pointing at it and double-hooked the disconnect
+  // listener. A handle we don't recognise replaces the old one, link and all.
+  const known = webDevices.get(picked.id);
+  if (!known) {
+    webDevices.set(picked.id, { device: picked, chars: new Map() });
+  } else if (known.device !== picked) {
+    known.server?.disconnect();
+    webDevices.set(picked.id, { device: picked, chars: new Map() });
+  }
   // Minimal Device-shaped object: useBleScan reads only id + name; DevicesSheet
   // additionally reads localName + rssi via createDeviceFromBle.
   onDeviceFound({
@@ -254,33 +494,56 @@ export async function startScanWeb(onDeviceFound: OnDeviceFound): Promise<void> 
 }
 
 export async function connectWeb(deviceId: string): Promise<BluetoothDevice> {
-  const entry = webDevices.get(deviceId);
-  if (!entry) {
-    throw new Error(`Unknown Web Bluetooth device: ${deviceId}`);
-  }
-  if (!entry.device.gatt) {
-    throw new Error('Selected device has no GATT server');
-  }
-  entry.server = await entry.device.gatt.connect();
+  const entry = await resolveWebEntry(deviceId);
+  await ensureConnected(entry);
   return entry.device;
 }
 
-export async function disconnectWeb(deviceId: string): Promise<void> {
+/**
+ * Tear down the live GATT server and cached characteristics for a web entry.
+ * Returns the entry when found so callers can forget or keep the handle.
+ */
+function releaseWebGatt(deviceId: string): WebDeviceEntry | undefined {
   const entry = webDevices.get(deviceId);
   if (!entry) {
-    return;
+    return undefined;
   }
   entry.server?.disconnect();
   entry.server = undefined;
   entry.chars.clear();
+  return entry;
+}
+
+export async function disconnectWeb(deviceId: string): Promise<void> {
+  // Tear down the GATT link only. Keep `BluetoothDevice` in `webDevices` so a
+  // later Connect can call `gatt.connect()` without another chooser pass.
+  releaseWebGatt(deviceId);
+}
+
+/**
+ * Drop a remembered Web Bluetooth handle (device removed from the app list).
+ *
+ * Deleting the map entry alone does not forget anything: the origin keeps its
+ * permission and `resolveWebEntry` rehydrates the very same device through
+ * `getDevices()`. `BluetoothDevice.forget()` revokes the grant; where the
+ * browser omits it (Chrome < 101, Safari) the device stays permitted and will
+ * reappear, which is the best the platform allows.
+ */
+export async function forgetWebDevice(deviceId: string): Promise<void> {
+  const entry = releaseWebGatt(deviceId);
+  if (!entry) {
+    return;
+  }
   webDevices.delete(deviceId);
+  try {
+    await entry.device.forget?.();
+  } catch (err) {
+    console.warn('Web Bluetooth forget() failed:', err);
+  }
 }
 
 export async function readFirmwareRevisionWeb(deviceId: string): Promise<string> {
-  const entry = webDevices.get(deviceId);
-  if (!entry?.server) {
-    throw new Error('Device not connected');
-  }
+  const entry = await resolveWebEntry(deviceId);
   const char = await getCharacteristic(
     entry,
     BLE_UUIDS.DEVICE_INFO_SERVICE,
@@ -291,10 +554,7 @@ export async function readFirmwareRevisionWeb(deviceId: string): Promise<string>
 }
 
 export async function sendCommandWeb(deviceId: string, command: string): Promise<void> {
-  const entry = webDevices.get(deviceId);
-  if (!entry?.server) {
-    throw new Error('Device not connected');
-  }
+  const entry = await resolveWebEntry(deviceId);
   const char = await getCharacteristic(
     entry,
     BLE_UUIDS.BABY_CONTROL_SERVICE,
@@ -303,30 +563,30 @@ export async function sendCommandWeb(deviceId: string, command: string): Promise
   await char.writeValueWithResponse(encoder.encode(command));
 }
 
-export function subscribeStatusWeb(
+// Shared Web Bluetooth notify-subscriber. Resolves the characteristic, starts
+// notifications, decodes each `DataView` via `decode`, and returns a handle
+// whose `remove()` reverses the subscription. Used by `subscribeStatusWeb`
+// (Status char) and `subscribeLogStreamWeb` (Log Stream char).
+function subscribeNotificationWeb(
   deviceId: string,
-  callback: (payload: string) => void,
+  service: string,
+  characteristic: string,
+  decode: (value: DataView) => void,
+  errorTag: string,
 ): { remove: () => void } {
   let removed = false;
   let target: BluetoothRemoteGATTCharacteristic | null = null;
   const handler = (event: Event) => {
     const char = event.target as BluetoothRemoteGATTCharacteristic | null;
     if (char?.value) {
-      callback(decoder.decode(char.value));
+      decode(char.value);
     }
   };
 
   void (async () => {
-    const entry = webDevices.get(deviceId);
-    if (!entry?.server) {
-      return;
-    }
     try {
-      const char = await getCharacteristic(
-        entry,
-        BLE_UUIDS.BABY_CONTROL_SERVICE,
-        BLE_UUIDS.STATUS_CHARACTERISTIC,
-      );
+      const entry = await resolveWebEntry(deviceId);
+      const char = await getCharacteristic(entry, service, characteristic);
       target = char;
       if (!removed) {
         char.addEventListener('characteristicvaluechanged', handler);
@@ -335,7 +595,7 @@ export function subscribeStatusWeb(
         await char.stopNotifications();
       }
     } catch (err) {
-      console.error('Web Bluetooth startNotifications error:', err);
+      console.error(`Web Bluetooth ${errorTag} error:`, err);
     }
   })();
 
@@ -348,4 +608,77 @@ export function subscribeStatusWeb(
       }
     },
   };
+}
+
+export function subscribeStatusWeb(
+  deviceId: string,
+  callback: (payload: string) => void,
+): { remove: () => void } {
+  return subscribeNotificationWeb(
+    deviceId,
+    BLE_UUIDS.BABY_CONTROL_SERVICE,
+    BLE_UUIDS.STATUS_CHARACTERISTIC,
+    (value) => callback(decoder.decode(value)),
+    'startNotifications',
+  );
+}
+
+// Shared helper for the two Log Control opcode writes. The characteristic
+// advertises both write classes (gatt-profile.yaml), so prefer the
+// write-without-response form the contract pins and fall back to the
+// with-response form when the browser omits the optional API or the peripheral
+// rejects it — a rejected opcode would otherwise silently never reach the device.
+async function writeLogControlWeb(deviceId: string, opcode: number): Promise<void> {
+  const entry = await resolveWebEntry(deviceId);
+  // Best-effort STOP must not force a reconnect: DevicesList disconnect and the
+  // unpair teardown both call stopLogStreaming while the link is already down
+  // (or about to be). Reconnecting just to write 0x00 was racing real Connect
+  // attempts and showing up as connect→drop→connect storms on the peripheral.
+  const live = entry.server?.connected === true || entry.device.gatt?.connected === true;
+  if (opcode === BLE_LOG_OPCODES.STOP && !live) {
+    return;
+  }
+  const char = await getCharacteristic(
+    entry,
+    BLE_UUIDS.BABY_CONTROL_SERVICE,
+    BLE_UUIDS.LOG_CONTROL_CHARACTERISTIC,
+  );
+  const payload = new Uint8Array([opcode]);
+  if (char.writeValueWithoutResponse) {
+    try {
+      await char.writeValueWithoutResponse(payload);
+      return;
+    } catch (err) {
+      console.warn('Log Control write-without-response rejected, retrying:', err);
+    }
+  }
+  const write = char.writeValueWithResponse ?? char.writeValue;
+  await write.call(char, payload);
+}
+
+export function startLogStreamingWeb(deviceId: string): Promise<void> {
+  return writeLogControlWeb(deviceId, BLE_LOG_OPCODES.START);
+}
+
+export function stopLogStreamingWeb(deviceId: string): Promise<void> {
+  return writeLogControlWeb(deviceId, BLE_LOG_OPCODES.STOP);
+}
+
+export function subscribeLogStreamWeb(
+  deviceId: string,
+  callback: (payload: string) => void,
+): { remove: () => void } {
+  // Same reassembler as the native path — one decode pipeline for both
+  // transports, so framing and the byte cap can never diverge per platform.
+  const reassembler = new LogLineReassembler();
+  return subscribeNotificationWeb(
+    deviceId,
+    BLE_UUIDS.BABY_CONTROL_SERVICE,
+    BLE_UUIDS.LOG_STREAM_CHARACTERISTIC,
+    (value) => {
+      const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      reassembler.push(bytes).forEach(callback);
+    },
+    'Log Stream startNotifications',
+  );
 }

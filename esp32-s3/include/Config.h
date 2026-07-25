@@ -74,12 +74,44 @@ constexpr uint8_t SOFTAP_MAX_CLIENTS = 1;
 constexpr char BLE_SERVICE_BABY_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def012345678";
 constexpr char BLE_CHAR_COMMAND[] = "a1b2c3d4-1234-5678-9abc-def012345679";
 constexpr char BLE_CHAR_STATUS[] = "a1b2c3d4-1234-5678-9abc-def01234567a";
+constexpr char BLE_CHAR_LOG_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def01234567b";
+constexpr char BLE_CHAR_LOG_STREAM[]  = "a1b2c3d4-1234-5678-9abc-def01234567c";
+
+// BLE log streaming opcodes (Log Control characteristic, uint8).
+// NORMATIVE per feature.md §2 / contracts/ble/gatt-profile.yaml.
+constexpr uint8_t BLE_LOG_OPCODE_STOP  = 0x00;
+constexpr uint8_t BLE_LOG_OPCODE_START = 0x01;
+
+// BLE MTU policy (per feature.md §2 / gatt-profile.yaml).
+//   target    : requested via NimBLEDevice::setMTU(...); max supported by NimBLE.
+//   min       : below this, the device REFUSES to start streaming (WARNING).
+//   app_max   : the app MUST buffer up to this many bytes per log line.
+constexpr uint16_t BLE_MTU_TARGET         = 512;
+constexpr uint16_t BLE_MTU_MIN_STREAMING  = 256;
+constexpr uint16_t BLE_LOG_APP_BUFFER_MAX = 512;
+
+// BLE log ring buffer (device-side LOG stream staging). Drop-oldest on
+// overflow; bounded so the producer (logger::log) never blocks the BLE/HTTP
+// task. Sized in bytes.
+constexpr size_t LOG_BLE_RING_BUFFER_SIZE = 4096;
+
+// `log_ble_stream` task pacing. The task sleeps IDLE_DELAY_MS whenever there is
+// nothing to send (streaming off, no subscriber, or an empty ring) and drains up
+// to BATCH_MAX lines per wakeup otherwise, so a burst is not rate-limited to one
+// notify per tick (which would overflow the ring and force drop-oldest eviction).
+constexpr uint32_t BLE_LOG_STREAM_IDLE_DELAY_MS = 50;
+constexpr size_t BLE_LOG_STREAM_BATCH_MAX = 8;
 
 constexpr char FIRMWARE_REVISION[] = "baby-fw-1.0.0";
 
 constexpr char BLE_PAYLOAD_LINK_READY[] = "LINK_READY";
 constexpr char BLE_PAYLOAD_PING[] = "PING";
 constexpr char BLE_PAYLOAD_PONG[] = "PONG";
+// Emitted on Status as `LOG_REFUSED_MTU:<negotiated>` when a START opcode is
+// refused because the negotiated MTU is below BLE_MTU_MIN_STREAMING. Log
+// Control cannot NACK, so this is the only way the app learns the stream never
+// started.
+constexpr char BLE_PAYLOAD_LOG_REFUSED_MTU[] = "LOG_REFUSED_MTU";
 
 }  // namespace cfg
 

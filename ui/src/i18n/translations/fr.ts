@@ -16,7 +16,10 @@ const fr: TranslationDictionary = {
     wifi: 'Wi-Fi',
     connected: 'Connecté',
     disconnected: 'Déconnecté',
+    connecting: 'Connexion',
+    error: 'Erreur',
     paired: 'Appairé',
+    present: 'Présent',
     off: 'Éteint',
     rescan: 'Rescanner',
     grant: 'Accorder',
@@ -36,6 +39,7 @@ const fr: TranslationDictionary = {
     back: 'Retour',
     yourDevices: 'Vos appareils',
     addDevice: 'Ajouter de nouveaux appareils',
+    toggleLogStreaming: 'Activer le flux de journaux pour {{name}}',
   },
   settings: {
     selectedDevice: 'Appareil sélectionné',
@@ -53,6 +57,17 @@ const fr: TranslationDictionary = {
     role: 'Rôle',
     roleValue: 'Déclenche la liaison Wi-Fi',
     notPaired: 'Non appairé.',
+  },
+  logs: {
+    sectionTitle: 'Journaux',
+    startStreaming: 'Démarrer le flux',
+    stopStreaming: 'Arrêter le flux',
+    streaming: 'Flux en cours…',
+    idle: 'Inactif',
+    empty: 'Aucun journal.',
+    stopped: 'Flux arrêté',
+    bufferTruncated: 'Tampon plein — lignes les plus anciennes supprimées',
+    viewLabel: 'Vue des journaux pour {{name}}',
   },
   wifi: {
     connected: 'Connecté',
@@ -84,7 +99,6 @@ const fr: TranslationDictionary = {
     addressPlaceholder: '192.168.1.x ou hôte.local',
     blePrefix: 'BLE',
     httpSuffix: 'HTTP',
-    noDevices: 'Aucun appareil. Touchez + pour en ajouter un.',
   },
   connectSteps: {
     detecting: "Détection de l'équipement",
@@ -110,6 +124,14 @@ const fr: TranslationDictionary = {
       one: 'Vous avez {{count}} message non lu',
       other: 'Vous avez {{count}} messages non lus',
     },
+  },
+  notifications: {
+    title: 'Notifications',
+    empty: 'Aucun événement de connexion.',
+    clearAll: 'Tout effacer',
+    openLabel: 'Ouvrir les notifications',
+    closeLabel: 'Fermer les notifications',
+    removeLabel: 'Supprimer la notification',
   },
 };
 

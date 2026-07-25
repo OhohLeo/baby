@@ -1,114 +1,110 @@
 import React from 'react';
 import { View, StyleSheet, Pressable } from 'react-native';
-import { Text, Icon } from 'react-native-paper';
+import { Icon } from 'react-native-paper';
 import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
-import { useConnection } from '@/hooks/use-connection';
-import { fetchHealth } from '@/services/http';
+import * as ble from '@/services/ble';
+import { connectDeviceWithSnackbar } from '@/utils/connect-device';
+import type { NotifyPayload } from '@/types/notification';
 import DeviceRow from './DeviceRow';
 
 type DevicesListProps = {
   onSelect: (device: Device) => void;
-  onSnackbar: (message: string) => void;
+  onNotify: (payload: NotifyPayload) => void;
 };
 
-const DevicesList: React.FC<DevicesListProps> = ({ onSelect, onSnackbar }) => {
+const DevicesList: React.FC<DevicesListProps> = ({ onSelect, onNotify }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const { devices, selectedDevice, removeDevice, updateDevice } = useDevicesPanel();
-  const { disconnect } = useConnection();
 
-  const handleConnect = async (device: Device) => {
-    if (device.ip) {
-      try {
-        const ok = await fetchHealth(`http://${device.ip}`);
-        if (ok) {
-          const transportKey = device.transport === 'bluetooth' ? 'btState' : 'wifiState';
-          updateDevice(device.id, {
-            connected: true,
-            [transportKey]: 'connected',
-          });
-          onSnackbar(translate('devicesSheet.connectedMessage', { name: device.short }));
-          return;
-        }
-      } catch {}
+  const handleSelect = (device: Device) => {
+    const needsConnect =
+      device.transport === 'wifi'
+        ? !device.connected
+        : device.btState !== 'connected' && device.btState !== 'connecting';
+
+    if (needsConnect) {
+      connectDeviceWithSnackbar(device, { updateDevice, onNotify, translate });
     }
+
+    onSelect(device);
   };
 
   const handleDisconnect = async (device: Device) => {
-    await disconnect(device.id);
+    // §6 teardown order: flipping `paired` false drives the `useLogStreaming`
+    // effect's cleanup (unsubscribe + buffer clear) in the Settings Logs
+    // section. Here we reset device state, best-effort emit STOP, then tear
+    // down the BLE link.
     updateDevice(device.id, {
+      paired: false,
       connected: false,
       btState: 'disconnected',
       wifiState: 'disconnected',
     });
-    onSnackbar(translate('devicesSheet.disconnectedMessage', { name: device.short }));
+    if (device.transport !== 'wifi') {
+      try {
+        await ble.stopLogStreaming(device.id);
+      } catch {
+        // best-effort STOP opcode — link may already be down
+      }
+      try {
+        await ble.disconnect(device.id);
+      } catch {
+        // best-effort disconnect
+      }
+    }
+    onNotify({
+      kind: 'disconnected',
+      message: translate('devicesSheet.disconnectedMessage', { name: device.short }),
+    });
   };
 
   return (
     <>
-      {devices.length > 0 ? (
-        devices.map((device) => (
-          <DeviceRow
-            key={device.id}
-            device={device}
-            selected={selectedDevice?.id === device.id}
-            onPress={() => onSelect(device)}
-            trailing={
-              <View style={styles.actionsRow}>
-                {device.connected ? (
-                  <Pressable
-                    onPress={() => handleDisconnect(device)}
-                    style={[styles.actionButton, { backgroundColor: t.surface2 }]}
-                    accessibilityLabel={translate('nav.disconnectDevice', {
-                      name: device.name,
-                    })}
-                  >
-                    <Icon source={mapIcon('link_off')} size={18} color={t.onSurfaceVar} />
-                  </Pressable>
-                ) : (
-                  <Pressable
-                    onPress={() => handleConnect(device)}
-                    style={[styles.actionButton, { backgroundColor: t.primaryCont }]}
-                    accessibilityLabel={translate('nav.connectDevice', {
-                      name: device.name,
-                    })}
-                  >
-                    <Icon source={mapIcon('power')} size={18} color={t.primary} />
-                  </Pressable>
-                )}
+      {devices.map((device) => (
+        <DeviceRow
+          key={device.id}
+          device={device}
+          selected={selectedDevice?.id === device.id}
+          onPress={() => handleSelect(device)}
+          trailing={
+            <View style={styles.actionsRow}>
+              {device.connected ? (
                 <Pressable
-                  onPress={() => removeDevice(device.id)}
-                  style={[styles.actionButton, { backgroundColor: t.errorCont }]}
-                  accessibilityLabel={translate('nav.deleteDevice', {
+                  onPress={() => handleDisconnect(device)}
+                  style={[styles.actionButton, { backgroundColor: t.surface2 }]}
+                  accessibilityLabel={translate('nav.disconnectDevice', {
                     name: device.name,
                   })}
                 >
-                  <Icon source={mapIcon('delete')} size={18} color={t.error} />
+                  <Icon source={mapIcon('link_off')} size={18} color={t.onSurfaceVar} />
                 </Pressable>
-              </View>
-            }
-          />
-        ))
-      ) : (
-        <Text style={[styles.emptyHint, { color: t.onSurfaceVar }]}>
-          {translate('devicesSheet.noDevices')}
-        </Text>
-      )}
+              ) : null}
+              <Pressable
+                onPress={() => {
+                  void ble.forgetWebDevice(device.id);
+                  removeDevice(device.id);
+                }}
+                style={[styles.actionButton, { backgroundColor: t.errorCont }]}
+                accessibilityLabel={translate('nav.deleteDevice', {
+                  name: device.name,
+                })}
+              >
+                <Icon source={mapIcon('delete')} size={18} color={t.error} />
+              </Pressable>
+            </View>
+          }
+        />
+      ))}
     </>
   );
 };
 
 const styles = StyleSheet.create({
-  emptyHint: {
-    fontSize: 14,
-    lineHeight: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
   actionsRow: {
     flexDirection: 'row',
     gap: 8,

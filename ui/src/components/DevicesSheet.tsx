@@ -8,12 +8,14 @@ import {
   Platform,
   useWindowDimensions,
 } from 'react-native';
-import { Text, Icon, Snackbar } from 'react-native-paper';
+import { Text, Icon } from 'react-native-paper';
 import { Device } from '@/types/device';
+import type { NotifyPayload } from '@/types/notification';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
+import { useNotificationsStore } from '@/stores/notifications-store';
 import { createShadow } from '@/utils/shadow';
 import DevicesList from './DevicesList';
 import DevicesAdd from './DevicesAdd';
@@ -30,9 +32,15 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
   const { t: translate } = useLocale();
   const { height: windowHeight } = useWindowDimensions();
   const scrollMaxHeight = windowHeight * 0.88 - SHEET_CHROME_HEIGHT;
-  const { setSelectedDevice } = useDevicesPanel();
+  const { devices, setSelectedDevice } = useDevicesPanel();
+  const push = useNotificationsStore((state) => state.push);
   const [view, setView] = useState<'list' | 'add'>('list');
-  const [snackbar, setSnackbar] = useState('');
+  // Empty list skips straight to add — no empty-state placeholder.
+  const effectiveView = devices.length === 0 ? 'add' : view;
+
+  const handleNotify = ({ kind, message }: NotifyPayload) => {
+    push(kind, message);
+  };
 
   const handleClose = () => {
     setView('list');
@@ -76,9 +84,9 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
           <View style={[styles.handle, { backgroundColor: t.outline }]} />
           <View style={styles.sheetHeader}>
             <Text style={[styles.sheetTitle, { color: t.onSurface }]}>
-              {view === 'list' ? translate('nav.yourDevices') : translate('nav.addDevice')}
+              {effectiveView === 'list' ? translate('nav.yourDevices') : translate('nav.addDevice')}
             </Text>
-            {view === 'list' ? (
+            {effectiveView === 'list' ? (
               <Pressable
                 onPress={handleAddNew}
                 accessibilityLabel={translate('devicesSheet.addDeviceLabel')}
@@ -86,7 +94,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
               >
                 <Icon source={mapIcon('add')} size={20} color={t.primary} />
               </Pressable>
-            ) : (
+            ) : devices.length > 0 ? (
               <Pressable
                 onPress={handleBack}
                 accessibilityLabel={translate('nav.back')}
@@ -94,7 +102,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
               >
                 <Icon source={mapIcon('arrow_back')} size={20} color={t.onSurfaceVar} />
               </Pressable>
-            )}
+            ) : null}
           </View>
 
           <ScrollView
@@ -102,19 +110,13 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
           >
-            {view === 'list' && <DevicesList onSelect={handleSelect} onSnackbar={setSnackbar} />}
-            {view === 'add' && <DevicesAdd onDone={handleClose} onSnackbar={setSnackbar} />}
+            {effectiveView === 'list' && (
+              <DevicesList onSelect={handleSelect} onNotify={handleNotify} />
+            )}
+            {effectiveView === 'add' && <DevicesAdd onDone={handleBack} onNotify={handleNotify} />}
           </ScrollView>
         </View>
       </View>
-      <Snackbar
-        visible={!!snackbar}
-        onDismiss={() => setSnackbar('')}
-        duration={3000}
-        elevation={0}
-      >
-        {snackbar}
-      </Snackbar>
     </Modal>
   );
 };

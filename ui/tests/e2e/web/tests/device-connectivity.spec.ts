@@ -65,11 +65,10 @@ test.describe('Device Connectivity E2E', () => {
     await expect(page.getByLabel('Add device')).toHaveCSS('opacity', '1');
     await page.getByLabel('Add device').click();
     // After adding the device, the sheet closes and the Settings device card
-    // renders its connection-state icons. The Wi-Fi icon switches to the
-    // "connected" accessibility label (and is coloured with the theme primary
-    // / green — see ConnectionIcons.tsx). Assert the connected label appears.
-    await expect(page.getByLabel('Wi-Fi connected')).toBeVisible({ timeout: 10000 });
-    // The Bluetooth icon should remain disconnected (no BT link was established).
-    await expect(page.getByLabel('Bluetooth disconnected')).toBeVisible();
+    // shows the remembered device. Wi-Fi status icons are hidden for now;
+    // assert the device identity appears on the selected-device card.
+    await expect(page.getByText('prism:4010').or(page.getByText('prism'))).toBeVisible({
+      timeout: 10000,
+    });
   });
 });

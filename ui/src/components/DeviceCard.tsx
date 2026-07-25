@@ -16,7 +16,7 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
   return (
     <M3Card elevated style={styles.card} contentStyle={styles.content}>
       <View style={styles.row}>
-        <ConnectionIcons btState={device.btState} wifiState={device.wifiState} size={22} />
+        <ConnectionIcons btState={device.btState} size={22} />
         <Text
           style={[
             styles.address,

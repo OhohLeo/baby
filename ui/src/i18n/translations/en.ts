@@ -14,7 +14,10 @@ const en = {
     wifi: 'Wi-Fi',
     connected: 'Connected',
     disconnected: 'Disconnected',
+    connecting: 'Connecting',
+    error: 'Error',
     paired: 'Paired',
+    present: 'Present',
     off: 'Off',
     rescan: 'Rescan',
     grant: 'Grant',
@@ -34,6 +37,7 @@ const en = {
     back: 'Back',
     yourDevices: 'Your devices',
     addDevice: 'Add new devices',
+    toggleLogStreaming: 'Toggle log streaming for {{name}}',
   },
   settings: {
     selectedDevice: 'Selected device',
@@ -50,6 +54,17 @@ const en = {
     role: 'Role',
     roleValue: 'Triggers Wi-Fi link',
     notPaired: 'Not paired.',
+  },
+  logs: {
+    sectionTitle: 'Logs',
+    startStreaming: 'Start streaming',
+    stopStreaming: 'Stop streaming',
+    streaming: 'Streaming…',
+    idle: 'Idle',
+    empty: 'No log lines yet.',
+    stopped: 'Streaming stopped',
+    bufferTruncated: 'Buffer full — oldest lines evicted',
+    viewLabel: 'Log view for {{name}}',
   },
   wifi: {
     connected: 'Connected',
@@ -81,7 +96,6 @@ const en = {
     addressPlaceholder: '192.168.1.x or host.local',
     blePrefix: 'BLE',
     httpSuffix: 'HTTP',
-    noDevices: 'No devices yet. Tap + to add one.',
   },
   connectSteps: {
     detecting: 'Detecting equipment',
@@ -107,6 +121,14 @@ const en = {
       other: 'You have {{count}} unread messages',
     },
   },
+  notifications: {
+    title: 'Notifications',
+    empty: 'No connection events yet.',
+    clearAll: 'Clear all',
+    openLabel: 'Open notifications',
+    closeLabel: 'Close notifications',
+    removeLabel: 'Remove notification',
+  },
 };
 
 export default en;
@@ -127,7 +149,10 @@ export type TranslationDictionary = {
     wifi: string;
     connected: string;
     disconnected: string;
+    connecting: string;
+    error: string;
     paired: string;
+    present: string;
     off: string;
     rescan: string;
     grant: string;
@@ -147,6 +172,7 @@ export type TranslationDictionary = {
     back: string;
     yourDevices: string;
     addDevice: string;
+    toggleLogStreaming: string;
   };
   settings: {
     selectedDevice: string;
@@ -163,6 +189,17 @@ export type TranslationDictionary = {
     role: string;
     roleValue: string;
     notPaired: string;
+  };
+  logs: {
+    sectionTitle: string;
+    startStreaming: string;
+    stopStreaming: string;
+    streaming: string;
+    idle: string;
+    empty: string;
+    stopped: string;
+    bufferTruncated: string;
+    viewLabel: string;
   };
   wifi: {
     connected: string;
@@ -192,7 +229,6 @@ export type TranslationDictionary = {
     addressPlaceholder: string;
     blePrefix: string;
     httpSuffix: string;
-    noDevices: string;
   };
   connectSteps: {
     detecting: string;
@@ -217,5 +253,13 @@ export type TranslationDictionary = {
       one: string;
       other: string;
     };
+  };
+  notifications: {
+    title: string;
+    empty: string;
+    clearAll: string;
+    openLabel: string;
+    closeLabel: string;
+    removeLabel: string;
   };
 };

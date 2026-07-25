@@ -1,5 +1,5 @@
 #include <Arduino.h>
-#include <BLEDevice.h>
+#include <NimBLEDevice.h>
 
 #include <array>
 
@@ -44,6 +44,12 @@ static volatile bool shutdownRequested = false;
 static volatile uint32_t lastActivityMs = 0;
 static ConnectivityMode s_connectivityMode = ConnectivityMode::ColdBoot;
 static uint32_t s_modeStartMs = 0;
+
+// Awake-path button state (see handleButtonWhileAwake). `s_buttonArmed` marks a
+// press being measured; `s_awaitButtonRelease` blanks the pad after a press has
+// been classified so a still-held button cannot immediately re-fire.
+static bool s_buttonArmed = false;
+static bool s_awaitButtonRelease = false;
 
 void handleBleCommand(const String& command) {
     // Activity promotion: any command that reaches us means the app did
@@ -103,7 +109,7 @@ void handleBleCommand(const String& command) {
 
         case bleCommandParser::CommandType::TRANSFER_COMPLETE:
             LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command, requesting radio shutdown");
-            // Defer teardown to loop(): calling BLEDevice::deinit() here would free
+            // Defer teardown to loop(): calling NimBLEDevice::deinit() here would free
             // the BLE stack from inside its own GATT write callback (use-after-free).
             shutdownRequested = true;
             break;
@@ -127,6 +133,44 @@ void initLogger() {
 
     LOG_INFO(TAG_SYS, "Logger initialized");
 }
+
+#if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+// Classify the press that woke us from deep sleep. MUST run before any other
+// init — see the call site at the top of setup(). Two hazards this guards
+// against, both of which silently disabled photo capture:
+//
+//  1. The pad is still muxed to the RTC IO peripheral on wake. EXT1 arming
+//     (ext1_wakeup_prepare) calls rtc_gpio_init() on the button GPIO, and we
+//     keep ESP_PD_DOMAIN_RTC_PERIPH powered in configureExt1Wakeup() so that
+//     mux survives the sleep. While a pad is RTC-muxed its digital input path
+//     is disconnected and digitalRead() returns a constant LOW, which reads as
+//     an infinite hold — every wake would classify as Long and skip capture.
+//     Hand the pad back to the GPIO matrix before the first digitalRead().
+//  2. The button may already be released when we look. A short press lasts a
+//     few hundred ms; anything that runs after Serial/BLE/Wi-Fi/camera init is
+//     far too late to observe it. Released == Short by definition (a long
+//     press would still be held), and returning early is also what keeps us
+//     out of an endless poll loop: poll() never leaves Idle once begin(false)
+//     has left the state machine there.
+// NOLINTNEXTLINE(modernize-use-trailing-return-type)
+buttonPress::PressPhase classifyWakePress() {
+    rtc_gpio_deinit(BUTTON_GPIO);
+    pinMode(static_cast<int>(BUTTON_GPIO), INPUT_PULLUP);
+
+    if (digitalRead(static_cast<int>(BUTTON_GPIO)) != LOW) {
+        return buttonPress::PressPhase::Short;
+    }
+
+    buttonPress::begin(/*held=*/true);
+    buttonPress::PressPhase phase = buttonPress::PressPhase::Idle;
+    while (phase == buttonPress::PressPhase::Idle) {
+        delay(cfg::BUTTON_DEBOUNCE_MS);
+        phase = buttonPress::poll(digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW);
+    }
+    buttonPress::reset();
+    return phase;
+}
+#endif
 
 // Block until the shutter button is released (sustained HIGH). Without this we
 // re-arm EXT1 (ANY_LOW) and call esp_deep_sleep_start() while the button is
@@ -216,6 +260,24 @@ void enterDeepSleep() {
 
 // cppcheck-suppress unusedFunction
 void setup() {
+#if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+    // Deliberately ahead of initLogger(): the button is released long before
+    // Serial/BLE/Wi-Fi/camera init finishes, so classification has to happen
+    // first and the outcome is logged further down. Costs nothing on a cold
+    // boot and at most BUTTON_LONG_PRESS_MS on a held press.
+    const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    const bool ext1Wake = (cause == ESP_SLEEP_WAKEUP_EXT1);
+    const buttonPress::PressPhase wakePhase =
+        ext1Wake ? classifyWakePress() : buttonPress::PressPhase::Idle;
+    if (wakePhase == buttonPress::PressPhase::Long) {
+        // Anchor the advertising window on the threshold-crossing instant,
+        // which is *now* — classifyWakePress() returns the moment the 2 s
+        // threshold is crossed, while the button is still held. Subtracting
+        // the threshold means a 4 s hold still yields a full 120 s window.
+        s_modeStartMs = millis() - cfg::BUTTON_LONG_PRESS_MS;
+    }
+#endif
+
     initLogger();
 
     bleConnectivity::init();
@@ -261,27 +323,13 @@ void setup() {
         capturePhoto();
     }
 #else
-    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
-
-    if (cause == ESP_SLEEP_WAKEUP_EXT1) {
+    // `cause` / `wakePhase` were resolved at the top of setup(); acting on the
+    // classification is deferred to here so capturePhoto() runs after
+    // camera::init() and the logs land after initLogger().
+    if (ext1Wake) {
         LOG_INFO(TAG_SYS, "[BOOT] EXT1 wakeup, count=%ld", static_cast<long>(operationalBootCount));
-        // Classify the press. The button was LOW at the wake instant and is
-        // polled here (no ISR). We begin the timing reference at "now" and
-        // poll until the press is classified as Short (release before
-        // threshold) or Long (threshold crossed, still held). The 20 ms
-        // poll cadence matches the existing waitForButtonRelease() debounce.
-        buttonPress::begin(/*held=*/digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW);
-        buttonPress::PressPhase phase = buttonPress::PressPhase::Idle;
-        while (phase == buttonPress::PressPhase::Idle) {
-            phase = buttonPress::poll(digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW);
-            delay(cfg::BUTTON_DEBOUNCE_MS);
-        }
-        if (phase == buttonPress::PressPhase::Long) {
+        if (wakePhase == buttonPress::PressPhase::Long) {
             s_connectivityMode = ConnectivityMode::LongPressWindow;
-            // Window is measured from the 2 s threshold-crossing instant,
-            // not from release. Subtract the threshold so a 4 s hold leaves
-            // exactly 2 minutes of window, not 1:58.
-            s_modeStartMs = millis() - cfg::BUTTON_LONG_PRESS_MS;
             LOG_INFO(TAG_SYS,
                      "Long-press wake: BLE advertising window active "
                      "(%lu ms budget)",
@@ -291,7 +339,6 @@ void setup() {
             s_connectivityMode = ConnectivityMode::PhotoWake;
             capturePhoto();
         }
-        buttonPress::reset();
     } else {
         LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
         s_connectivityMode = ConnectivityMode::ColdBoot;
@@ -312,9 +359,74 @@ void setup() {
 #endif
 }
 
+#if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+// Serve the button while the device is awake. EXT1 only fires from deep sleep,
+// so without this the button is dead for the whole IDLE_TIMEOUT_MS window that
+// follows every wake — press #1 works, presses #2..n do nothing until the
+// device sleeps again.
+//
+// Non-blocking by construction: buttonPress::poll() is millis()-based, so
+// calling it once per loop() iteration keeps HTTP being served instead of
+// spinning like the wake-path classifier does.
+//   short press -> capture a photo
+//   long press  -> start BLE advertising if it isn't already running
+void handleButtonWhileAwake() {
+    const bool held = digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW;
+
+    if (s_awaitButtonRelease) {
+        s_awaitButtonRelease = held;
+        return;
+    }
+
+    if (!s_buttonArmed) {
+        if (!held) {
+            return;
+        }
+        buttonPress::begin(/*held=*/true);
+        s_buttonArmed = true;
+    }
+
+    const buttonPress::PressPhase phase = buttonPress::poll(held);
+    if (phase == buttonPress::PressPhase::Idle) {
+        return;  // still measuring
+    }
+
+    if (phase == buttonPress::PressPhase::Long) {
+        if (bleConnectivity::isAdvertising()) {
+            LOG_INFO(TAG_BLE, "Long press: BLE already advertising, nothing to do");
+        } else {
+            LOG_INFO(TAG_BLE, "Long press: starting BLE advertising");
+            bleConnectivity::startAdvertising();
+        }
+        // Re-anchor the window so the user gets a full budget from this press.
+        // Only meaningful in LongPressWindow mode; the ColdBoot / PhotoWake
+        // idle timeout is longer and must not be shortened by a long press.
+        if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
+            s_modeStartMs = millis();
+        }
+    } else {
+        LOG_INFO(TAG_SYS, "Short press: capturing photo");
+        capturePhoto();
+        // Same activity promotion handleBleCommand() applies: a deliberate
+        // capture is user activity, so it lifts the session out of the 2-min
+        // advertising window and onto the full idle timeout.
+        if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
+            s_connectivityMode = ConnectivityMode::PhotoWake;
+            LOG_INFO(TAG_SYS, "Short press during advertising window: promoting to full connectivity mode");
+        }
+    }
+
+    buttonPress::reset();
+    s_buttonArmed = false;
+    s_awaitButtonRelease = true;
+    lastActivityMs = millis();
+}
+#endif
+
 // cppcheck-suppress unusedFunction
 void loop() {
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+    handleButtonWhileAwake();
     httpServer::handleClient();
 
     if (shutdownRequested) {
@@ -323,7 +435,7 @@ void loop() {
         mdnsManager::stop();
         wifiManager::disconnect();
         bleConnectivity::stopAdvertising();
-        BLEDevice::deinit(true);
+        NimBLEDevice::deinit(true);
         LOG_INFO(TAG_BLE, "Radios shutdown complete");
         configureExt1Wakeup();
         enterDeepSleep();

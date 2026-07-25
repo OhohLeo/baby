@@ -2,7 +2,7 @@ export type Transport = 'bluetooth' | 'wifi';
 
 export type ConnectionPhase = 'idle' | 'detecting' | 'wifi' | 'done' | 'error';
 
-export type ConnectionState = 'connected' | 'disconnected';
+export type ConnectionState = 'connected' | 'disconnected' | 'connecting' | 'error';
 
 export interface Device {
   id: string;
@@ -14,6 +14,8 @@ export interface Device {
   connected: boolean;
   btState: ConnectionState;
   wifiState: ConnectionState;
+  /** BLE pairing state — drives BT-green/Wi-Fi-present iconography + LogsSection visibility. */
+  paired: boolean;
   mac?: string;
   /** Legacy numeric RSSI from BLE scan; prefer btRssi for display. */
   rssi?: number;

@@ -10,6 +10,20 @@ services:
         properties: [read]
         format: string
 
+  # Baby Control service — app↔device command/status + BLE log streaming.
+  # MTU note (NORMATIVE, see feature.md §2): before enabling log streaming the
+  # device negotiates the BLE MTU upward to a target of 512 and a MINIMUM of
+  # 256; the device REFUSES to start streaming if the negotiated MTU < 256.
+  # Max Log Stream notify fragment payload = min(negotiated_MTU, 512) - 3.
+  #
+  # SECURITY (NORMATIVE): this service requires NO link-layer security — no
+  # bonding, encryption, or authentication is requested by the device or the
+  # app. "Pairing" in the app's vocabulary (Device.paired) means an app-level
+  # GATT connect + discover, NOT BLE pairing/bonding. Any central in radio
+  # range can connect, subscribe to Log Stream, and read the device's logs, so
+  # log lines must not carry secrets (Wi-Fi passwords are never logged; see
+  # esp32-s3 Logger usage). Requiring encryption is tracked as follow-up work
+  # and would need a matching bonding flow on both app platforms.
   - name: Baby Control
     uuid: a1b2c3d4-1234-5678-9abc-def012345678
     characteristics:
@@ -18,7 +32,43 @@ services:
         properties: [write]
         format: string
 
+      # Status — device→app notifications. Free-form UTF-8 tokens, some with a
+      # `:`-separated argument: LINK_READY, PONG, CONNECTED:<mode>, ERROR_WIFI,
+      # IP_READY:<ip>, and LOG_REFUSED_MTU:<negotiated_mtu>. The app MUST ignore
+      # tokens it does not recognise.
+      #
+      # LOG_REFUSED_MTU:<negotiated_mtu> (NORMATIVE) — emitted when a START
+      # opcode is refused because the negotiated MTU is below the 256 minimum.
+      # Log Control is write-without-response-class and cannot NACK, so this is
+      # the ONLY signal that streaming did not start; without it the app shows a
+      # live stream over an empty view. Centrals that cannot raise their MTU
+      # (iOS/CoreBluetooth caps ATT MTU at 185) always take this path.
       - name: Status
         uuid: a1b2c3d4-1234-5678-9abc-def01234567a
+        properties: [notify]
+        format: string
+
+      # Log Control — app→device Start/Stop for log streaming (uint8 opcode).
+      # NORMATIVE opcodes (see feature.md §2): START = 0x01, STOP = 0x00.
+      # 0x02–0xFF = unknown opcode: device logs a WARNING and ignores (no NACK;
+      # writes are write-without-response-class). Idempotent semantics:
+      # START while streaming = no-op (no cursor reset, log INFO);
+      # STOP while idle = no-op (log INFO).
+      - name: Log Control
+        uuid: a1b2c3d4-1234-5678-9abc-def01234567b
+        properties: [write, write-without-response]
+        format: uint8
+
+      # Log Stream — device→app notification of UTF-8 log lines.
+      # NORMATIVE framing (see feature.md §2):
+      #  - exactly one complete JSON log line per notification, UTF-8,
+      #    terminated by a trailing '\n';
+      #  - no coalescing (one notify() per log line);
+      #  - max payload = min(negotiated_MTU, 512) - 3 bytes; a line exceeding
+      #    the cap is TRUNCATED and still '\n'-terminated (lossy, never corrupt);
+      #  - app reassembles by buffering until it sees '\n';
+      #  - app MUST support a buffered line length of 512 bytes.
+      - name: Log Stream
+        uuid: a1b2c3d4-1234-5678-9abc-def01234567c
         properties: [notify]
         format: string
