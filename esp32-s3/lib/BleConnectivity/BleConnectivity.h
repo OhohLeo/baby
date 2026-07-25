@@ -2,7 +2,7 @@
 #define BLE_CONNECTIVITY_H
 
 #include <Arduino.h>
-#include <BLEServer.h>
+#include <NimBLEDevice.h>
 
 #include <string>
 
@@ -20,7 +20,7 @@ void notifyStatus(const String& payload);
 void notifyConnected(const String& mode);
 void notifyErrorWifi();
 void notifyIpReady(const String& ip);
-BLECharacteristic* getCommandCharacteristic();
+NimBLECharacteristic* getCommandCharacteristic();
 
 using CommandCallback = void (*)(const String& command);
 void setCommandCallback(CommandCallback callback);

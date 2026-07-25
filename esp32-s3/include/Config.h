@@ -83,7 +83,7 @@ constexpr uint8_t BLE_LOG_OPCODE_STOP  = 0x00;
 constexpr uint8_t BLE_LOG_OPCODE_START = 0x01;
 
 // BLE MTU policy (per feature.md §2 / gatt-profile.yaml).
-//   target    : requested via BLEDevice::setMTU(...); max supported by Bluedroid.
+//   target    : requested via NimBLEDevice::setMTU(...); max supported by NimBLE.
 //   min       : below this, the device REFUSES to start streaming (WARNING).
 //   app_max   : the app MUST buffer up to this many bytes per log line.
 constexpr uint16_t BLE_MTU_TARGET         = 512;

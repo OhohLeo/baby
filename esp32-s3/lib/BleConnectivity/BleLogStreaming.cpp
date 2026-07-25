@@ -4,7 +4,7 @@
 #include "Logger.h"
 
 #include <Arduino.h>  // Serial.printf for the recursion-safe Serial-only sink
-#include <BLECharacteristic.h>
+#include <NimBLEDevice.h>
 #include <array>
 #include <atomic>
 #include <cstdarg>
@@ -25,11 +25,11 @@ namespace bleLogStreaming {
 static std::atomic<bool> s_bleStreaming{false};
 
 // Negotiated MTU cached on `ServerCallbacks::onConnect` /
-// `ServerCallbacks::onMtuChanged` (Bluedroid's
-// `BLEServer::getPeerMTU(connId)` + `param->mtu.mtu` respectively). The Log
-// Control START handler refuses streaming if this is < BLE_MTU_MIN_STREAMING
-// (256); the `log_ble_stream` task uses it to compute the per-notify fragment
-// cap `min(mtu, 512) - 3`.
+// `ServerCallbacks::onMTUChange` (NimBLE's
+// `NimBLEServer::getPeerMTU(connHandle)` + `onMTUChange(mtu, connInfo)`
+// respectively). The Log Control START handler refuses streaming if this is <
+// BLE_MTU_MIN_STREAMING (256); the `log_ble_stream` task uses it to compute the
+// per-notify fragment cap `min(mtu, 512) - 3`.
 static std::atomic<uint16_t> s_negotiatedMtu{0};
 
 // --- BLE log ring buffer (drop-oldest) --------------------------------------
@@ -51,9 +51,10 @@ static std::atomic<unsigned long> s_lastDropNotice{0};
 // --- Stream task side: char pointer + CCCD subscription flag ----------------
 // Cached at init() once `BleConnectivity::init()` has created the Log Stream
 // characteristic. The stream task reads it once per iteration. The atomic
-// `s_centralSubscribed` flips on/off from the `BLE2902` CCCD descriptor's
-// `onWrite` (Log Stream subscriptions are write events on CCCD).
-static BLECharacteristic* s_pLogStreamChar = nullptr;
+// `s_centralSubscribed` flips on/off from the
+// `NimBLECharacteristicCallbacks::onSubscribe` callback (Log Stream
+// subscriptions are write events on the auto-created 0x2902 CCCD).
+static NimBLECharacteristic* s_pLogStreamChar = nullptr;
 static std::atomic<bool> s_centralSubscribed{false};
 static TaskHandle_t s_streamTaskHandle = nullptr;
 
@@ -210,7 +211,7 @@ static void streamTask(void* /*arg*/) {
     // BLE teardown path (NOT done from this task itself).
 }
 
-void init(BLECharacteristic* pLogStreamChar) {
+void init(NimBLECharacteristic* pLogStreamChar) {
     // Idempotent — allocating the mutex once is the only allocation; head/tail
     // are zeroed on subsequent init() calls too.
     if (s_mutex == nullptr) {
@@ -386,7 +387,7 @@ unsigned long getDroppedLinesForTest() {
 
 void resetForTest() {
     // Lazily allocate the ring mutex so Unity host tests — which never call
-    // `bleLogStreaming::init(BLECharacteristic*)` (the device's firmware entry
+    // `bleLogStreaming::init(NimBLECharacteristic*)` (the device's firmware entry
     // would, but tests run their own `setup()`) — can still exercise enqueue /
     // drain paths without also spawning the `log_ble_stream` task. Idempotent:
     // main firmware init() has already created the mutex; this becomes a

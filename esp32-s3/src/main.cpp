@@ -1,5 +1,5 @@
 #include <Arduino.h>
-#include <BLEDevice.h>
+#include <NimBLEDevice.h>
 
 #include <array>
 
@@ -109,7 +109,7 @@ void handleBleCommand(const String& command) {
 
         case bleCommandParser::CommandType::TRANSFER_COMPLETE:
             LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command, requesting radio shutdown");
-            // Defer teardown to loop(): calling BLEDevice::deinit() here would free
+            // Defer teardown to loop(): calling NimBLEDevice::deinit() here would free
             // the BLE stack from inside its own GATT write callback (use-after-free).
             shutdownRequested = true;
             break;
@@ -435,7 +435,7 @@ void loop() {
         mdnsManager::stop();
         wifiManager::disconnect();
         bleConnectivity::stopAdvertising();
-        BLEDevice::deinit(true);
+        NimBLEDevice::deinit(true);
         LOG_INFO(TAG_BLE, "Radios shutdown complete");
         configureExt1Wakeup();
         enterDeepSleep();

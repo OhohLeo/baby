@@ -7,7 +7,7 @@
 // BLE log-streaming sink: Logger stays BLE-agnostic by calling a registered
 // function pointer (set via `logger::setBleLogSink`); the BleConnectivity lib
 // registers `bleLogStreaming::logStreamingEnqueue` at init. This avoids
-// importing `<BLEServer.h>` (and the whole ESP32 BLE Arduino framework
+// importing `<NimBLEDevice.h>` (and the whole NimBLE-Arduino framework
 // headers) into the Logger library compile path, which PlatformIO's library
 // dependency finder would not otherwise propagate to Logger.
 static void (*s_bleSinkOrNull)(const char*, size_t) = nullptr;

@@ -3,18 +3,13 @@
 #include "Config.h"
 #include "Logger.h"
 
-#include <BLEDevice.h>
-#include <BLEUtils.h>
-#include <BLE2902.h>
-#include <BLEDescriptor.h>
+#include <NimBLEDevice.h>
 
-#include <esp_gatts_api.h>  // esp_ble_gatts_cb_param_t (onMtuChanged payload)
-
-static BLEServer* pServer = nullptr;
-static BLECharacteristic* pCommandChar = nullptr;
-static BLECharacteristic* pStatusChar = nullptr;
-static BLECharacteristic* pLogControlChar = nullptr;
-static BLECharacteristic* pLogStreamChar = nullptr;
+static NimBLEServer* pServer = nullptr;
+static NimBLECharacteristic* pCommandChar = nullptr;
+static NimBLECharacteristic* pStatusChar = nullptr;
+static NimBLECharacteristic* pLogControlChar = nullptr;
+static NimBLECharacteristic* pLogStreamChar = nullptr;
 static bleConnectivity::CommandCallback commandCallback = nullptr;
 
 volatile bool linkReadyEmitted = false;
@@ -24,8 +19,8 @@ volatile bool linkReadyEmitted = false;
 static bool advertising = false;
 static bool advertisingConfigured = false;
 
-class CommandCallbackHandler : public BLECharacteristicCallbacks {
-    void onWrite(BLECharacteristic* pCharacteristic) override {
+class CommandCallbackHandler : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
         std::string value = pCharacteristic->getValue();
         LOG_INFO(TAG_BLE, "Command received: %s", value.c_str());
 
@@ -51,8 +46,8 @@ static CommandCallbackHandler commandHandler;
 // Log Control (a1b2c3d4-...567b) writes carry exactly one uint8 opcode.
 // Forward to bleLogStreaming for decode (idempotency + unknown opcode handling
 // per feature.md §2 / contracts/ble/gatt-profile.yaml).
-class LogControlCallbackHandler : public BLECharacteristicCallbacks {
-    void onWrite(BLECharacteristic* pCharacteristic) override {
+class LogControlCallbackHandler : public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
         std::string value = pCharacteristic->getValue();
         if (value.empty()) {
             LOG_WARNING(TAG_BLE, "Log Control write with empty payload ignored");
@@ -64,44 +59,40 @@ class LogControlCallbackHandler : public BLECharacteristicCallbacks {
 
 static LogControlCallbackHandler logControlHandler;
 
-class ServerCallbacks : public BLEServerCallbacks {
-    void onConnect(BLEServer* pServer) override {
+class ServerCallbacks : public NimBLEServerCallbacks {
+    void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo) override {
         linkReadyEmitted = false;
-        // Capture the post-connect peer MTU via Bluedroid's getPeerMTU(connId).
-        // The MTU exchange that finalizes the negotiated value arrives later
-        // (ESP_GATTS_MTU_EVT → onMtuChanged below); caching here too means a
-        // START opcode written immediately after connect sees the pre-exchange
-        // value (23) and is refused by the `mtu < BLE_MTU_MIN_STREAMING` guard
-        // rather than streaming 253-byte fragments into a 23-byte link.
+        // Capture the post-connect peer MTU. The MTU exchange that finalizes the
+        // negotiated value arrives later (onMTUChange below); caching here too
+        // means a START opcode written immediately after connect sees the
+        // pre-exchange value (23) and is refused by the
+        // `mtu < BLE_MTU_MIN_STREAMING` guard rather than streaming 253-byte
+        // fragments into a 23-byte link.
         //
-        // conn_id 0 is a VALID Bluedroid connection id (it is the one assigned
-        // to the first central), so it must not be treated as "no connection" —
+        // connHandle 0 is a VALID NimBLE connection handle (the one assigned to
+        // the first central), so it must not be treated as "no connection" —
         // query getPeerMTU unconditionally, and never seed the cache with the
         // 256 floor, which would itself pass the guard.
-        uint16_t connId = pServer->getConnId();
-        uint16_t mtu = pServer->getPeerMTU(connId);
+        uint16_t connHandle = connInfo.getConnHandle();
+        uint16_t mtu = pServer->getPeerMTU(connHandle);
         bleLogStreaming::onNegotiatedMtu(mtu);
-        LOG_INFO(TAG_BLE, "Central connected, MTU=%u (conn_id=%u)",
+        LOG_INFO(TAG_BLE, "Central connected, MTU=%u (conn_handle=%u)",
                  static_cast<unsigned int>(mtu),
-                 static_cast<unsigned int>(connId));
+                 static_cast<unsigned int>(connHandle));
     }
 
-    void onMtuChanged(BLEServer* /*pServer*/,
-                      esp_ble_gatts_cb_param_t* param) override {
+    void onMTUChange(uint16_t mtu, NimBLEConnInfo& connInfo) override {
         // Cache the negotiated MTU when the central/peripheral MTU exchange
-        // (triggered by BLEDevice::setMTU(512)) completes. This is the
+        // (triggered by NimBLEDevice::setMTU(512)) completes. This is the
         // canonical update point for the refuse-below-256 START guard and
         // for the per-notify fragment cap `min(MTU,512)-3`.
-        if (param == nullptr) {
-            return;
-        }
-        uint16_t mtu = param->mtu.mtu;
         bleLogStreaming::onNegotiatedMtu(mtu);
         LOG_INFO(TAG_BLE, "Negotiated MTU updated=%u",
                  static_cast<unsigned int>(mtu));
     }
 
-    void onDisconnect(BLEServer* pServer) override {
+    void onDisconnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo, int reason) override {
+        (void)reason;
         linkReadyEmitted = false;
         // Streaming teardown BEFORE the existing `startAdvertising()` so
         // (a) the producer (logger::log) stops enqueuing into a teardown-bound
@@ -112,7 +103,7 @@ class ServerCallbacks : public BLEServerCallbacks {
         // ring buffer.
         bleLogStreaming::onDisconnect();
         LOG_INFO(TAG_BLE, "Central disconnected, resuming advertising");
-        pServer->startAdvertising();
+        NimBLEDevice::getAdvertising()->start();
         // Keep isAdvertising() honest: this path restarts the advertiser
         // without going through bleConnectivity::startAdvertising().
         advertising = true;
@@ -121,62 +112,72 @@ class ServerCallbacks : public BLEServerCallbacks {
 
 static ServerCallbacks serverCallbacks;
 
-class StatusCccdCallbacks : public BLEDescriptorCallbacks {
-    void onWrite(BLEDescriptor* pDescriptor) override {
-        BLE2902* pCccd = static_cast<BLE2902*>(pDescriptor);
-        if (pCccd->getNotifications()) {
+// NimBLE auto-creates the 0x2902 CCCD for NOTIFY characteristics and fires
+// NimBLECharacteristicCallbacks::onSubscribe when a client writes the CCCD,
+// replacing the manual BLE2902 + BLEDescriptorCallbacks::onWrite path used
+// under Bluedroid. `subValue` bit 0 = notifications, bit 1 = indications;
+// enabling either counts as "central subscribed" for a NOTIFY-only char.
+class StatusCharCallbacks : public NimBLECharacteristicCallbacks {
+    void onSubscribe(NimBLECharacteristic* pCharacteristic,
+                     NimBLEConnInfo& connInfo,
+                     uint16_t subValue) override {
+        // Mirror the original Status CCCD handler: emit LINK_READY when the
+        // central enables notifications (Status is NOTIFY-only, so subValue
+        // bit 0 is the only one that can be set).
+        if (subValue != 0) {
             bleConnectivity::emitLinkReady();
         }
     }
 };
 
-static StatusCccdCallbacks statusCccdCallbacks;
+static StatusCharCallbacks statusCharCallbacks;
 
-// Log Stream CCCD callbacks: a central writing the CCCD's Client Characteristic
-// Configuration (enable/disable notifications) flips the
-// `bleLogStreaming::s_centralSubscribed` flag. The stream task gates `notify()`
-// on this flag so notifications never go into an unsubscribed peer.
-class LogStreamCccdCallbacks : public BLEDescriptorCallbacks {
-    void onWrite(BLEDescriptor* pDescriptor) override {
-        BLE2902* pCccd = static_cast<BLE2902*>(pDescriptor);
+// Log Stream CCCD subscription: the central writing the CCCD (enable/disable
+// notifications) flips the `bleLogStreaming::s_centralSubscribed` flag via
+// onSubscribe. The stream task gates `notify()` on this flag so notifications
+// never go into an unsubscribed peer.
+class LogStreamCharCallbacks : public NimBLECharacteristicCallbacks {
+    void onSubscribe(NimBLECharacteristic* pCharacteristic,
+                     NimBLEConnInfo& connInfo,
+                     uint16_t subValue) override {
         // bit 0 = notifications, bit 1 = indications; enabling either counts
         // as "central subscribed" for Log Stream's NOTIFY-only characteristic.
-        bool enabled =
-            (pCccd->getNotifications() != 0) || (pCccd->getIndications() != 0);
+        bool enabled = (subValue != 0);
         bleLogStreaming::onStreamCccdEnabled(enabled);
     }
 };
 
-static LogStreamCccdCallbacks logStreamCccdCallbacks;
+static LogStreamCharCallbacks logStreamCharCallbacks;
 
 namespace bleConnectivity {
 
 void init() {
-    BLEDevice::init(cfg::BLE_DEVICE_NAME);
+    NimBLEDevice::init(cfg::BLE_DEVICE_NAME);
     // Bump the negotiated MTU to the contract-pinned target (512) before
-    // createServer(). Bluedroid supports up to 512; the device later REFUSES to
+    // createServer(). NimBLE supports up to 512; the device later REFUSES to
     // start log streaming if the negotiated MTU drops below BLE_MTU_MIN_STREAMING
     // (256). See feature.md §2 / contracts/ble/gatt-profile.yaml.
-    BLEDevice::setMTU(cfg::BLE_MTU_TARGET);
+    NimBLEDevice::setMTU(cfg::BLE_MTU_TARGET);
 
-    pServer = BLEDevice::createServer();
+    pServer = NimBLEDevice::createServer();
     pServer->setCallbacks(&serverCallbacks);
 
-    BLEService* pBabyControl = pServer->createService(cfg::BLE_SERVICE_BABY_CONTROL);
+    NimBLEService* pBabyControl = pServer->createService(cfg::BLE_SERVICE_BABY_CONTROL);
 
     pCommandChar = pBabyControl->createCharacteristic(
         cfg::BLE_CHAR_COMMAND,
-        BLECharacteristic::PROPERTY_WRITE
+        NIMBLE_PROPERTY::WRITE
     );
     pCommandChar->setCallbacks(&commandHandler);
 
+    // Status — device→app notifications. NimBLE auto-creates the 0x2902 CCCD;
+    // the onSubscribe handler above emits LINK_READY when the central
+    // subscribes, mirroring the Bluedroid BLE2902 + descriptor-callback path.
     pStatusChar = pBabyControl->createCharacteristic(
         cfg::BLE_CHAR_STATUS,
-        BLECharacteristic::PROPERTY_NOTIFY
+        NIMBLE_PROPERTY::NOTIFY
     );
-    BLE2902* pCccd = new BLE2902();
-    pCccd->setCallbacks(&statusCccdCallbacks);
-    pStatusChar->addDescriptor(pCccd);
+    pStatusChar->setCallbacks(&statusCharCallbacks);
 
     // Log Control — app→device Start/Stop for log streaming (uint8 opcode).
     // Spec §4 / contracts/ble/gatt-profile.yaml defines the on-wire opcodes
@@ -184,39 +185,39 @@ void init() {
     // `onWrite` callback decoding those opcodes lives in
     // `bleLogStreaming::onLogControlWrite` (forwarded via
     // `LogControlCallbackHandler`).
-    // PROPERTY_WRITE_NR is required, not optional: feature.md §2 pins the
-    // opcode writes as write-without-response-class, and both app paths issue
-    // them that way (ble-plx `writeCharacteristicWithoutResponseForDevice`,
-    // Web Bluetooth `writeValueWithoutResponse`). Without the WRITE_NR bit the
-    // stack rejects those writes and START/STOP never reach the device.
-    // PROPERTY_WRITE stays advertised so a with-response client also works.
+    // WRITE_NR is required, not optional: feature.md §2 pins the opcode writes
+    // as write-without-response-class, and both app paths issue them that way
+    // (ble-plx `writeCharacteristicWithoutResponseForDevice`, Web Bluetooth
+    // `writeValueWithoutResponse`). Without the WRITE_NR bit the stack rejects
+    // those writes and START/STOP never reach the device. WRITE stays
+    // advertised so a with-response client also works.
     pLogControlChar = pBabyControl->createCharacteristic(
         cfg::BLE_CHAR_LOG_CONTROL,
-        BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR
     );
     pLogControlChar->setCallbacks(&logControlHandler);
 
-    // Log Stream — device→app notifications of UTF-8 log lines. A BLE2902
-    // CCCD is attached (mirrors pStatusChar); the CCCD `onWrite` flips the
+    // Log Stream — device→app notifications of UTF-8 log lines. NimBLE
+    // auto-creates the 0x2902 CCCD; the onSubscribe handler flips the
     // `bleLogStreaming::s_centralSubscribed` flag so the `log_ble_stream`
     // task gates `notify()` on subscription state.
     pLogStreamChar = pBabyControl->createCharacteristic(
         cfg::BLE_CHAR_LOG_STREAM,
-        BLECharacteristic::PROPERTY_NOTIFY
+        NIMBLE_PROPERTY::NOTIFY
     );
-    BLE2902* pLogStreamCccd = new BLE2902();
-    pLogStreamCccd->setCallbacks(&logStreamCccdCallbacks);
-    pLogStreamChar->addDescriptor(pLogStreamCccd);
+    pLogStreamChar->setCallbacks(&logStreamCharCallbacks);
 
-    BLEService* pDeviceInfo = pServer->createService("0000180a-0000-1000-8000-00805f9b34fb");
-    BLECharacteristic* pFirmwareRevision = pDeviceInfo->createCharacteristic(
+    NimBLEService* pDeviceInfo = pServer->createService("0000180a-0000-1000-8000-00805f9b34fb");
+    NimBLECharacteristic* pFirmwareRevision = pDeviceInfo->createCharacteristic(
         "00002a26-0000-1000-8000-00805f9b34fb",
-        BLECharacteristic::PROPERTY_READ
+        NIMBLE_PROPERTY::READ
     );
     pFirmwareRevision->setValue(cfg::FIRMWARE_REVISION);
 
-    pBabyControl->start();
-    pDeviceInfo->start();
+    // NimBLE 2.x auto-starts all services when the GATT server starts; the
+    // server itself is started lazily by `NimBLEAdvertising::start()` (called
+    // from bleConnectivity::startAdvertising()). The legacy explicit
+    // `pService->start()` calls are removed — they were a deprecated no-op.
 
     // Initialize BLE log streaming subsystem. `init(pLogStreamChar)` allocates
     // the BLE log ring mutex, zeroes the ring, caches the Log Stream
@@ -229,32 +230,35 @@ void init() {
     // Register the BLE log sink with the Logger so `logger::log()` enqueues
     // the same `json_line` payload Serial/SD emit when streaming is active.
     // Inverts the dependency so the Logger lib never needs to know about
-    // BLE headers (PlatformIO LDF would otherwise not propagate the ESP32
-    // BLE Arduino headers into the Logger library compile path).
+    // BLE headers (PlatformIO LDF would otherwise not propagate the NimBLE
+    // headers into the Logger library compile path).
     logger::setBleLogSink(&bleLogStreaming::logStreamingEnqueue);
 
     LOG_INFO(TAG_BLE, "BLE GATT server initialized");
 }
 
 void startAdvertising() {
-    BLEAdvertising* pAdvertising = BLEDevice::getAdvertising();
+    NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
     // The payload setup is additive — addServiceUUID() appends to the
     // advertisement data every call, so repeating it would grow the packet
     // past the 31-byte limit. Configure once, then only (re)start.
     if (!advertisingConfigured) {
         pAdvertising->addServiceUUID(cfg::BLE_SERVICE_BABY_CONTROL);
-        pAdvertising->setScanResponse(true);
-        pAdvertising->setMinPreferred(0x06);
-        pAdvertising->setMaxPreferred(0x12);
+        pAdvertising->enableScanResponse(true);
+        pAdvertising->setPreferredParams(0x06, 0x12);
+        // NimBLE 2.x no longer advertises the device name by default; set it
+        // explicitly so the app still sees "baby" in scan results (mirrors
+        // Bluedroid, which auto-advertised the init() name).
+        pAdvertising->setName(cfg::BLE_DEVICE_NAME);
         advertisingConfigured = true;
     }
-    BLEDevice::startAdvertising();
+    pAdvertising->start();
     advertising = true;
     LOG_INFO(TAG_BLE, "BLE advertising started");
 }
 
 void stopAdvertising() {
-    BLEDevice::getAdvertising()->stop();
+    NimBLEDevice::getAdvertising()->stop();
     advertising = false;
     LOG_INFO(TAG_BLE, "BLE advertising stopped");
 }
@@ -281,7 +285,7 @@ void notifyIpReady(const String& ip) {
     notifyStatus("IP_READY:" + ip);
 }
 
-BLECharacteristic* getCommandCharacteristic() {
+NimBLECharacteristic* getCommandCharacteristic() {
     return pCommandChar;
 }
 

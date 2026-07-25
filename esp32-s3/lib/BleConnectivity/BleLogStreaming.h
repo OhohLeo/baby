@@ -4,9 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 
-// Forward declaration — the impl TU pulls in the real BLECharacteristic
+// Forward declaration — the impl TU pulls in the real NimBLECharacteristic
 // header; users of this public API only carry the pointer around.
-class BLECharacteristic;
+class NimBLECharacteristic;
 
 // BLE log streaming subsystem.
 //
@@ -35,11 +35,13 @@ namespace bleLogStreaming {
 // zeroes head/tail + flags instead, see `onDisconnect()`).
 // `pLogStreamChar` must outlive the device's BLE GATT session (it is owned by
 // BleConnectivity::init()).
-void init(BLECharacteristic* pLogStreamChar);
+void init(NimBLECharacteristic* pLogStreamChar);
 
 // Mirrors the Log Stream CCCD's "central subscribed" state. The stream task
 // gates `notify()` on this flag so it never notifies an unsubscribed peer.
-// Calls from `BLEDescriptorCallbacks::onWrite` on the CCCD for Log Stream.
+// Calls from `NimBLECharacteristicCallbacks::onSubscribe` on the Log Stream
+// characteristic (which NimBLE fires when a client writes the auto-created
+// 0x2902 CCCD).
 void onStreamCccdEnabled(bool enabled);
 
 // Disconnect teardown (§3.b Disconnect semantics): flips streaming off, clears
