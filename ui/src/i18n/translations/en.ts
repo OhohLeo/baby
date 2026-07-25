@@ -94,7 +94,6 @@ const en = {
     addressPlaceholder: '192.168.1.x or host.local',
     blePrefix: 'BLE',
     httpSuffix: 'HTTP',
-    noDevices: 'No devices yet. Tap + to add one.',
   },
   connectSteps: {
     detecting: 'Detecting equipment',
@@ -218,7 +217,6 @@ export type TranslationDictionary = {
     addressPlaceholder: string;
     blePrefix: string;
     httpSuffix: string;
-    noDevices: string;
   };
   connectSteps: {
     detecting: string;

@@ -305,6 +305,7 @@ type WebDeviceEntry = {
   device: BluetoothDevice;
   server?: BluetoothRemoteGATTServer;
   chars: Map<string, BluetoothRemoteGATTCharacteristic>;
+  disconnectHooked?: boolean;
 };
 
 const webDevices = new Map<string, WebDeviceEntry>();
@@ -315,20 +316,61 @@ function peekChar(server: BluetoothRemoteGATTServer, service: string, characteri
   return server.getPrimaryService(service).then((svc) => svc.getCharacteristic(characteristic));
 }
 
+/**
+ * Drop our cached view of the link when the peripheral goes away.
+ *
+ * The device disconnects on its own — deep sleep, the 2-minute advertising
+ * window, the idle timeout — with no call from us. Web Bluetooth invalidates
+ * every service and characteristic object obtained over a GATT link the moment
+ * that link drops, but `entry.server` stayed truthy and `entry.chars` kept
+ * handing back dead objects, so the next call surfaced as
+ * "getPrimaryService ... GATT Server is disconnected". The native transport has
+ * no equivalent hole: ble-plx tracks connection state itself.
+ */
+function hookDisconnect(entry: WebDeviceEntry): void {
+  if (entry.disconnectHooked) {
+    return;
+  }
+  entry.disconnectHooked = true;
+  entry.device.addEventListener('gattserverdisconnected', () => {
+    entry.server = undefined;
+    entry.chars.clear();
+  });
+}
+
+/**
+ * Resolve a live GATT server, reconnecting if the link has dropped. Re-calling
+ * `gatt.connect()` needs no fresh user gesture once the device has been granted
+ * through the chooser, and every caller here is already behind one.
+ */
+async function ensureConnected(entry: WebDeviceEntry): Promise<BluetoothRemoteGATTServer> {
+  if (entry.server?.connected) {
+    return entry.server;
+  }
+  if (!entry.device.gatt) {
+    throw new Error('Selected device has no GATT server');
+  }
+  // Anything cached was obtained over the dead link and is now invalid.
+  entry.chars.clear();
+  hookDisconnect(entry);
+  entry.server = await entry.device.gatt.connect();
+  return entry.server;
+}
+
 async function getCharacteristic(
   entry: WebDeviceEntry,
   service: string,
   characteristic: string,
 ): Promise<BluetoothRemoteGATTCharacteristic> {
   const key = `${service}:${characteristic}`;
+  // Resolve the server first: a reconnect clears the cache, so reading it any
+  // earlier could return a characteristic bound to the previous link.
+  const server = await ensureConnected(entry);
   const cached = entry.chars.get(key);
   if (cached) {
     return cached;
   }
-  if (!entry.server) {
-    throw new Error('GATT server not connected');
-  }
-  const char = await peekChar(entry.server, service, characteristic);
+  const char = await peekChar(server, service, characteristic);
   entry.chars.set(key, char);
   return char;
 }
@@ -371,10 +413,7 @@ export async function connectWeb(deviceId: string): Promise<BluetoothDevice> {
   if (!entry) {
     throw new Error(`Unknown Web Bluetooth device: ${deviceId}`);
   }
-  if (!entry.device.gatt) {
-    throw new Error('Selected device has no GATT server');
-  }
-  entry.server = await entry.device.gatt.connect();
+  await ensureConnected(entry);
   return entry.device;
 }
 
@@ -391,7 +430,9 @@ export async function disconnectWeb(deviceId: string): Promise<void> {
 
 export async function readFirmwareRevisionWeb(deviceId: string): Promise<string> {
   const entry = webDevices.get(deviceId);
-  if (!entry?.server) {
+  // Only the absence of an entry means "never paired". A dropped link is
+  // recoverable and getCharacteristic reconnects through ensureConnected.
+  if (!entry) {
     throw new Error('Device not connected');
   }
   const char = await getCharacteristic(
@@ -405,7 +446,7 @@ export async function readFirmwareRevisionWeb(deviceId: string): Promise<string>
 
 export async function sendCommandWeb(deviceId: string, command: string): Promise<void> {
   const entry = webDevices.get(deviceId);
-  if (!entry?.server) {
+  if (!entry) {
     throw new Error('Device not connected');
   }
   const char = await getCharacteristic(
@@ -438,7 +479,7 @@ function subscribeNotificationWeb(
 
   void (async () => {
     const entry = webDevices.get(deviceId);
-    if (!entry?.server) {
+    if (!entry) {
       return;
     }
     try {
@@ -486,7 +527,7 @@ export function subscribeStatusWeb(
 // rejects it — a rejected opcode would otherwise silently never reach the device.
 async function writeLogControlWeb(deviceId: string, opcode: number): Promise<void> {
   const entry = webDevices.get(deviceId);
-  if (!entry?.server) {
+  if (!entry) {
     throw new Error('Device not connected');
   }
   const char = await getCharacteristic(

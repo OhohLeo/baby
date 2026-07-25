@@ -19,6 +19,11 @@ static bleConnectivity::CommandCallback commandCallback = nullptr;
 
 volatile bool linkReadyEmitted = false;
 
+// Advertiser state. `advertising` backs isAdvertising(); `advertisingConfigured`
+// makes the one-shot payload setup in startAdvertising() idempotent.
+static bool advertising = false;
+static bool advertisingConfigured = false;
+
 class CommandCallbackHandler : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic* pCharacteristic) override {
         std::string value = pCharacteristic->getValue();
@@ -108,6 +113,9 @@ class ServerCallbacks : public BLEServerCallbacks {
         bleLogStreaming::onDisconnect();
         LOG_INFO(TAG_BLE, "Central disconnected, resuming advertising");
         pServer->startAdvertising();
+        // Keep isAdvertising() honest: this path restarts the advertiser
+        // without going through bleConnectivity::startAdvertising().
+        advertising = true;
     }
 };
 
@@ -230,18 +238,28 @@ void init() {
 
 void startAdvertising() {
     BLEAdvertising* pAdvertising = BLEDevice::getAdvertising();
-    pAdvertising->addServiceUUID(cfg::BLE_SERVICE_BABY_CONTROL);
-    pAdvertising->setScanResponse(true);
-    pAdvertising->setMinPreferred(0x06);
-    pAdvertising->setMaxPreferred(0x12);
+    // The payload setup is additive — addServiceUUID() appends to the
+    // advertisement data every call, so repeating it would grow the packet
+    // past the 31-byte limit. Configure once, then only (re)start.
+    if (!advertisingConfigured) {
+        pAdvertising->addServiceUUID(cfg::BLE_SERVICE_BABY_CONTROL);
+        pAdvertising->setScanResponse(true);
+        pAdvertising->setMinPreferred(0x06);
+        pAdvertising->setMaxPreferred(0x12);
+        advertisingConfigured = true;
+    }
     BLEDevice::startAdvertising();
+    advertising = true;
     LOG_INFO(TAG_BLE, "BLE advertising started");
 }
 
 void stopAdvertising() {
     BLEDevice::getAdvertising()->stop();
+    advertising = false;
     LOG_INFO(TAG_BLE, "BLE advertising stopped");
 }
+
+bool isAdvertising() { return advertising; }
 
 void notifyStatus(const String& payload) {
     if (pStatusChar) {

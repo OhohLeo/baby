@@ -291,6 +291,33 @@ if (cause == ESP_SLEEP_WAKEUP_EXT1) {
 waitForButtonRelease();  // mandatory on BOTH paths; main.cpp:101-104 comment
 ```
 
+> **Correction (2026-07-25) — the block above shipped with a defect; do not
+> copy it verbatim.** As written it never captures a photo. Two reasons:
+>
+> 1. It `digitalRead()`s the button before any `pinMode()`. EXT1 arming leaves
+>    the pad muxed to the RTC IO peripheral (`configureExt1Wakeup()` keeps
+>    `ESP_PD_DOMAIN_RTC_PERIPH` powered, so the mux survives the sleep), and an
+>    RTC-muxed pad reads a constant LOW on the digital input path. Every wake
+>    therefore looked like an infinite hold and classified as `Long`. The pad
+>    must be handed back with `rtc_gpio_deinit()` + `pinMode(INPUT_PULLUP)`
+>    before the first read.
+> 2. It runs at the *end* of `setup()`, after `initLogger()` (≤2 s),
+>    `bleConnectivity::init()`, `wifiManager::autoReconnect()` (≤10 s) and
+>    `camera::init()`. A short press is long released by then, so
+>    `begin(/*held=*/false)` parks the state machine in `Idle`, `poll()` never
+>    leaves `Idle`, and the `while` loop spins forever.
+>
+> Corrected shape, implemented in `src/main.cpp`: classification moved into
+> `classifyWakePress()` called at the **top** of `setup()`, before
+> `initLogger()`; the pad is reclaimed first; an already-released button is
+> classified `Short`; `s_modeStartMs` is captured at the threshold crossing
+> inside that early block; and acting on the classification (`capturePhoto()` /
+> window setup) stays deferred to after `camera::init()`.
+>
+> Note that `tests/e2e/02_nominal_capture/test_short_press_still_captures.py`
+> cannot catch this — it runs under Wokwi, where the diverged branch below
+> compiles the classifier out entirely.
+
 The Wokwi sim branch at `main.cpp:221-229` is **left diverged**. The new
 behavior is gated by being inside the existing `#else`. The diverged Wokwi
 `while(true) { simulateDeepSleep(); capturePhoto(); }` loop keeps the old

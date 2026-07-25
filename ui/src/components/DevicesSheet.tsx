@@ -30,9 +30,11 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
   const { t: translate } = useLocale();
   const { height: windowHeight } = useWindowDimensions();
   const scrollMaxHeight = windowHeight * 0.88 - SHEET_CHROME_HEIGHT;
-  const { setSelectedDevice } = useDevicesPanel();
+  const { devices, setSelectedDevice } = useDevicesPanel();
   const [view, setView] = useState<'list' | 'add'>('list');
   const [snackbar, setSnackbar] = useState('');
+  // Empty list skips straight to add — no empty-state placeholder.
+  const effectiveView = devices.length === 0 ? 'add' : view;
 
   const handleClose = () => {
     setView('list');
@@ -76,9 +78,9 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
           <View style={[styles.handle, { backgroundColor: t.outline }]} />
           <View style={styles.sheetHeader}>
             <Text style={[styles.sheetTitle, { color: t.onSurface }]}>
-              {view === 'list' ? translate('nav.yourDevices') : translate('nav.addDevice')}
+              {effectiveView === 'list' ? translate('nav.yourDevices') : translate('nav.addDevice')}
             </Text>
-            {view === 'list' ? (
+            {effectiveView === 'list' ? (
               <Pressable
                 onPress={handleAddNew}
                 accessibilityLabel={translate('devicesSheet.addDeviceLabel')}
@@ -86,7 +88,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
               >
                 <Icon source={mapIcon('add')} size={20} color={t.primary} />
               </Pressable>
-            ) : (
+            ) : devices.length > 0 ? (
               <Pressable
                 onPress={handleBack}
                 accessibilityLabel={translate('nav.back')}
@@ -94,7 +96,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
               >
                 <Icon source={mapIcon('arrow_back')} size={20} color={t.onSurfaceVar} />
               </Pressable>
-            )}
+            ) : null}
           </View>
 
           <ScrollView
@@ -102,8 +104,12 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
           >
-            {view === 'list' && <DevicesList onSelect={handleSelect} onSnackbar={setSnackbar} />}
-            {view === 'add' && <DevicesAdd onDone={handleClose} onSnackbar={setSnackbar} />}
+            {effectiveView === 'list' && (
+              <DevicesList onSelect={handleSelect} onSnackbar={setSnackbar} />
+            )}
+            {effectiveView === 'add' && (
+              <DevicesAdd onDone={handleClose} onSnackbar={setSnackbar} />
+            )}
           </ScrollView>
         </View>
       </View>

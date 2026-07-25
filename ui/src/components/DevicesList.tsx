@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, StyleSheet, Pressable } from 'react-native';
-import { Text, Icon } from 'react-native-paper';
+import { Icon } from 'react-native-paper';
 import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
@@ -86,65 +86,53 @@ const DevicesList: React.FC<DevicesListProps> = ({ onSelect, onSnackbar }) => {
 
   return (
     <>
-      {devices.length > 0 ? (
-        devices.map((device) => (
-          <DeviceRow
-            key={device.id}
-            device={device}
-            selected={selectedDevice?.id === device.id}
-            onPress={() => onSelect(device)}
-            trailing={
-              <View style={styles.actionsRow}>
-                {device.connected ? (
-                  <Pressable
-                    onPress={() => handleDisconnect(device)}
-                    style={[styles.actionButton, { backgroundColor: t.surface2 }]}
-                    accessibilityLabel={translate('nav.disconnectDevice', {
-                      name: device.name,
-                    })}
-                  >
-                    <Icon source={mapIcon('link_off')} size={18} color={t.onSurfaceVar} />
-                  </Pressable>
-                ) : (
-                  <Pressable
-                    onPress={() => handleConnect(device)}
-                    style={[styles.actionButton, { backgroundColor: t.primaryCont }]}
-                    accessibilityLabel={translate('nav.connectDevice', {
-                      name: device.name,
-                    })}
-                  >
-                    <Icon source={mapIcon('power')} size={18} color={t.primary} />
-                  </Pressable>
-                )}
+      {devices.map((device) => (
+        <DeviceRow
+          key={device.id}
+          device={device}
+          selected={selectedDevice?.id === device.id}
+          onPress={() => onSelect(device)}
+          trailing={
+            <View style={styles.actionsRow}>
+              {device.connected ? (
                 <Pressable
-                  onPress={() => removeDevice(device.id)}
-                  style={[styles.actionButton, { backgroundColor: t.errorCont }]}
-                  accessibilityLabel={translate('nav.deleteDevice', {
+                  onPress={() => handleDisconnect(device)}
+                  style={[styles.actionButton, { backgroundColor: t.surface2 }]}
+                  accessibilityLabel={translate('nav.disconnectDevice', {
                     name: device.name,
                   })}
                 >
-                  <Icon source={mapIcon('delete')} size={18} color={t.error} />
+                  <Icon source={mapIcon('link_off')} size={18} color={t.onSurfaceVar} />
                 </Pressable>
-              </View>
-            }
-          />
-        ))
-      ) : (
-        <Text style={[styles.emptyHint, { color: t.onSurfaceVar }]}>
-          {translate('devicesSheet.noDevices')}
-        </Text>
-      )}
+              ) : (
+                <Pressable
+                  onPress={() => handleConnect(device)}
+                  style={[styles.actionButton, { backgroundColor: t.primaryCont }]}
+                  accessibilityLabel={translate('nav.connectDevice', {
+                    name: device.name,
+                  })}
+                >
+                  <Icon source={mapIcon('power')} size={18} color={t.primary} />
+                </Pressable>
+              )}
+              <Pressable
+                onPress={() => removeDevice(device.id)}
+                style={[styles.actionButton, { backgroundColor: t.errorCont }]}
+                accessibilityLabel={translate('nav.deleteDevice', {
+                  name: device.name,
+                })}
+              >
+                <Icon source={mapIcon('delete')} size={18} color={t.error} />
+              </Pressable>
+            </View>
+          }
+        />
+      ))}
     </>
   );
 };
 
 const styles = StyleSheet.create({
-  emptyHint: {
-    fontSize: 14,
-    lineHeight: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
   actionsRow: {
     flexDirection: 'row',
     gap: 8,

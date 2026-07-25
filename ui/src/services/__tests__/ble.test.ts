@@ -142,5 +142,116 @@ describe('ble service: subscribeStatusTokens', () => {
   });
 });
 
+describe('ble service: Web Bluetooth link recovery', () => {
+  // Regression: the peripheral drops the GATT link on its own (deep sleep, idle
+  // timeout). The web transport kept a stale `server` and a cache of
+  // characteristics bound to the dead link, so starting the log stream threw
+  // "Failed to execute 'getPrimaryService' ... GATT Server is disconnected".
+  function makeFakeDevice() {
+    const listeners: (() => void)[] = [];
+    const characteristic = {
+      writeValueWithoutResponse: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = { getCharacteristic: jest.fn().mockResolvedValue(characteristic) };
+    const getPrimaryService = jest.fn(async () => {
+      if (!gatt.connected) {
+        throw new Error("Failed to execute 'getPrimaryService': GATT Server is disconnected.");
+      }
+      return service;
+    });
+    // Annotated explicitly: `connect` resolves to `gatt` itself, which TS cannot
+    // infer from a self-referential initializer.
+    const gatt: {
+      connected: boolean;
+      getPrimaryService: jest.Mock;
+      connect: jest.Mock;
+      disconnect: jest.Mock;
+    } = {
+      connected: false,
+      getPrimaryService,
+      connect: jest.fn(async () => {
+        gatt.connected = true;
+        return gatt;
+      }),
+      disconnect: jest.fn(() => {
+        gatt.connected = false;
+      }),
+    };
+    const device = {
+      id: 'web-device-1',
+      name: 'baby',
+      gatt,
+      addEventListener: jest.fn((_type: string, listener: () => void) => {
+        listeners.push(listener);
+      }),
+    };
+    // Simulate the peripheral dropping the link: flip the flag and fire the
+    // event the browser would fire.
+    const dropLink = () => {
+      gatt.connected = false;
+      listeners.forEach((l) => l());
+    };
+    return { device, gatt, getPrimaryService, characteristic, dropLink };
+  }
+
+  async function pickDevice(fake: ReturnType<typeof makeFakeDevice>) {
+    (globalThis as unknown as { navigator: unknown }).navigator = {
+      bluetooth: { requestDevice: jest.fn().mockResolvedValue(fake.device) },
+    };
+    await ble.startScanWeb(jest.fn());
+  }
+
+  it('starts the log stream after the link dropped before any characteristic was resolved', async () => {
+    // The reported failure exactly: pair, the device sleeps, then the user hits
+    // Start. The cache is empty, so this went straight to getPrimaryService on a
+    // dead server and threw.
+    const fake = makeFakeDevice();
+    await pickDevice(fake);
+
+    await ble.connectWeb('web-device-1');
+    fake.dropLink();
+
+    await expect(ble.startLogStreamingWeb('web-device-1')).resolves.toBeUndefined();
+    expect(fake.gatt.connect).toHaveBeenCalledTimes(2);
+    expect(fake.characteristic.writeValueWithoutResponse).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconnects and re-resolves the characteristic after the link drops', async () => {
+    const fake = makeFakeDevice();
+    await pickDevice(fake);
+
+    await ble.connectWeb('web-device-1');
+    expect(fake.gatt.connect).toHaveBeenCalledTimes(1);
+
+    // Warm the characteristic cache over the live link.
+    await ble.startLogStreamingWeb('web-device-1');
+    expect(fake.getPrimaryService).toHaveBeenCalledTimes(1);
+
+    fake.dropLink();
+
+    // Previously this threw; it must now reconnect and resolve a fresh
+    // characteristic rather than reuse the one bound to the dead link.
+    await expect(ble.startLogStreamingWeb('web-device-1')).resolves.toBeUndefined();
+    expect(fake.gatt.connect).toHaveBeenCalledTimes(2);
+    expect(fake.getPrimaryService).toHaveBeenCalledTimes(2);
+    expect(fake.characteristic.writeValueWithoutResponse).toHaveBeenCalledTimes(2);
+  });
+
+  it('registers the gattserverdisconnected listener exactly once', async () => {
+    const fake = makeFakeDevice();
+    await pickDevice(fake);
+
+    await ble.connectWeb('web-device-1');
+    fake.dropLink();
+    await ble.connectWeb('web-device-1');
+
+    expect(fake.device.addEventListener).toHaveBeenCalledTimes(1);
+    expect(fake.device.addEventListener).toHaveBeenCalledWith(
+      'gattserverdisconnected',
+      expect.any(Function),
+    );
+  });
+});
+
 // keep BleManager referenced so the mocked constructor path is covered
 void BleManager;

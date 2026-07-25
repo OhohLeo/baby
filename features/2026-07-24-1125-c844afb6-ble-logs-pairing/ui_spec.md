@@ -1,4 +1,4 @@
----
+v---
 spec: ui
 id: 2026-07-24-1125-c844afb6-ble-logs-pairing
 status: agreed
