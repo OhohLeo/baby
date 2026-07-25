@@ -2,6 +2,7 @@
 #include <unity.h>
 #include "BleCommandParser.h"
 #include "BleConnectivity.h"
+#include "BleLogStreaming.h"
 #include "Config.h"
 
 #include <cstddef>
@@ -105,77 +106,77 @@ void testLinkReadyNotReEmittedOnResubscribe() {
 // the real START path with a contract-passing MTU (512). Tests that probe the
 // refuse-below-256 guard set their own MTU first.
 static void startStreamingForTest() {
-    bleConnectivity::resetLogStreamingForTest();
-    bleConnectivity::setNegotiatedMtuForTest(cfg::BLE_MTU_TARGET);
-    TEST_ASSERT_FALSE(bleConnectivity::isLogStreaming());
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
-    TEST_ASSERT_TRUE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::resetForTest();
+    bleLogStreaming::setNegotiatedMtuForTest(cfg::BLE_MTU_TARGET);
+    TEST_ASSERT_FALSE(bleLogStreaming::isLogStreaming());
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
+    TEST_ASSERT_TRUE(bleLogStreaming::isLogStreaming());
 }
 
 void testLogControlDecodeStartStop() {
-    bleConnectivity::resetLogStreamingForTest();
-    bleConnectivity::setNegotiatedMtuForTest(cfg::BLE_MTU_TARGET);
+    bleLogStreaming::resetForTest();
+    bleLogStreaming::setNegotiatedMtuForTest(cfg::BLE_MTU_TARGET);
 
-    TEST_ASSERT_FALSE(bleConnectivity::isLogStreaming());
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
-    TEST_ASSERT_TRUE(bleConnectivity::isLogStreaming());
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_STOP);
-    TEST_ASSERT_FALSE(bleConnectivity::isLogStreaming());
+    TEST_ASSERT_FALSE(bleLogStreaming::isLogStreaming());
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
+    TEST_ASSERT_TRUE(bleLogStreaming::isLogStreaming());
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_STOP);
+    TEST_ASSERT_FALSE(bleLogStreaming::isLogStreaming());
 }
 
 void testLogControlIdempotentStartWhileStreaming() {
     startStreamingForTest();
     // 2nd START while streaming: idempotent no-op (no cursor reset observable)
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
-    TEST_ASSERT_TRUE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
+    TEST_ASSERT_TRUE(bleLogStreaming::isLogStreaming());
     // Still streaming after the dup; a STOP toggles it off cleanly.
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_STOP);
-    TEST_ASSERT_FALSE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_STOP);
+    TEST_ASSERT_FALSE(bleLogStreaming::isLogStreaming());
 }
 
 void testLogControlIdempotentStopWhileIdle() {
-    bleConnectivity::resetLogStreamingForTest();
-    TEST_ASSERT_FALSE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::resetForTest();
+    TEST_ASSERT_FALSE(bleLogStreaming::isLogStreaming());
     // STOP while idle: idempotent no-op.
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_STOP);
-    TEST_ASSERT_FALSE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_STOP);
+    TEST_ASSERT_FALSE(bleLogStreaming::isLogStreaming());
 }
 
 void testLogControlUnknownOpcodeIgnored() {
     startStreamingForTest();
     // An unknown opcode (0x02..0xFF) is logged WARNING and ignored — state
     // stays streaming-on. Covers mid-range 0x42 and boundary 0xFF.
-    bleConnectivity::onLogControlWrite(0x42);
-    TEST_ASSERT_TRUE(bleConnectivity::isLogStreaming());
-    bleConnectivity::onLogControlWrite(0xFF);
-    TEST_ASSERT_TRUE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::onLogControlWrite(0x42);
+    TEST_ASSERT_TRUE(bleLogStreaming::isLogStreaming());
+    bleLogStreaming::onLogControlWrite(0xFF);
+    TEST_ASSERT_TRUE(bleLogStreaming::isLogStreaming());
     // 0x00 — legitimate STOP — flips state; sanity that we did not lose the
     // path between the unknown-opcode branches.
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_STOP);
-    TEST_ASSERT_FALSE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_STOP);
+    TEST_ASSERT_FALSE(bleLogStreaming::isLogStreaming());
 }
 
 void testLogControlRefuseBelowMtu256() {
-    bleConnectivity::resetLogStreamingForTest();
+    bleLogStreaming::resetForTest();
     // MTU floor per contracts/ble/gatt-profile.yaml service-level comment:
     // device REFUSES to start streaming if negotiated MTU < 256.
-    bleConnectivity::setNegotiatedMtuForTest(200);
-    TEST_ASSERT_EQUAL(200, bleConnectivity::getNegotiatedMtuForTest());
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
-    TEST_ASSERT_FALSE(bleConnectivity::isLogStreaming());  // refused.
+    bleLogStreaming::setNegotiatedMtuForTest(200);
+    TEST_ASSERT_EQUAL(200, bleLogStreaming::getNegotiatedMtuForTest());
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
+    TEST_ASSERT_FALSE(bleLogStreaming::isLogStreaming());  // refused.
 
     // And the floor is exclusive: setting exactly 256 still allows streaming —
     // the guard is `< 256`, not `<= 256`.
-    bleConnectivity::setNegotiatedMtuForTest(cfg::BLE_MTU_MIN_STREAMING);
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
-    TEST_ASSERT_TRUE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::setNegotiatedMtuForTest(cfg::BLE_MTU_MIN_STREAMING);
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
+    TEST_ASSERT_TRUE(bleLogStreaming::isLogStreaming());
 }
 
 void testLogRingBufferEnqueueDropOldest() {
-    bleConnectivity::resetLogStreamingForTest();
-    bleConnectivity::setNegotiatedMtuForTest(cfg::BLE_MTU_TARGET);
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
-    TEST_ASSERT_TRUE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::resetForTest();
+    bleLogStreaming::setNegotiatedMtuForTest(cfg::BLE_MTU_TARGET);
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
+    TEST_ASSERT_TRUE(bleLogStreaming::isLogStreaming());
 
     // Each enqueue is 100 bytes; free ring at empty = 4095 B. After ~41 calls
     // the buffer (~4095 bytes) overflows and the drop-oldest eviction advances
@@ -183,28 +184,61 @@ void testLogRingBufferEnqueueDropOldest() {
     char payload[100];
     memset(payload, 'x', sizeof(payload));
     for (size_t i = 0; i < 50; ++i) {
-        bleConnectivity::logStreamingEnqueue(payload, sizeof(payload));
+        bleLogStreaming::logStreamingEnqueue(payload, sizeof(payload));
     }
-    TEST_ASSERT_GREATER_THAN(0u, bleConnectivity::getDroppedLinesForTest());
+    TEST_ASSERT_GREATER_THAN(0u, bleLogStreaming::getDroppedLinesForTest());
+}
+
+void testLogRingBufferEvictionIsLineAligned() {
+    bleLogStreaming::resetForTest();
+    bleLogStreaming::setNegotiatedMtuForTest(cfg::BLE_MTU_TARGET);
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
+
+    // Fill past the 4096 B ring with identifiable, newline-terminated lines so
+    // eviction has to run. Each line is 100 B: 'A'..'Z' repeated + '\n'.
+    char line[100];
+    for (size_t i = 0; i < 60; ++i) {
+        memset(line, static_cast<char>('A' + (i % 26)), sizeof(line) - 1);
+        line[sizeof(line) - 1] = '\n';
+        bleLogStreaming::logStreamingEnqueue(line, sizeof(line));
+    }
+    TEST_ASSERT_GREATER_THAN(0u, bleLogStreaming::getDroppedLinesForTest());
+
+    // Every surviving line must be whole: the contract is lossy, never corrupt
+    // (gatt-profile.yaml Log Stream), so eviction may drop whole lines but must
+    // never leave a headless fragment that drains as a "complete" line.
+    char out[600];
+    size_t written = 0;
+    size_t drained = 0;
+    while (bleLogStreaming::drainOneLogLineForTest(out, sizeof(out), &written)) {
+        TEST_ASSERT_EQUAL(100, static_cast<int>(written));
+        TEST_ASSERT_EQUAL('\n', out[written - 1]);
+        // All content bytes of a whole line are the same character.
+        for (size_t i = 1; i + 1 < written; ++i) {
+            TEST_ASSERT_EQUAL(out[0], out[i]);
+        }
+        drained++;
+    }
+    TEST_ASSERT_GREATER_THAN(0u, drained);
 }
 
 void testLogStreamTruncateNewlineCap() {
-    bleConnectivity::resetLogStreamingForTest();
-    bleConnectivity::setNegotiatedMtuForTest(cfg::BLE_MTU_TARGET);  // 512
-    bleConnectivity::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
-    TEST_ASSERT_TRUE(bleConnectivity::isLogStreaming());
+    bleLogStreaming::resetForTest();
+    bleLogStreaming::setNegotiatedMtuForTest(cfg::BLE_MTU_TARGET);  // 512
+    bleLogStreaming::onLogControlWrite(cfg::BLE_LOG_OPCODE_START);
+    TEST_ASSERT_TRUE(bleLogStreaming::isLogStreaming());
 
     // Enqueue a single 800-byte content line + trailing '\n' — well over the
     // contract cap of `min(MTU, 512) - 3` = 509 bytes total.
     char bigLine[801];
     memset(bigLine, 'x', 800);
     bigLine[800] = '\n';
-    bleConnectivity::logStreamingEnqueue(bigLine, sizeof(bigLine));
+    bleLogStreaming::logStreamingEnqueue(bigLine, sizeof(bigLine));
 
     char out[600];
     std::memset(out, 0, sizeof(out));
     size_t written = 0;
-    bool ok = bleConnectivity::drainOneLogLineForTest(out, sizeof(out), &written);
+    bool ok = bleLogStreaming::drainOneLogLineForTest(out, sizeof(out), &written);
     TEST_ASSERT_TRUE(ok);
     // Cap = min(MTU, 512) - 3 = 512 - 3 = 509 bytes.
     TEST_ASSERT_EQUAL(509, static_cast<int>(written));
@@ -241,6 +275,7 @@ void setup() {
     RUN_TEST(testLogControlUnknownOpcodeIgnored);
     RUN_TEST(testLogControlRefuseBelowMtu256);
     RUN_TEST(testLogRingBufferEnqueueDropOldest);
+    RUN_TEST(testLogRingBufferEvictionIsLineAligned);
     RUN_TEST(testLogStreamTruncateNewlineCap);
     UNITY_END();
 }

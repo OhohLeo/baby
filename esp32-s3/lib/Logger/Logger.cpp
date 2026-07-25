@@ -283,7 +283,7 @@ void shutdown() {
         }
     }
 
-// Drain whatever remains in the ring buffer to SD. flush() moves at most
+    // Drain whatever remains in the ring buffer to SD. flush() moves at most
     // ~1 KB per call, so loop until empty (bounded to avoid spinning if a
     // write keeps failing).
     if (s_sd_ready && s_ring_buffer.mutex) {

@@ -30,6 +30,13 @@ export function useDevices() {
               name: device.name ?? 'ESP32',
               transport: device.transport ?? 'bluetooth',
               ...device,
+              // Link state is per-session: a stored device is just a remembered
+              // entry, and no BLE pairing or Wi-Fi link survives a relaunch.
+              // Persisting it would show a paired device with nothing behind it.
+              paired: false,
+              connected: false,
+              btState: 'disconnected',
+              wifiState: 'disconnected',
             }),
           );
           setDevices(normalized);

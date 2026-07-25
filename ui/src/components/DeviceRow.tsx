@@ -21,7 +21,13 @@ const DeviceRow: React.FC<DeviceRowProps> = ({ device, selected, onPress, traili
       onPress={onPress}
       style={[styles.row, { backgroundColor: selected ? t.surface1 : 'transparent' }]}
     >
-      <ConnectionIcons paired={device.paired} size={18} gap={6} />
+      <ConnectionIcons
+        paired={device.paired}
+        btState={device.btState}
+        wifiState={device.wifiState}
+        size={18}
+        gap={6}
+      />
       <Text style={[styles.name, { color: t.onSurface }]} numberOfLines={1}>
         {device.short}
       </Text>

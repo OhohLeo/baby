@@ -95,6 +95,13 @@ constexpr uint16_t BLE_LOG_APP_BUFFER_MAX = 512;
 // task. Sized in bytes.
 constexpr size_t LOG_BLE_RING_BUFFER_SIZE = 4096;
 
+// `log_ble_stream` task pacing. The task sleeps IDLE_DELAY_MS whenever there is
+// nothing to send (streaming off, no subscriber, or an empty ring) and drains up
+// to BATCH_MAX lines per wakeup otherwise, so a burst is not rate-limited to one
+// notify per tick (which would overflow the ring and force drop-oldest eviction).
+constexpr uint32_t BLE_LOG_STREAM_IDLE_DELAY_MS = 50;
+constexpr size_t BLE_LOG_STREAM_BATCH_MAX = 8;
+
 constexpr char FIRMWARE_REVISION[] = "baby-fw-1.0.0";
 
 constexpr char BLE_PAYLOAD_LINK_READY[] = "LINK_READY";

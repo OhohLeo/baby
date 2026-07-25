@@ -11,14 +11,9 @@ import type {
   BluetoothRemoteGATTCharacteristic,
   BluetoothRemoteGATTServer,
 } from '@/types/web-bluetooth';
-import { LogLineReassembler, parseLogLine } from '@/types/log-line';
+import { LogLineReassembler } from '@/types/log-line';
 
 let manager: BleManager | null = null;
-
-// Cache of devices successfully brought up by `pairDevice` (native). Lets the
-// log-stream helpers read `device.mtu` and lets teardown check liveness without
-// a re-connect. Cleared on `disconnect`.
-const connectedDevices = new Map<string, Device>();
 
 type OnDeviceFound = (device: Device) => void;
 
@@ -117,7 +112,6 @@ export async function disconnect(deviceId: string): Promise<void> {
     return disconnectWeb(deviceId);
   }
   const mgr = initialize();
-  connectedDevices.delete(deviceId);
   await mgr.cancelDeviceConnection(deviceId);
 }
 
@@ -200,12 +194,35 @@ function opcodeToBase64(opcode: number): string {
   return btoa(String.fromCharCode(opcode));
 }
 
+/** Decode a base64 notification payload (ble-plx) into its raw bytes. */
+function base64ToBytes(payload: string): Uint8Array {
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/** Write one Log Control opcode (native). Shared by start/stop. */
+async function writeLogControl(deviceId: string, opcode: number): Promise<void> {
+  const mgr = initialize();
+  await mgr.writeCharacteristicWithoutResponseForDevice(
+    deviceId,
+    BLE_UUIDS.BABY_CONTROL_SERVICE,
+    BLE_UUIDS.LOG_CONTROL_CHARACTERISTIC,
+    opcodeToBase64(opcode),
+  );
+}
+
 /**
- * Lightweight BLE pairing — replaces the legacy HTTP `fetchHealth` connect path.
- * Connects, discovers services/characteristics and (Android-only) requests an
- * MTU of 512 as a fallback; the device is responsible for negotiating MTU per
- * feature.md §2. The connected `Device` is cached so the log-stream helpers can
- * read `device.mtu` and the teardown can check liveness.
+ * Lightweight BLE pairing for the BLE transport — the Wi-Fi transports keep the
+ * HTTP reachability check. Connects, discovers services/characteristics and
+ * (Android-only) requests an MTU of 512 as a fallback; the device is responsible
+ * for negotiating MTU per feature.md §2.
+ *
+ * NOTE: this is a GATT connect, NOT BLE bonding — no link-layer security is
+ * established (see the SECURITY note in contracts/ble/gatt-profile.yaml).
  */
 export async function pairDevice(deviceId: string): Promise<Device> {
   if (Platform.OS === 'web') {
@@ -222,7 +239,6 @@ export async function pairDevice(deviceId: string): Promise<Device> {
       // The device negotiates MTU independently; treat a refusal as a no-op.
     }
   }
-  connectedDevices.set(deviceId, device);
   return device;
 }
 
@@ -231,13 +247,7 @@ export async function startLogStreaming(deviceId: string): Promise<void> {
   if (Platform.OS === 'web') {
     return startLogStreamingWeb(deviceId);
   }
-  const mgr = initialize();
-  await mgr.writeCharacteristicWithoutResponseForDevice(
-    deviceId,
-    BLE_UUIDS.BABY_CONTROL_SERVICE,
-    BLE_UUIDS.LOG_CONTROL_CHARACTERISTIC,
-    opcodeToBase64(BLE_LOG_OPCODES.START),
-  );
+  return writeLogControl(deviceId, BLE_LOG_OPCODES.START);
 }
 
 /** Halt streaming: write STOP (0x00) to the Log Control characteristic. */
@@ -245,21 +255,15 @@ export async function stopLogStreaming(deviceId: string): Promise<void> {
   if (Platform.OS === 'web') {
     return stopLogStreamingWeb(deviceId);
   }
-  const mgr = initialize();
-  await mgr.writeCharacteristicWithoutResponseForDevice(
-    deviceId,
-    BLE_UUIDS.BABY_CONTROL_SERVICE,
-    BLE_UUIDS.LOG_CONTROL_CHARACTERISTIC,
-    opcodeToBase64(BLE_LOG_OPCODES.STOP),
-  );
+  return writeLogControl(deviceId, BLE_LOG_OPCODES.STOP);
 }
 
 /**
- * Subscribe to Log Stream notifications and emit one reassembled UTF-8 log line
- * per notification (trailing '\n' stripped, truncated at the cap). One
- * `LogLineReassembler` per subscription buffers any partial fragments across the
- * notification callback. Returns a `Subscription` whose `remove()` halts
- * notifications.
+ * Subscribe to Log Stream notifications and emit each reassembled UTF-8 log line
+ * (trailing '\n' stripped, truncated at the byte cap). One `LogLineReassembler`
+ * per subscription buffers partial fragments across notifications; the same
+ * reassembler backs the Web path, so both transports decode identically.
+ * Returns a `Subscription` whose `remove()` halts notifications.
  */
 export function subscribeLogStream(deviceId: string, onLine: (line: string) => void): Subscription {
   if (Platform.OS === 'web') {
@@ -277,10 +281,7 @@ export function subscribeLogStream(deviceId: string, onLine: (line: string) => v
         return;
       }
       if (characteristic?.value) {
-        const line = reassembler.push(atob(characteristic.value));
-        if (line !== null) {
-          onLine(line);
-        }
+        reassembler.push(base64ToBytes(characteristic.value)).forEach(onLine);
       }
     },
   );
@@ -478,8 +479,11 @@ export function subscribeStatusWeb(
   );
 }
 
-// Shared helper for the two Log Control opcode writes (write-without-response
-// class, falling back to `writeValue` when the browser omits the optional API).
+// Shared helper for the two Log Control opcode writes. The characteristic
+// advertises both write classes (gatt-profile.yaml), so prefer the
+// write-without-response form the contract pins and fall back to the
+// with-response form when the browser omits the optional API or the peripheral
+// rejects it — a rejected opcode would otherwise silently never reach the device.
 async function writeLogControlWeb(deviceId: string, opcode: number): Promise<void> {
   const entry = webDevices.get(deviceId);
   if (!entry?.server) {
@@ -490,8 +494,17 @@ async function writeLogControlWeb(deviceId: string, opcode: number): Promise<voi
     BLE_UUIDS.BABY_CONTROL_SERVICE,
     BLE_UUIDS.LOG_CONTROL_CHARACTERISTIC,
   );
-  const write = char.writeValueWithoutResponse ?? char.writeValue.bind(char);
-  await write(new Uint8Array([opcode]));
+  const payload = new Uint8Array([opcode]);
+  if (char.writeValueWithoutResponse) {
+    try {
+      await char.writeValueWithoutResponse(payload);
+      return;
+    } catch (err) {
+      console.warn('Log Control write-without-response rejected, retrying:', err);
+    }
+  }
+  const write = char.writeValueWithResponse ?? char.writeValue;
+  await write.call(char, payload);
 }
 
 export function startLogStreamingWeb(deviceId: string): Promise<void> {
@@ -506,11 +519,17 @@ export function subscribeLogStreamWeb(
   deviceId: string,
   callback: (payload: string) => void,
 ): { remove: () => void } {
+  // Same reassembler as the native path — one decode pipeline for both
+  // transports, so framing and the byte cap can never diverge per platform.
+  const reassembler = new LogLineReassembler();
   return subscribeNotificationWeb(
     deviceId,
     BLE_UUIDS.BABY_CONTROL_SERVICE,
     BLE_UUIDS.LOG_STREAM_CHARACTERISTIC,
-    (value) => callback(parseLogLine(decoder.decode(value))),
+    (value) => {
+      const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      reassembler.push(bytes).forEach(callback);
+    },
     'Log Stream startNotifications',
   );
 }

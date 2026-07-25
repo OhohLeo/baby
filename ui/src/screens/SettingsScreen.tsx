@@ -9,6 +9,7 @@ import M3Card from '@/components/M3Card';
 import InfoRow from '@/components/InfoRow';
 import M3Divider from '@/components/M3Divider';
 import PermissionBanner from '@/components/PermissionBanner';
+import LogsSection from '@/components/LogsSection';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { usePermissions } from '@/hooks/use-permissions';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
@@ -78,6 +79,13 @@ const SettingsScreen = () => {
           </View>
         </M3Card>
       )}
+
+      {device?.paired ? (
+        <>
+          <SectionLabel>{translate('logs.sectionTitle')}</SectionLabel>
+          <LogsSection device={device} />
+        </>
+      ) : null}
 
       <SectionLabel>{translate('common.about')}</SectionLabel>
       <M3Card style={styles.sectionCard}>

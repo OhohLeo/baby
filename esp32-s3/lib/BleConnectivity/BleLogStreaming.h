@@ -42,9 +42,6 @@ void init(BLECharacteristic* pLogStreamChar);
 // Calls from `BLEDescriptorCallbacks::onWrite` on the CCCD for Log Stream.
 void onStreamCccdEnabled(bool enabled);
 
-// True iff a central has subscribed to Log Stream notifications (CCCD bit set).
-bool isCentralSubscribed();
-
 // Disconnect teardown (§3.b Disconnect semantics): flips streaming off, clears
 // the central-subscribed flag, zeroes MTU (so a stale value doesn't fool the
 // next central's START path), and drops the BLE log ring buffer's head/tail.
@@ -69,11 +66,6 @@ void onNegotiatedMtu(uint16_t mtu);
 
 // Reflects the operational streaming flag driven by START/STOP opcodes.
 bool isLogStreaming();
-
-// Programmatic start/stop — emitted by the opcode handler; exposed so tests
-// can drive the state without a char write.
-void startLogStreaming();
-void stopLogStreaming();
 
 // Enqueue a complete, already-formatted log line (the same `json_line` pay-
 // load Serial / SD emit from `logger::log()`) into the BLE log ring buffer.

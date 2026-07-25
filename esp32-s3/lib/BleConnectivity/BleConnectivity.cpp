@@ -64,16 +64,17 @@ class ServerCallbacks : public BLEServerCallbacks {
         linkReadyEmitted = false;
         // Capture the post-connect peer MTU via Bluedroid's getPeerMTU(connId).
         // The MTU exchange that finalizes the negotiated value arrives later
-        // (ESP_GATTS_MTU_EVT → onMtuChanged below), but caching here too means
-        // a START opcode written immediately after connect sees a sensible
-        // value — defaulting to BLE_MTU_MIN_STREAMING so the Log Control
-        // START path refuses streaming if the lookup is unavailable (matches
-        // the contract: device REFUSES to start below 256).
-        uint16_t mtu = cfg::BLE_MTU_MIN_STREAMING;
+        // (ESP_GATTS_MTU_EVT → onMtuChanged below); caching here too means a
+        // START opcode written immediately after connect sees the pre-exchange
+        // value (23) and is refused by the `mtu < BLE_MTU_MIN_STREAMING` guard
+        // rather than streaming 253-byte fragments into a 23-byte link.
+        //
+        // conn_id 0 is a VALID Bluedroid connection id (it is the one assigned
+        // to the first central), so it must not be treated as "no connection" —
+        // query getPeerMTU unconditionally, and never seed the cache with the
+        // 256 floor, which would itself pass the guard.
         uint16_t connId = pServer->getConnId();
-        if (connId != 0) {
-            mtu = pServer->getPeerMTU(connId);
-        }
+        uint16_t mtu = pServer->getPeerMTU(connId);
         bleLogStreaming::onNegotiatedMtu(mtu);
         LOG_INFO(TAG_BLE, "Central connected, MTU=%u (conn_id=%u)",
                  static_cast<unsigned int>(mtu),
@@ -175,9 +176,15 @@ void init() {
     // `onWrite` callback decoding those opcodes lives in
     // `bleLogStreaming::onLogControlWrite` (forwarded via
     // `LogControlCallbackHandler`).
+    // PROPERTY_WRITE_NR is required, not optional: feature.md §2 pins the
+    // opcode writes as write-without-response-class, and both app paths issue
+    // them that way (ble-plx `writeCharacteristicWithoutResponseForDevice`,
+    // Web Bluetooth `writeValueWithoutResponse`). Without the WRITE_NR bit the
+    // stack rejects those writes and START/STOP never reach the device.
+    // PROPERTY_WRITE stays advertised so a with-response client also works.
     pLogControlChar = pBabyControl->createCharacteristic(
         cfg::BLE_CHAR_LOG_CONTROL,
-        BLECharacteristic::PROPERTY_WRITE
+        BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
     );
     pLogControlChar->setCallbacks(&logControlHandler);
 
@@ -293,40 +300,6 @@ bool trySetLinkReadyForTest() {
 
 bool isPingPayload(const std::string& value) {
     return value == cfg::BLE_PAYLOAD_PING;
-}
-
-// --- BLE log streaming wrappers (forward to bleLogStreaming) ----------------
-
-void onLogControlWrite(uint8_t opcode) {
-    bleLogStreaming::onLogControlWrite(opcode);
-}
-
-bool isLogStreaming() {
-    return bleLogStreaming::isLogStreaming();
-}
-
-void logStreamingEnqueue(const char* data, size_t len) {
-    bleLogStreaming::logStreamingEnqueue(data, len);
-}
-
-void setNegotiatedMtuForTest(uint16_t mtu) {
-    bleLogStreaming::setNegotiatedMtuForTest(mtu);
-}
-
-uint16_t getNegotiatedMtuForTest() {
-    return bleLogStreaming::getNegotiatedMtuForTest();
-}
-
-unsigned long getDroppedLinesForTest() {
-    return bleLogStreaming::getDroppedLinesForTest();
-}
-
-bool drainOneLogLineForTest(char* outBuf, size_t outSize, size_t* outWritten) {
-    return bleLogStreaming::drainOneLogLineForTest(outBuf, outSize, outWritten);
-}
-
-void resetLogStreamingForTest() {
-    bleLogStreaming::resetForTest();
 }
 
 }  // namespace bleConnectivity

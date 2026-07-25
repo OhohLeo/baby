@@ -6,7 +6,7 @@ import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
-import { useConnection } from '@/hooks/use-connection';
+import * as ble from '@/services/ble';
 import { fetchHealth } from '@/services/http';
 import DeviceRow from './DeviceRow';
 
@@ -19,32 +19,68 @@ const DevicesList: React.FC<DevicesListProps> = ({ onSelect, onSnackbar }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const { devices, selectedDevice, removeDevice, updateDevice } = useDevicesPanel();
-  const { disconnect } = useConnection();
+
+  // BLE devices pair over GATT; Wi-Fi devices (added by mDNS or manual IP, whose
+  // ids are synthetic `mdns-`/`manual-` strings rather than BLE peripheral ids)
+  // keep the HTTP reachability check — handing those ids to `pairDevice` would
+  // always reject.
+  const connectOverWifi = async (device: Device) => {
+    const target = device.ip ? `http://${device.ip}` : undefined;
+    const ok = await fetchHealth(target);
+    if (!ok) {
+      throw new Error(translate('devicesSheet.connectionFailed'));
+    }
+    updateDevice(device.id, { connected: true, wifiState: 'connected' });
+  };
+
+  const connectOverBle = async (device: Device) => {
+    await ble.pairDevice(device.id);
+    // Only the BLE link is established here — `wifiState` is left alone rather
+    // than claiming a Wi-Fi link that was never brought up or verified.
+    updateDevice(device.id, { paired: true, connected: true, btState: 'connected' });
+  };
 
   const handleConnect = async (device: Device) => {
-    if (device.ip) {
-      try {
-        const ok = await fetchHealth(`http://${device.ip}`);
-        if (ok) {
-          const transportKey = device.transport === 'bluetooth' ? 'btState' : 'wifiState';
-          updateDevice(device.id, {
-            connected: true,
-            [transportKey]: 'connected',
-          });
-          onSnackbar(translate('devicesSheet.connectedMessage', { name: device.short }));
-          return;
-        }
-      } catch {}
+    try {
+      if (device.transport === 'wifi') {
+        await connectOverWifi(device);
+      } else {
+        await connectOverBle(device);
+      }
+      onSnackbar(translate('devicesSheet.connectedMessage', { name: device.short }));
+    } catch (err) {
+      // Connect failure leaves the device in the list (feature.md §2) — but tell
+      // the user, otherwise the button appears to do nothing at all.
+      console.warn('Device connect failed', err);
+      const message =
+        err instanceof Error ? err.message : translate('devicesSheet.connectionFailed');
+      onSnackbar(translate('devicesSheet.connectionFailedMessage', { message }));
     }
   };
 
   const handleDisconnect = async (device: Device) => {
-    await disconnect(device.id);
+    // §6 teardown order: flipping `paired` false drives the `useLogStreaming`
+    // effect's cleanup (unsubscribe + buffer clear) in the Settings Logs
+    // section. Here we reset device state, best-effort emit STOP, then tear
+    // down the BLE link.
     updateDevice(device.id, {
+      paired: false,
       connected: false,
       btState: 'disconnected',
       wifiState: 'disconnected',
     });
+    if (device.transport !== 'wifi') {
+      try {
+        await ble.stopLogStreaming(device.id);
+      } catch {
+        // best-effort STOP opcode — link may already be down
+      }
+      try {
+        await ble.disconnect(device.id);
+      } catch {
+        // best-effort disconnect
+      }
+    }
     onSnackbar(translate('devicesSheet.disconnectedMessage', { name: device.short }));
   };
 

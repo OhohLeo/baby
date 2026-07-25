@@ -113,6 +113,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  # NOTE: BLE pairing (see contracts/ble/gatt-profile.yaml) replaced the HTTP
+  # health-ping for the *BLE* connect path only. /health remains the reachability
+  # check for the Wi-Fi add flows (app: DevicesAdd manual/mDNS add; firmware:
+  # HttpServer handleHealth), and the web E2E Prism mock is generated from this
+  # file — so this path must stay documented while either side still uses it.
   /health:
     get:
       operationId: healthCheck

@@ -3,12 +3,13 @@
 #include "Config.h"
 #include "Logger.h"
 
-#include <Arduino.h>  // Serial.printf for Serial-only drop warning
+#include <Arduino.h>  // Serial.printf for the recursion-safe Serial-only sink
 #include <BLECharacteristic.h>
 #include <array>
 #include <atomic>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
-#include <string>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -56,12 +57,26 @@ static BLECharacteristic* s_pLogStreamChar = nullptr;
 static std::atomic<bool> s_centralSubscribed{false};
 static TaskHandle_t s_streamTaskHandle = nullptr;
 
-void onStreamCccdEnabled(bool enabled) {
-    s_centralSubscribed.store(enabled);
+// Emit one Bunyan record straight to Serial, bypassing `logger::log()`. The BLE
+// sink is registered with the logger, so logging from the enqueue path (or from
+// the init-time allocation failures, which run before the sink is live) would
+// recurse back into this file. Mirrors Logger.cpp's `json_line` field set
+// exactly so the output still parses as the same record type downstream.
+static void serialOnlyLog(LogLevel level, const char* fmt, ...) {
+    std::array<char, 160> msg{};
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(msg.data(), msg.size(), fmt, args);
+    va_end(args);
+    Serial.printf("{\"name\":\"esp32\",\"hostname\":\"esp32-s3\",\"pid\":1,"
+                  "\"level\":%d,\"tag\":\"%s\",\"msg\":\"%s\",\"time\":%lu,"
+                  "\"v\":0}\n",
+                  static_cast<int>(level), TAG_BLE, msg.data(),
+                  static_cast<unsigned long>(millis()));
 }
 
-bool isCentralSubscribed() {
-    return s_centralSubscribed.load();
+void onStreamCccdEnabled(bool enabled) {
+    s_centralSubscribed.store(enabled);
 }
 
 void onDisconnect() {
@@ -89,14 +104,6 @@ void onDisconnect() {
         s_tail.store(0);
         xSemaphoreGive(s_mutex);
     }
-}
-
-// Unlocked ring-level query — caller holds `s_mutex`.
-static size_t ringAvailableUnlocked() {
-    const size_t head = s_head.load();
-    const size_t tail = s_tail.load();
-    return (head - tail + cfg::LOG_BLE_RING_BUFFER_SIZE) %
-           cfg::LOG_BLE_RING_BUFFER_SIZE;
 }
 
 // Dequeue exactly one newline-terminated log line from the ring, applying
@@ -164,36 +171,40 @@ static bool s_drainOneLine(char* outBuf, size_t outSize, size_t* outWritten) {
 // `log_ble_stream` FreeRTOS task (4096 B stack, core 0, priority 1).
 // Drains the BLE log ring buffer and emits one notify per dequeued line.
 // Gated on `s_bleStreaming && s_centralSubscribed && s_pLogStreamChar != nullptr`
-// so it idles silently when the central unsubscribed or streaming was STOPped.
-// ~5 ms self-pacing sweep; longer slice when the ring is > 75% full to let the
-// stack drain.
+// so it idles silently when the central unsubscribed or streaming was STOPped —
+// an idle sweep touches no locks at all, since the ring mutex is on the
+// producer's (`logger::log()`) hot path.
 static void streamTask(void* /*arg*/) {
     std::array<char, cfg::BLE_LOG_APP_BUFFER_MAX> lineBuf{};
     while (true) {
-        size_t written = 0;
-        bool didNotify = false;
-        if (s_bleStreaming.load() && s_centralSubscribed.load() &&
-            s_pLogStreamChar != nullptr) {
-            if (s_drainOneLine(lineBuf.data(), lineBuf.size(), &written)) {
-                s_pLogStreamChar->setValue(
-                    std::string(lineBuf.data(), written));
-                s_pLogStreamChar->notify();
-                didNotify = true;
-            }
+        if (!s_bleStreaming.load() || !s_centralSubscribed.load() ||
+            s_pLogStreamChar == nullptr) {
+            vTaskDelay(pdMS_TO_TICKS(cfg::BLE_LOG_STREAM_IDLE_DELAY_MS));
+            continue;
         }
 
-        const size_t threshold = (cfg::LOG_BLE_RING_BUFFER_SIZE * 3) / 4;
-        size_t level = 0;
-        if (s_mutex != nullptr &&
-            xSemaphoreTake(s_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-            level = ringAvailableUnlocked();
-            xSemaphoreGive(s_mutex);
+        // Drain a bounded batch per wakeup: one line per tick would cap the
+        // consumer near 1000 lines/s and let a burst overflow the ring into
+        // drop-oldest eviction. The batch cap keeps the task from starving
+        // other core-0 work when the producer is saturating the ring.
+        size_t notified = 0;
+        while (notified < cfg::BLE_LOG_STREAM_BATCH_MAX) {
+            size_t written = 0;
+            if (!s_drainOneLine(lineBuf.data(), lineBuf.size(), &written)) {
+                break;
+            }
+            // Raw-buffer overload — avoids a per-notify std::string heap
+            // allocation on what is otherwise an allocation-free path.
+            s_pLogStreamChar->setValue(
+                reinterpret_cast<uint8_t*>(lineBuf.data()), written);
+            s_pLogStreamChar->notify();
+            ++notified;
         }
-        if (!didNotify || level > threshold) {
-            vTaskDelay(pdMS_TO_TICKS(5));
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(1));
-        }
+
+        // Ran dry this sweep → back off; still draining → yield one tick and
+        // come straight back for the next batch.
+        vTaskDelay(pdMS_TO_TICKS(notified == 0 ? cfg::BLE_LOG_STREAM_IDLE_DELAY_MS
+                                               : 1));
     }
     // Never returns; task is deleted only on device shutdown via the
     // BLE teardown path (NOT done from this task itself).
@@ -207,8 +218,8 @@ void init(BLECharacteristic* pLogStreamChar) {
         if (s_mutex == nullptr) {
             // Allocation failure: emit a Serial-only Bunyan ERROR so it does
             // not route back through the logger.
-            Serial.println("{\"level\":50,\"tag\":\"BLE\","
-                           "\"msg\":\"BLE log ring mutex alloc failed\"}");
+            serialOnlyLog(LogLevel::ERROR,
+                          "BLE log ring mutex alloc failed");
         }
     }
     s_head.store(0);
@@ -219,8 +230,8 @@ void init(BLECharacteristic* pLogStreamChar) {
                                     nullptr, 1, &s_streamTaskHandle,
                                     0) != pdPASS) {
             s_streamTaskHandle = nullptr;
-            Serial.println("{\"level\":50,\"tag\":\"BLE\","
-                           "\"msg\":\"log_ble_stream task alloc failed\"}");
+            serialOnlyLog(LogLevel::ERROR,
+                          "log_ble_stream task alloc failed");
         }
     }
 }
@@ -280,14 +291,6 @@ bool isLogStreaming() {
     return s_bleStreaming.load();
 }
 
-void startLogStreaming() {
-    s_bleStreaming.store(true);
-}
-
-void stopLogStreaming() {
-    s_bleStreaming.store(false);
-}
-
 void setNegotiatedMtuForTest(uint16_t mtu) {
     s_negotiatedMtu.store(mtu);
 }
@@ -315,21 +318,43 @@ void logStreamingEnqueue(const char* data, size_t len) {
     size_t available = (head - tail + N) % N;
     size_t free_space = N - available - 1;
 
-    // Drop-oldest eviction: advance the tail one byte at a time until the
-    // whole incoming line fits. (Drop one byte at a time keeps the ring simple
-    // — it stores raw concatenated json lines, not length-prefixed records.)
-    bool dropped = false;
+    // Drop-oldest eviction, LINE-ALIGNED: advance the tail past whole
+    // '\n'-terminated lines until the incoming line fits. Evicting raw bytes
+    // would leave a headless fragment at the tail, which the drain step would
+    // then emit as a complete, '\n'-terminated notify — the contract is lossy,
+    // never corrupt (gatt-profile.yaml Log Stream), so a partial line must
+    // never survive eviction.
+    unsigned long droppedLines = 0;
     while (free_space < len && head != tail) {
-        tail = (tail + 1) % N;
-        free_space++;
-        dropped = true;
+        bool foundNewline = false;
+        while (tail != head) {
+            const char c = s_ring[tail];
+            tail = (tail + 1) % N;
+            free_space++;
+            if (c == '\n') {
+                foundNewline = true;
+                break;
+            }
+        }
+        droppedLines++;
+        if (!foundNewline) {
+            // No terminator left in the ring (cannot happen for logger
+            // json_line payloads, which always end in '\n'): the ring is now
+            // empty and the loop exits on head == tail.
+            break;
+        }
     }
 
     if (free_space >= len) {
-        for (size_t i = 0; i < len; ++i) {
-            s_ring[head] = data[i];
-            head = (head + 1) % N;
+        // Copy in at most two memcpy segments around the wrap point rather than
+        // byte-at-a-time with a modulo each, since this runs under the mutex on
+        // the producer's (`logger::log()`) path.
+        const size_t firstChunk = (len < N - head) ? len : (N - head);
+        std::memcpy(&s_ring[head], data, firstChunk);
+        if (firstChunk < len) {
+            std::memcpy(&s_ring[0], data + firstChunk, len - firstChunk);
         }
+        head = (head + len) % N;
         s_head.store(head);
     } else {
         // Line is longer than the entire ring buffer — drop it whole. Cannot
@@ -337,22 +362,20 @@ void logStreamingEnqueue(const char* data, size_t len) {
         // ring, but be defensive about future cap changes. Bytes already
         // evicted via the drop-oldest loop above are not put back: leaving
         // the ring empty here keeps the consumer trivial.
-        dropped = true;
+        droppedLines++;
     }
     s_tail.store(tail);
     xSemaphoreGive(s_mutex);
 
-    if (dropped) {
-        unsigned long total = s_droppedLines.fetch_add(1) + 1;
+    if (droppedLines > 0) {
+        unsigned long total = s_droppedLines.fetch_add(droppedLines) + droppedLines;
         // Serial-only — emitting via `LOG_WARNING` would route back through
         // `logger::log()` into this enqueue path during a running-stream
         // overflow (recursion).
         if (total >= s_lastDropNotice.load() + 100UL) {
             s_lastDropNotice.store(total);
-            Serial.printf("{\"level\":40,\"tag\":\"BLE\","
-                          "\"msg\":\"BLE log ring dropped %lu line(s)\","
-                          "\"time\":%lu}\n",
-                          total, static_cast<unsigned long>(millis()));
+            serialOnlyLog(LogLevel::WARN,
+                          "BLE log ring dropped %lu line(s)", total);
         }
     }
 }
