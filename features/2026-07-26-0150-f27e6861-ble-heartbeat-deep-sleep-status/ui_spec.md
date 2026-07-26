@@ -9,6 +9,95 @@ spec: ui
 
 # UI Review
 
+## 0. Revision — post-implementation simplification (2026-07-26)
+
+The implementation below was landed, then simplified. The deltas against the
+plan in §4 (kept for negotiation history) are:
+
+- **No transient toast.** The Snackbar `<ToastHost>` + `useToastStore`
+  (Objection 1 resolution) were implemented and then removed. The sleep
+  surfaces are the Zzz device icon (`ConnectionIcons`) and the persistent
+  `'sleeping'` `NotificationCenter` entry only.
+- **One hook, not two.** `useHeartbeat` and `useSleepStatus` were merged into
+  `ui/src/hooks/useDeviceBleSession.ts`, mounted per bluetooth device by
+  `ui/src/components/DeviceBleSession.tsx` under `AppShell` (so sessions stay
+  alive for every device, not only the selected tile). The hook owns the 30 s
+  PING interval (foreground-gated via `AppState`), one `subscribeStatusTokens`
+  subscription, one `subscribeDisconnect` subscription, and a single
+  `endSession` transition (state flip + best-effort local teardown) shared by
+  all triggers. `subscribeGoingToSleep` was removed: the Status subscription
+  now does both jobs — `GOING_TO_SLEEP` ends the session, and any other
+  well-known token is evidence the link works (see §0.2).
+- **Remote drop → `SLEEPING`, but only on a proven link (fallback).** The
+  disconnect event, or a heartbeat write failing with the typed
+  `ble.BleLinkDeadError`, performs the same `SLEEPING` transition as
+  `GOING_TO_SLEEP` (which Web Bluetooth can miss during the 200 ms flush
+  window) — *provided the link demonstrably carried traffic first*: a Status
+  token (`LINK_READY`/`PONG`) or a `PING` write that landed. A drop with no
+  such evidence is a connection that failed during bring-up, not sleep, and
+  surfaces as `'error'` with no NotificationCenter entry (see §0.2).
+  `GOING_TO_SLEEP` always means sleeping — the device speaking for itself needs
+  no corroboration. A user-initiated disconnect stays `DISCONNECTED` —
+  `endSession` is guarded by the effect cleanup and a `btStateRef` check.
+- **`writePing` fails closed.** On web it resolves the Command characteristic
+  on the *live* link only (never `ensureConnected`-reconnects into a sleeping
+  peripheral) and throws `BleLinkDeadError` when the link is gone; the native
+  arm maps ble-plx dead-link error codes (201/205) to the same typed error.
+- **Tests** live in `ui/src/hooks/__tests__/useDeviceBleSession.test.ts`
+  (merger of the two per-hook suites, plus the user-initiated-disconnect race
+  case) and `ui/src/services/__tests__/ble.test.ts` (`BleLinkDeadError`
+  native + web cases).
+- **E2E impact:** the §6 `unplanned_disconnect` spec asserts the `SLEEPING`
+  fallback (Zzz icon), not `DISCONNECTED`.
+
+### 0.1 Web disconnect defects fixed (2026-07-26)
+
+The `SLEEPING` fallback made the web transport's disconnect signal
+load-bearing, which exposed two ways `gattserverdisconnected` lies:
+
+- **Our own teardown looked like the device leaving.** Chrome fires
+  `gattserverdisconnected` for a local `gatt.disconnect()` exactly as it does
+  for a peripheral-initiated drop, so the Disconnect button, device removal and
+  the post-sleep cleanup all fanned out to `subscribeDisconnect` subscribers.
+  `releaseWebGatt` now arms a one-shot `suppressDisconnectFanout` on the entry,
+  consumed by the listener; `ensureConnected` clears it on every fresh connect
+  so an armed-but-undelivered suppression cannot swallow a genuine later drop.
+- **A superseded link's event arrived after the reconnect.** The event is
+  dispatched as a task, so one queued for the old link could land after
+  `gatt.connect()` resolved — clearing the *live* link's characteristic cache
+  and reporting a drop while the device was plainly connected. That is what put
+  a freshly paired device straight onto the Zzz tile and made it look like
+  reconnect no longer worked. The listener now returns early when
+  `isWebGattLive(entry)`.
+
+Both are covered by regression tests in
+`ui/src/services/__tests__/ble.test.ts` (`subscribeDisconnect (web)`), whose
+fake now fires `gattserverdisconnected` on a local `disconnect()` like the
+browser does.
+
+Device removal (`DevicesList.handleRemove`) also tears the link down on every
+transport now; it previously called only `forgetWebDevice`, which is a no-op on
+native, leaving the GATT link open behind a deleted row.
+
+### 0.2 Why a bare drop is not proof of sleep (2026-07-26)
+
+On-hardware serial captures showed a desktop Chrome central connecting and the
+peripheral logging `Central disconnected, reason=0x0205` ~180 ms later, with no
+MTU exchange, no CCCD subscribe and no `LINK_READY` in between — twice in a row,
+at an identical 181 ms interval. `BLE_HS_ERR_HCI_BASE` is `0x200`, so `0x0205`
+is HCI `0x05` **Authentication Failure**: the central's OS Bluetooth stack is
+starting link-layer encryption (a stale host-side bond) against a peripheral
+that declares no security at all (`gatt-profile.yaml:18-26`), and the link dies
+before any GATT traffic. An app-initiated teardown would instead read `0x0213`
+(remote user terminated) or `0x0216` (local host).
+
+The device in that scenario is awake and re-advertising, so reporting `SLEEPING`
+was wrong — and it is what made a freshly paired device on web show the Zzz tile
+and look like it would not reconnect. Hence the "link must have proven itself"
+condition in §0. The root cause is host-side (forget the device in the OS
+Bluetooth settings; Web Bluetooth needs no OS pairing for an unsecured service);
+the UI guard only stops the app from misreporting it.
+
 ## 1. Verdict
 
 **Feasible — with two open UI-side objections** (a missing transient-toast
@@ -484,26 +573,26 @@ sleep" affordance** ships in this feature. Rationale (see §1 + below):
 ### 02_nominal_capture — deep-sleep notification
 
 **Web** — `ui/tests/e2e/web/02_nominal_capture/going_to_sleep.spec.ts`
-- **User Story**: On `GOING_TO_SLEEP`, the connected Bluetooth icon is replaced with a "Zzz" icon, a brief toast ("ESP32 entering Deep Sleep mode") appears, the heartbeat stops, and the local BLE connection is cleanly closed.
+- **User Story**: On `GOING_TO_SLEEP`, the connected Bluetooth icon is replaced with a "Zzz" icon, a `'sleeping'` NotificationCenter entry ("ESP32 entering Deep Sleep mode") is recorded, the heartbeat stops, and the local BLE connection is cleanly closed.
 - **Simulated state**: while connected, the BLE mock notifies `GOING_TO_SLEEP` on the Status characteristic exactly once.
-- **Assertions**: the device tile shows the `sleep`/Zzz icon with `accessibilityLabel` containing "Sleeping"; the Snackbar toast is visible with the contract text and the 💤/sleep icon; the mock records no further `PING` writes; the mock records a GATT disconnect (clean close); the Snackbar auto-dismisses (brief, not persistent); a `'sleeping'` entry appears in the NotificationCenter history.
+- **Assertions**: the device tile shows the `sleep`/Zzz icon with `accessibilityLabel` containing "Sleeping"; the mock records no further `PING` writes; the mock records a GATT disconnect (clean close); a `'sleeping'` entry ("ESP32 entering Deep Sleep mode", 💤/sleep icon) appears in the NotificationCenter history (no transient toast ships — §0).
 
 **Android** — `ui/tests/e2e/android/02_nominal_capture/going_to_sleep.yaml`
 - **User Story**: same as web, via Maestro.
 - **Simulated state**: BLE mock notifies `GOING_TO_SLEEP`; Maestro inspects the device row.
-- **Assertions**: Zzz icon visible; toast visible; no `PING` after the token; clean disconnect recorded. (`@e2e-android` owns the flow file.)
+- **Assertions**: Zzz icon visible; `'sleeping'` NotificationCenter entry present; no `PING` after the token; clean disconnect recorded. (`@e2e-android` owns the flow file.)
 
 ### 03_robustness_and_limits — unplanned disconnect + heartbeat write failure
 
 **Web** — `ui/tests/e2e/web/03_robustness_and_limits/unplanned_disconnect.spec.ts`
-- **User Story**: If the BLE link drops **without** a preceding `GOING_TO_SLEEP` (e.g. device power loss), the app transitions to `DISCONNECTED` (existing behaviour), does **not** show the Zzz icon, and stops the heartbeat.
+- **User Story**: If the BLE link drops **without** a preceding `GOING_TO_SLEEP` (missed notify), the app treats the remote drop as the sleep fallback (§0): it transitions to `SLEEPING`, shows the Zzz icon, and stops the heartbeat. Only a user-initiated disconnect produces `DISCONNECTED`.
 - **Simulated state**: while connected, the mock drops the GATT link (fires `gattserverdisconnected`) without sending `GOING_TO_SLEEP`.
-- **Assertions**: device tile shows the disconnected state (no icon / existing empty slot, no Zzz); no toast; no `PING` writes after the drop; a `'disconnected'` notification is raised (existing behaviour).
+- **Assertions**: device tile shows the Zzz icon (`accessibilityLabel` containing "Sleeping"); a `'sleeping'` NotificationCenter entry is raised; no `PING` writes after the drop; the app does not reconnect on its own.
 
 **Web** — `ui/tests/e2e/web/03_robustness_and_limits/heartbeat_write_failure.spec.ts`
-- **User Story**: A single failed `PING` write is logged and does NOT transition the device to `DISCONNECTED`; the authoriative transition is the BLE disconnect event or `GOING_TO_SLEEP`.
+- **User Story**: A single *transient* failed `PING` write is logged and does NOT transition the device state; the authoritative transitions are the BLE disconnect event, a dead-link (`BleLinkDeadError`) write failure, or `GOING_TO_SLEEP` — all → `SLEEPING` (§0).
 - **Simulated state**: the mock rejects one Command write (transient BLE error) while remaining connected.
-- **Assertions**: the device tile stays connected (bluetooth icon still shown); the next 30 s tick retries; no state transition to `disconnected` until `subscribeDisconnect` or `GOING_TO_SLEEP`.
+- **Assertions**: the device tile stays connected (bluetooth icon still shown); the next 30 s tick retries; no state transition until a dead-link signal or `GOING_TO_SLEEP`.
 
 **Android** — `ui/tests/e2e/android/03_robustness_and_limits/unplanned_disconnect.yaml` + `heartbeat_write_failure.yaml`
 - **User Story / Assertions**: mirror the web specs above via Maestro + the BLE mock.
@@ -558,11 +647,12 @@ HTTP side is unchanged by this feature).
   `AppState.addEventListener('change', …)` usage; the heartbeat hooks the same
   API for foreground/background transitions.
 - `ui/src/stores/notifications-store.ts` + `ui/src/components/NotificationCenter.tsx`
-  — the existing persistent notification panel + zustand store pattern. The new
-  `toast-store.ts` mirrors this for the transient toast (non-persisted), and
-  `NotificationCenter` gains a `'sleeping'` kind for history.
-- `ui/src/app/_layout.tsx` — the existing `PaperProvider` + provider stack;
-  `<ToastHost />` mounts here (Snackbar needs the Paper context).
+  — the existing persistent notification panel + zustand store pattern.
+  `NotificationCenter` gains a `'sleeping'` kind for history (the transient
+  toast originally planned here was removed — §0).
+- `ui/src/components/AppShell.tsx` — mounts one `<DeviceBleSession>` per
+  bluetooth device (heartbeat + sleep listeners stay alive for every device,
+  not only the selected tile).
 - `ui/src/services/__tests__/ble.test.ts` — the `emit` test helper (101-107)
   and the `makeFakeDevice` web helper (174-219) are reused for the
   `GOING_TO_SLEEP`, `writeSleep`, and `subscribeDisconnect` test cases.

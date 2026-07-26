@@ -9,6 +9,41 @@ created: 2026-07-26
 
 # ESP32 Review
 
+## 0. Revision — post-implementation simplification (2026-07-26)
+
+**Defect fixed: PING did not reset the inactivity timer.** `lastActivityMs` is
+only written by `handleBleCommand`, but `CommandCallbackHandler::onWrite`
+answers a PING with PONG and `return`s before reaching `commandCallback` — so
+the keep-alive never deferred the idle timeout and the device deep-slept
+`cfg::IDLE_TIMEOUT_MS` after the last *app-level* command no matter how
+faithfully the app heartbeat ran. That breaks the AC "the device resets its
+inactivity timer on any `PING`" and made the whole heartbeat inert. Fix: a new
+`bleConnectivity::ActivityCallback` (`setActivityCallback`), invoked from the
+PING branch of `onWrite` and registered in `setup()` as `noteBleActivity`
+(`lastActivityMs = millis()`). PING still never reaches `handleBleCommand`, so
+it still cannot promote `LongPressWindow → PhotoWake` — that separation was the
+original reason for the short-circuit and is preserved. The
+`03_robustness_and_limits/test_ping_resets_inactivity.py` bleak witness covers
+this on real hardware.
+
+The rest of the revision is structural, with no on-air behavior change; the
+`main.cpp` structure in §4.5 was refactored:
+
+- The teardown body shared by the `TRANSFER_COMPLETE` block, the notice path,
+  and the long-press window-elapsed path is factored into a single
+  `shutdownRadiosAndDeepSleep()`; `enterDeepSleepWithNotice()` is now just
+  notify + flush + that shared teardown.
+- The two deferred flags (`shutdownRequested`, `s_sleepNoticeRequested`)
+  are replaced by one `enum class ShutdownRequest { None, TransferComplete,
+  SleepWithNotice }` volatile, switched on in `loop()`.
+- The structurally redundant `s_goingToSleepEmitted` guard was dropped
+  (`enterDeepSleepWithNotice()` is called only from `loop()` and never
+  returns).
+- The long-press window-elapsed path now reuses the shared teardown (it
+  previously skipped the radio stop calls before `enterDeepSleep()`); it
+  still emits no `GOING_TO_SLEEP` (contract: notice is only for
+  inactivity-timeout + `SLEEP`).
+
 ## 1. Verdict
 
 **Feasible — no objections.** The feature extends the existing `PING`/`PONG`

@@ -99,6 +99,21 @@ describe('ble service: writePing', () => {
     expect(decoded).toBe(BLE_PAYLOAD_TOKENS.PING);
     expect([...decoded]).toHaveLength(4);
   });
+
+  it('rethrows a dead-link native failure as BleLinkDeadError', async () => {
+    // react-native-ble-plx BleErrorCode.DeviceDisconnected (201) — the link
+    // itself is gone, the typed signal useDeviceBleSession flips to sleeping on.
+    mocks.__mocks.mockWrite.mockRejectedValue(
+      Object.assign(new Error('Device device-1 was disconnected'), { errorCode: 201 }),
+    );
+    await expect(ble.writePing('device-1')).rejects.toBeInstanceOf(ble.BleLinkDeadError);
+  });
+
+  it('keeps the original error for a transient native failure', async () => {
+    const transient = Object.assign(new Error('Operation timed out'), { errorCode: 0 });
+    mocks.__mocks.mockWrite.mockRejectedValue(transient);
+    await expect(ble.writePing('device-1')).rejects.toBe(transient);
+  });
 });
 
 describe('ble service: writeSleep', () => {
@@ -221,8 +236,12 @@ describe('ble service: Web Bluetooth link recovery', () => {
         gatt.connected = true;
         return gatt;
       }),
+      // Chrome fires `gattserverdisconnected` for a local disconnect exactly as
+      // it does for a peripheral-initiated drop — the fake must too, or the
+      // suppression path goes untested.
       disconnect: jest.fn(() => {
         gatt.connected = false;
+        listeners.forEach((l) => l());
       }),
     };
     const device = {
@@ -239,7 +258,13 @@ describe('ble service: Web Bluetooth link recovery', () => {
       gatt.connected = false;
       listeners.forEach((l) => l());
     };
-    return { device, gatt, getPrimaryService, characteristic, dropLink };
+    // A `gattserverdisconnected` delivered for a link that has already been
+    // replaced: the event is queued as a task, so it can land after a
+    // reconnect resolved and the link is live again.
+    const emitStaleDisconnect = () => {
+      listeners.forEach((l) => l());
+    };
+    return { device, gatt, getPrimaryService, characteristic, dropLink, emitStaleDisconnect };
   }
 
   async function pickDevice(fake: ReturnType<typeof makeFakeDevice>) {
@@ -395,22 +420,40 @@ describe('ble service: Web Bluetooth link recovery', () => {
     expect(fake.gatt.connect).toHaveBeenCalledTimes(1);
   });
 
-  describe('subscribeDisconnect (web)', () => {
-    // The `subscribeDisconnect` dispatcher is gated on `Platform.OS === 'web'`;
-    // flip the shared mock so we exercise the web branch that fans out the
-    // single `gattserverdisconnected` listener installed by `hookDisconnect`.
-    // The mutation is restored in `afterEach` so the once-only listener
-    // regression assert at ~288-301 (and every other native test) stays green.
+  // Some dispatchers (`writePing`, `subscribeDisconnect`) are gated on
+  // `Platform.OS === 'web'`; register hooks that flip the shared mock for a
+  // describe block and restore it so every native test stays green.
+  function useWebPlatform(): void {
     let originalOs: typeof Platform.OS;
-
     beforeEach(() => {
       originalOs = Platform.OS;
       Platform.OS = 'web';
     });
-
     afterEach(() => {
       Platform.OS = originalOs;
     });
+  }
+
+  describe('writePing (web)', () => {
+    useWebPlatform();
+
+    it('fails closed with BleLinkDeadError on a dead link without reconnecting', async () => {
+      const fake = makeFakeDevice();
+      await pickDevice(fake);
+      await ble.connectWeb('web-device-1');
+      fake.dropLink();
+
+      await expect(ble.writePing('web-device-1')).rejects.toBeInstanceOf(ble.BleLinkDeadError);
+      // connect was only called once during connectWeb — the keep-alive must
+      // never re-open a link the sleep path just closed.
+      expect(fake.gatt.connect).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('subscribeDisconnect (web)', () => {
+    // Exercises the web branch that fans out the single
+    // `gattserverdisconnected` listener installed by `hookDisconnect`.
+    useWebPlatform();
 
     it('dropLink fans out to per-device disconnect subscribers AND clears the cache', async () => {
       const fake = makeFakeDevice();
@@ -441,6 +484,50 @@ describe('ble service: Web Bluetooth link recovery', () => {
       fake.dropLink();
       expect(onDisconnect).toHaveBeenCalledTimes(1);
       expect(fake.device.addEventListener).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not report our own disconnect() as a device-initiated drop', async () => {
+      // Regression: the Disconnect button / device removal tore the link down
+      // locally, Chrome fired `gattserverdisconnected`, and subscribers read it
+      // as the peripheral going to sleep — flipping the tile to Zzz.
+      const fake = makeFakeDevice();
+      await pickDevice(fake);
+      await ble.connectWeb('web-device-1');
+
+      const onDisconnect = jest.fn();
+      ble.subscribeDisconnect('web-device-1', onDisconnect);
+
+      await ble.disconnectWeb('web-device-1');
+
+      expect(fake.gatt.disconnect).toHaveBeenCalledTimes(1);
+      expect(onDisconnect).not.toHaveBeenCalled();
+
+      // The suppression is one-shot: the next drop is the device's own.
+      await ble.connectWeb('web-device-1');
+      fake.dropLink();
+      expect(onDisconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores a stale disconnect event delivered after the link came back', async () => {
+      // Regression: `gattserverdisconnected` is dispatched as a task, so an
+      // event queued for a superseded link could land after the reconnect
+      // resolved — putting a freshly paired device straight into Zzz.
+      const fake = makeFakeDevice();
+      await pickDevice(fake);
+      await ble.connectWeb('web-device-1');
+      await ble.startLogStreamingWeb('web-device-1');
+      expect(fake.getPrimaryService).toHaveBeenCalledTimes(1);
+
+      const onDisconnect = jest.fn();
+      ble.subscribeDisconnect('web-device-1', onDisconnect);
+
+      fake.emitStaleDisconnect();
+
+      expect(onDisconnect).not.toHaveBeenCalled();
+      // The live link's cache survived: no reconnect, no re-resolve.
+      await ble.startLogStreamingWeb('web-device-1');
+      expect(fake.gatt.connect).toHaveBeenCalledTimes(1);
+      expect(fake.getPrimaryService).toHaveBeenCalledTimes(1);
     });
 
     it('supports multiple subscribers per device and each remove only its own callback', async () => {

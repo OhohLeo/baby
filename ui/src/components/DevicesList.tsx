@@ -34,6 +34,23 @@ const DevicesList: React.FC<DevicesListProps> = ({ onSelect, onNotify }) => {
     onSelect(device);
   };
 
+  // Removal must also tear the link down. `forgetWebDevice` only releases the
+  // web GATT handle, so on native the link (and anything driving it) outlived
+  // the row the user just deleted.
+  const handleRemove = (device: Device) => {
+    removeDevice(device.id);
+    void (async () => {
+      if (device.transport !== 'wifi') {
+        try {
+          await ble.disconnect(device.id);
+        } catch {
+          // best-effort — the link may already be down
+        }
+      }
+      await ble.forgetWebDevice(device.id);
+    })();
+  };
+
   const handleDisconnect = async (device: Device) => {
     // §6 teardown order: flipping `paired` false drives the `useLogStreaming`
     // effect's cleanup (unsubscribe + buffer clear) in the Settings Logs
@@ -85,10 +102,7 @@ const DevicesList: React.FC<DevicesListProps> = ({ onSelect, onNotify }) => {
                 </Pressable>
               ) : null}
               <Pressable
-                onPress={() => {
-                  void ble.forgetWebDevice(device.id);
-                  removeDevice(device.id);
-                }}
+                onPress={() => handleRemove(device)}
                 style={[styles.actionButton, { backgroundColor: t.errorCont }]}
                 accessibilityLabel={translate('nav.deleteDevice', {
                   name: device.name,

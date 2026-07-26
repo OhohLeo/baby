@@ -134,8 +134,8 @@ const en = {
     removeLabel: 'Remove notification',
   },
   sleep: {
-    // Brief toast on GOING_TO_SLEEP — verbatim from feature.md §2.
-    toast: 'ESP32 entering Deep Sleep mode',
+    // NotificationCenter entry on GOING_TO_SLEEP — verbatim from feature.md §2.
+    notification: 'ESP32 entering Deep Sleep mode',
   },
 };
 
@@ -272,6 +272,6 @@ export type TranslationDictionary = {
     removeLabel: string;
   };
   sleep: {
-    toast: string;
+    notification: string;
   };
 };

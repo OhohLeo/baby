@@ -25,9 +25,7 @@ function kindIcon(kind: NotificationKind): string {
     case 'connection_failed':
       return 'error';
     case 'sleeping':
-      // §4: 'sleep' (moon) glyph; the ICON_MAP entry lands in commit 5. Until
-      // then `mapIcon('sleep')` falls back to the literal name, so the icon still
-      // renders and the switch stays exhaustive.
+      // Zzz / moon glyph — same `sleep` mapping used by ConnectionIcons.
       return 'sleep';
   }
 }

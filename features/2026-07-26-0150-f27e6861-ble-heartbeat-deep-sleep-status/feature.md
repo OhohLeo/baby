@@ -22,8 +22,12 @@ window, or when the app explicitly requests sleep, the device emits a new
 `GOING_TO_SLEEP` Status notification, takes a short flush window so the packet
 reaches the air, then enters deep sleep (which severs the BLE link). The app, on
 receiving `GOING_TO_SLEEP`, switches the device tile to a sleeping visual (a "Zzz"
-icon), raises a brief toast, stops its heartbeat interval, and closes its local
-BLE connection cleanly.
+icon), records a `'sleeping'` entry in the NotificationCenter, stops its
+heartbeat interval, and closes its local BLE connection cleanly. Because the
+device only ever drops the link to deep-sleep, the app also treats a *remote*
+link drop while connected (disconnect event, or a heartbeat write failing with
+a dead-link error) as the same sleeping transition — the fallback for a missed
+`GOING_TO_SLEEP`. A user-initiated disconnect stays `DISCONNECTED`.
 
 This feature reuses the existing `Command` and `Status` characteristics; it adds
 one command opcode (`SLEEP`) and one Status token (`GOING_TO_SLEEP`).
@@ -144,33 +148,45 @@ Status token.
    wake is selected/configured in `esp32_spec.md`.
 - `GOING_TO_SLEEP` MUST be delivered before the BLE radio is taken down so the
   app receives it whenever the device deep-sleeps while connected. If the link
-  drops without a preceding `GOING_TO_SLEEP`, the app falls back to the
-  existing disconnect handling (treated as `DISCONNECTED`, not `SLEEPING`).
+  drops without a preceding `GOING_TO_SLEEP` (the notify was missed — e.g. the
+  Web Bluetooth central misses the flush window), the app falls back to
+  treating the remote drop as `SLEEPING` — the device's only reason to sever
+  the link is deep sleep. Only a user-initiated disconnect transitions to
+  `DISCONNECTED`.
 
 **App-side state machine:**
 - The device status has three well-defined values:
   - `CONNECTED` — BLE link up, heartbeat running, connected (Bluetooth) icon
     shown.
-  - `SLEEPING` — `GOING_TO_SLEEP` received; the connected (Bluetooth) icon is
-    replaced with a "Zzz" icon; heartbeat interval stopped; local BLE
-    connection cleanly closed; a brief toast is raised:
-    "ESP32 entering Deep Sleep mode", icon 💤.
-  - `DISCONNECTED` — BLE link dropped without a preceding `GOING_TO_SLEEP`;
-    existing disconnect handling applies (no change to today's behavior).
-- Transitions are unambiguous: `CONNECTED → SLEEPING` on `GOING_TO_SLEEP`;
-  `CONNECTED → DISCONNECTED` on unplanned disconnect; `SLEEPING` is terminal
-  for this session (the app does not auto-reconnect on `SLEEPING`; the next
-  session starts fresh on the next user-initiated connect).
+  - `SLEEPING` — the device went to sleep. Primary trigger: `GOING_TO_SLEEP`
+    received. Fallback triggers (missed notify): the BLE disconnect event, or
+    a heartbeat write failing with a dead-link error, while `CONNECTED` **and
+    after the link has proven itself** (a Status token received, or a `PING`
+    write that landed). A drop before that is a failed connection, not sleep,
+    and surfaces as `'error'` — see `ui_spec.md` §0.2. The
+    connected (Bluetooth) icon is replaced with a "Zzz" icon; heartbeat
+    interval stopped; local BLE connection cleanly closed; a `'sleeping'`
+    entry ("ESP32 entering Deep Sleep mode", 💤 icon) is recorded in the
+    persistent NotificationCenter.
+  - `DISCONNECTED` — the user disconnected (or a connect attempt never
+    reached `CONNECTED`); existing disconnect handling applies.
+- Transitions are unambiguous: `CONNECTED → SLEEPING` on `GOING_TO_SLEEP` or
+  on a remote link drop; `CONNECTED → DISCONNECTED` on user-initiated
+  disconnect; `SLEEPING` is terminal for this session (the app does not
+  auto-reconnect on `SLEEPING`; the next session starts fresh on the next
+  user-initiated connect).
 
 **Error-handling requirements:**
 - App heartbeat write failures (e.g., transient BLE error) are logged and do
-  not crash the app; a single failed write does not transition the
-  app to `DISCONNECTED` — the existing disconnect signal (BLE disconnect event
-  or `GOING_TO_SLEEP`) is the authoritative transition trigger.
+  not crash the app; a single *transient* failed write does not transition the
+  state — the interval keeps ticking. Only a *dead-link* write failure (typed
+  `BleLinkDeadError`), the BLE disconnect event, or `GOING_TO_SLEEP` are
+  transition triggers, and all three transition to `SLEEPING`.
 - A late/missed heartbeat that still lands inside the inactivity window is
   tolerated by the device (no premature sleep).
-- `GOING_TO_SLEEP` must be received before the link tears down; if it is not
-  received, the app treats the drop as `DISCONNECTED`, not `SLEEPING`.
+- `GOING_TO_SLEEP` must be emitted before the link tears down; if it is not
+  received, the app still treats the remote drop as `SLEEPING` (fallback —
+  the device only drops the link to deep-sleep).
 - Existing command flow (`PROV`, `START_SOFTAP`, `HOTSPOT`,
   `TRANSFER_COMPLETE`) and existing Status tokens (`LINK_READY`,
   `CONNECTED:<mode>`, `ERROR_WIFI`, `IP_READY:<ip>`, `LOG_REFUSED_MTU:<mtu>`)
@@ -184,7 +200,7 @@ Status token.
 - **UI**: Feasible — see `ui_spec.md`. The app already subscribes to the Status
   characteristic and already understands `PONG`; adding a periodic `PING` write
   and a `GOING_TO_SLEEP` token handler with a small status-state machine and an
-  icon/toast is a self-contained change.
+  icon/notification is a self-contained change.
 
 ## 4. Acceptance Criteria
 - [ ] While the app is connected and in the foreground, it writes `PING` to the
@@ -205,9 +221,15 @@ Status token.
       deep-sleeps while connected.
 - [ ] On receiving `GOING_TO_SLEEP`, the
       app switches the device status to `SLEEPING`, replaces the connected
-      (Bluetooth) icon with a sleeping ("Zzz") icon, raises a brief toast
-      ("ESP32 entering Deep Sleep mode", 💤), stops the heartbeat interval, and
-      cleanly closes its local BLE connection.
+      (Bluetooth) icon with a sleeping ("Zzz") icon, records a `'sleeping'`
+      NotificationCenter entry ("ESP32 entering Deep Sleep mode", 💤 icon),
+      stops the heartbeat interval, and cleanly closes its local BLE
+      connection.
+- [ ] A remote link drop while `CONNECTED` without a preceding
+      `GOING_TO_SLEEP` (disconnect event, or a dead-link heartbeat write)
+      performs the same `SLEEPING` transition, provided the link had already
+      carried traffic; a drop before that transitions to `'error'`, and a
+      user-initiated disconnect to `DISCONNECTED`.
 - [ ] The app's device status state has three well-defined values
       (`CONNECTED` | `SLEEPING` | `DISCONNECTED`) with unambiguous transitions.
 - [ ] Existing command flow (`PROV`, `START_SOFTAP`, `HOTSPOT`,
@@ -232,33 +254,31 @@ Status token.
 - The "Zzz" icon asset/source — resolved in `ui_spec.md` §1/§4: the existing
   `@expo/vector-icons` `MaterialCommunityIcons` `sleep` glyph is reused (no new
   asset); single `sleep: 'sleep'` entry in `ui/src/constants/icons.ts`.
-- Whether the toast is a singleton (subsequent `GOING_TO_SLEEP` suppressed if
-  already `SLEEPING`) — resolved in `ui_spec.md` §4 (`useSleepStatus`): yes,
-  singleton — a `btState === 'sleeping'` guard makes the handler a no-op on a
-  second `GOING_TO_SLEEP`.
-- Transient toast mechanism — resolved in `ui_spec.md` §2/§4: `@main` accepts
-  the `@ui` proposal. A minimal `react-native-paper` `Snackbar`-backed
-  `<ToastHost>` mounted at the app root (no new dependency; `react-native-paper`
-  is the design system) driven by a non-persisted `useToastStore`
-  (`ui/src/stores/toast-store.ts`, `ui/src/components/ToastHost.tsx`,
-  mount in `ui/src/app/_layout.tsx`). A `'sleeping'` entry is also pushed into
-  the existing persistent `NotificationCenter` for history. This is a UI-only
-  implementation choice; it requires no change to `feature.md` §2 or
+- Whether the sleep notification is a singleton (subsequent `GOING_TO_SLEEP`
+  suppressed if already `SLEEPING`) — resolved in `ui_spec.md` §4
+  (`useDeviceBleSession`): yes, singleton — a per-session `handled` guard plus
+  the `btState === 'connected'` gate make the handler a no-op on a second
+  `GOING_TO_SLEEP`.
+- Transient toast mechanism — REVISED (2026-07-26, post-implementation): the
+  Snackbar `<ToastHost>` / `useToastStore` originally accepted here was
+  implemented, then removed during simplification. The Zzz device icon plus
+  the persistent `'sleeping'` `NotificationCenter` entry are the only sleep
+  surfaces; no transient toast ships. UI-only decision; no change to
   `/contracts/ble/gatt-profile.yaml`.
 - BLE disconnect lifecycle for the heartbeat stop trigger — resolved in
   `ui_spec.md` §2/§4: `@main` accepts the `@ui` proposal. A new
   `ble.subscribeDisconnect(deviceId, onDisconnect): Subscription` helper in
   `ui/src/services/ble.ts` (native → `manager.onDeviceDisconnected`; web → fan
   out the existing `gattserverdisconnected` to per-device callbacks, keeping the
-  regression test at `ble.test.ts:264-277` green). `useHeartbeat` and the
-  `SLEEPING`/`DISCONNECTED` state transitions both subscribe. UI-only; no
-  contract change.
+  regression test at `ble.test.ts:264-277` green). The single
+  `useDeviceBleSession` hook owns the subscription and every state transition.
+  UI-only; no contract change.
 - Whether a user-facing "Put device to sleep" control ships in this feature —
   resolved in `ui_spec.md` §4: out of scope for this feature. `BLE_COMMANDS.SLEEP`
   and `ble.writeSleep` are added (and exercised by unit tests) so the opcode is
   tolerated and the constant is not dead code, but no user affordance ships.
   Rationale: permissive wording in §2 ("the app may write `SLEEP`"), placement of
   a destructive terminal-for-session control needs deliberate product/design,
-  and the state machine / toast / icon all fire on `GOING_TO_SLEEP` regardless of
+  and the state machine / notification / icon all fire on `GOING_TO_SLEEP` regardless of
   whether it originated from the 120 s timeout or a future manual control. A
   follow-up feature can add the control by calling `ble.writeSleep(deviceId)`.

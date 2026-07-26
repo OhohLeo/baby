@@ -135,7 +135,7 @@ const fr: TranslationDictionary = {
     removeLabel: 'Supprimer la notification',
   },
   sleep: {
-    toast: "L'ESP32 entre en mode Deep Sleep",
+    notification: "L'ESP32 entre en mode Deep Sleep",
   },
 };
 
