@@ -43,7 +43,10 @@ constexpr char UPLOAD_DIR[] = "/uploads";
 
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 10000;
 
-constexpr uint32_t IDLE_TIMEOUT_MS = 300000;
+// Inactivity window (device-side autonomous sleep). feature.md §2 pins the
+// target at 120 s. Was 300000 (5 min) before the heartbeat feature; lowered
+// so the device sleeps within ~2 min of the app abandoning the link.
+constexpr uint32_t IDLE_TIMEOUT_MS = 120000;
 
 // Long-press threshold: hold >= this many ms to enter the BLE advertising
 // window instead of capturing a photo. Coarse timing; polled, no ISR.
@@ -75,19 +78,19 @@ constexpr char BLE_SERVICE_BABY_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def01234567
 constexpr char BLE_CHAR_COMMAND[] = "a1b2c3d4-1234-5678-9abc-def012345679";
 constexpr char BLE_CHAR_STATUS[] = "a1b2c3d4-1234-5678-9abc-def01234567a";
 constexpr char BLE_CHAR_LOG_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def01234567b";
-constexpr char BLE_CHAR_LOG_STREAM[]  = "a1b2c3d4-1234-5678-9abc-def01234567c";
+constexpr char BLE_CHAR_LOG_STREAM[] = "a1b2c3d4-1234-5678-9abc-def01234567c";
 
 // BLE log streaming opcodes (Log Control characteristic, uint8).
 // NORMATIVE per feature.md §2 / contracts/ble/gatt-profile.yaml.
-constexpr uint8_t BLE_LOG_OPCODE_STOP  = 0x00;
+constexpr uint8_t BLE_LOG_OPCODE_STOP = 0x00;
 constexpr uint8_t BLE_LOG_OPCODE_START = 0x01;
 
 // BLE MTU policy (per feature.md §2 / gatt-profile.yaml).
 //   target    : requested via NimBLEDevice::setMTU(...); max supported by NimBLE.
 //   min       : below this, the device REFUSES to start streaming (WARNING).
 //   app_max   : the app MUST buffer up to this many bytes per log line.
-constexpr uint16_t BLE_MTU_TARGET         = 512;
-constexpr uint16_t BLE_MTU_MIN_STREAMING  = 256;
+constexpr uint16_t BLE_MTU_TARGET = 512;
+constexpr uint16_t BLE_MTU_MIN_STREAMING = 256;
 constexpr uint16_t BLE_LOG_APP_BUFFER_MAX = 512;
 
 // BLE log ring buffer (device-side LOG stream staging). Drop-oldest on
@@ -107,11 +110,31 @@ constexpr char FIRMWARE_REVISION[] = "baby-fw-1.0.0";
 constexpr char BLE_PAYLOAD_LINK_READY[] = "LINK_READY";
 constexpr char BLE_PAYLOAD_PING[] = "PING";
 constexpr char BLE_PAYLOAD_PONG[] = "PONG";
+// New heartbeat / sleep-vocabulary tokens (feature.md §2). Carried by the
+// existing Command (write) and Status (notify) characteristics — no new
+// characteristics. `SLEEP` is the app→device manual sleep request; the device
+// runs the same sleep sequence as the inactivity-timeout path. `GOING_TO_SLEEP`
+// is the device→app notice emitted exactly once before the BLE radio is torn
+// down (inactivity-timeout or `SLEEP`), so the app can move to a "sleeping"
+// presentation instead of seeing an abrupt disconnect.
+constexpr char BLE_PAYLOAD_SLEEP[] = "SLEEP";
+constexpr char BLE_PAYLOAD_GOING_TO_SLEEP[] = "GOING_TO_SLEEP";
 // Emitted on Status as `LOG_REFUSED_MTU:<negotiated>` when a START opcode is
 // refused because the negotiated MTU is below BLE_MTU_MIN_STREAMING. Log
 // Control cannot NACK, so this is the only way the app learns the stream never
 // started.
 constexpr char BLE_PAYLOAD_LOG_REFUSED_MTU[] = "LOG_REFUSED_MTU";
+
+// Bounded pre-sleep flush window (feature.md §2). NimBLE notify() is async:
+// the controller ships the GOING_TO_SLEEP PDU on the next BLE connection
+// event. The advertising preferred params set a 30–50 ms connection interval,
+// so 200 ms = ~4–7 connection events — ample headroom for the notify to reach
+// the air before `NimBLEDevice::deinit(true)` tears the controller down.
+// Blocking `delay()` is acceptable here: this runs in the shutdown path only,
+// the task watchdog is already de-initialized (`deinitWatchdogIfActive` in
+// `setup()`), and the BLE controller ships the queued PDU from a separate
+// host-task/core regardless of the main task blocking on `delay()`.
+constexpr uint32_t SLEEP_NOTIFY_FLUSH_MS = 200;
 
 }  // namespace cfg
 
