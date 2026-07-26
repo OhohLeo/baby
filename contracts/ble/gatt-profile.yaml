@@ -27,6 +27,16 @@ services:
   - name: Baby Control
     uuid: a1b2c3d4-1234-5678-9abc-def012345678
     characteristics:
+      # Command — app→device well-known opcodes (UTF-8 strings): PROV,
+      # START_SOFTAP, HOTSPOT, TRANSFER_COMPLETE, PING, and SLEEP.
+      # PING is the link-level heartbeat: the device resets its inactivity
+      # timer on it (as on any valid command) and acks it with a PONG Status
+      # notification.
+      # SLEEP is a manual sleep request: the device runs the same sleep
+      # sequence as the inactivity-timeout path (emit GOING_TO_SLEEP on the
+      # Status characteristic, take a short flush window, then deep-sleep,
+      # severing the BLE link). SLEEP is a valid command and resets the
+      # inactivity timer before the sleep sequence runs.
       - name: Command
         uuid: a1b2c3d4-1234-5678-9abc-def012345679
         properties: [write]
@@ -34,8 +44,15 @@ services:
 
       # Status — device→app notifications. Free-form UTF-8 tokens, some with a
       # `:`-separated argument: LINK_READY, PONG, CONNECTED:<mode>, ERROR_WIFI,
-      # IP_READY:<ip>, and LOG_REFUSED_MTU:<negotiated_mtu>. The app MUST ignore
-      # tokens it does not recognise.
+      # IP_READY:<ip>, LOG_REFUSED_MTU:<negotiated_mtu>, and GOING_TO_SLEEP.
+      # The app MUST ignore tokens it does not recognise.
+      #
+      # GOING_TO_SLEEP — emitted exactly once, immediately before the device
+      # tears down the BLE radio and enters deep sleep (either because the
+      # inactivity window elapsed with no activity, or because the app wrote
+      # the SLEEP command). After this token the BLE link is severed; the app
+      # MUST treat its reception as the authoritative end-of-session signal
+      # (replacing what would otherwise look like an abrupt disconnect).
       #
       # LOG_REFUSED_MTU:<negotiated_mtu> (NORMATIVE) — emitted when a START
       # opcode is refused because the negotiated MTU is below the 256 minimum.
