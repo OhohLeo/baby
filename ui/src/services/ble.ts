@@ -3,6 +3,7 @@ import { BleManager, Device, State, Subscription } from 'react-native-ble-plx';
 import {
   BLE_UUIDS,
   BLE_DEVICE_NAME_PREFIX,
+  BLE_COMMANDS,
   BLE_PAYLOAD_TOKENS,
   BLE_LOG_OPCODES,
 } from '@/constants/ble';
@@ -169,13 +170,44 @@ export async function writePing(deviceId: string): Promise<void> {
   await sendCommand(deviceId, BLE_PAYLOAD_TOKENS.PING);
 }
 
+/**
+ * Manual sleep request — feature.md §2. The device runs the same sleep sequence
+ * as the inactivity-timeout path (emit `GOING_TO_SLEEP`, flush, deep-sleep). No
+ * user-facing affordance ships in this feature (`ui_spec.md` §4 `SLEEP` scope
+ * decision); the helper exists so the constant is not dead code and a follow-up
+ * control can call it.
+ */
+export async function writeSleep(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.SLEEP);
+}
+
 export function subscribeStatusTokens(
   deviceId: string,
   onToken: (token: string) => void,
 ): Subscription {
   return subscribeStatus(deviceId, (payload) => {
-    if (payload === BLE_PAYLOAD_TOKENS.LINK_READY || payload === BLE_PAYLOAD_TOKENS.PONG) {
+    if (
+      payload === BLE_PAYLOAD_TOKENS.LINK_READY ||
+      payload === BLE_PAYLOAD_TOKENS.PONG ||
+      payload === BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP
+    ) {
       onToken(payload);
+    }
+  });
+}
+
+/**
+ * Watch Status for the device announcing imminent deep sleep
+ * (`GOING_TO_SLEEP`). Mirrors `subscribeLogStartRefused`: a thin filter over
+ * `subscribeStatus` so callers receive exactly one callback per sleep
+ * transition. The contract guarantees the token is emitted exactly once before
+ * the BLE radio is taken down (feature.md §2); consumers MUST treat reception
+ * as authoritative end-of-session.
+ */
+export function subscribeGoingToSleep(deviceId: string, onSleep: () => void): Subscription {
+  return subscribeStatus(deviceId, (payload) => {
+    if (payload === BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP) {
+      onSleep();
     }
   });
 }
