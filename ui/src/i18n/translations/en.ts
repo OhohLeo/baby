@@ -25,6 +25,10 @@ const en = {
     current: 'Current',
     rollback: 'Rollback',
     seeAll: 'See all',
+    // Device-tile / accessibility label for the SLEEPING state (feature: deep-sleep
+    // status notification). The 💤 is conveyed by the `sleep` icon, not the string,
+    // so the label stays readable on web/Android.
+    sleeping: 'Sleeping (deep sleep)',
   },
   nav: {
     openDevices: 'Open devices',
@@ -129,6 +133,10 @@ const en = {
     closeLabel: 'Close notifications',
     removeLabel: 'Remove notification',
   },
+  sleep: {
+    // Brief toast on GOING_TO_SLEEP — verbatim from feature.md §2.
+    toast: 'ESP32 entering Deep Sleep mode',
+  },
 };
 
 export default en;
@@ -160,6 +168,7 @@ export type TranslationDictionary = {
     current: string;
     rollback: string;
     seeAll: string;
+    sleeping: string;
   };
   nav: {
     openDevices: string;
@@ -261,5 +270,8 @@ export type TranslationDictionary = {
     openLabel: string;
     closeLabel: string;
     removeLabel: string;
+  };
+  sleep: {
+    toast: string;
   };
 };

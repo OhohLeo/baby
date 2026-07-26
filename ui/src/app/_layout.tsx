@@ -3,6 +3,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { PaperProvider, MD3LightTheme, MD3DarkTheme } from 'react-native-paper';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AppShell from '@/components/AppShell';
+import { ToastHost } from '@/components/ToastHost';
 import { TOKENS } from '@/constants/theme';
 import { ThemePreferenceProvider, useThemePreference } from '@/hooks/use-theme-preference';
 import { LocaleProvider } from '@/contexts/LocaleContext';
@@ -78,10 +79,12 @@ const darkTheme = {
 function ThemedApp() {
   const { isDark } = useThemePreference();
   return (
-    <PaperProvider theme={isDark ? darkTheme : lightTheme} settings={paperSettings}>
+    <PaperProvider theme={isDark ? darkTheme : lightTheme}>
       <AppShell>
         <Slot />
       </AppShell>
+      {/* Snackbar needs the Paper context — mount inside PaperProvider. */}
+      <ToastHost />
     </PaperProvider>
   );
 }
