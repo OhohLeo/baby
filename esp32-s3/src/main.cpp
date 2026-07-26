@@ -41,6 +41,14 @@ enum class ConnectivityMode : uint8_t {
 };
 
 static volatile bool shutdownRequested = false;
+// Deferred-sleep request set by the SLEEP command's write callback and
+// consumed in loop(), mirroring the `shutdownRequested` pattern for
+// TRANSFER_COMPLETE. Funneling both the idle-timeout and the SLEEP paths
+// through loop() (rather than running the shutdown from the BLE callback)
+// keeps the unified shutdown sequence single-threaded —
+// `esp_deep_sleep_start()` never returns, so the "exactly once" guarantee
+// is structural, not mutex-based.
+static volatile bool s_sleepNoticeRequested = false;
 static volatile uint32_t lastActivityMs = 0;
 static ConnectivityMode s_connectivityMode = ConnectivityMode::ColdBoot;
 static uint32_t s_modeStartMs = 0;
@@ -112,6 +120,17 @@ void handleBleCommand(const String& command) {
             // Defer teardown to loop(): calling NimBLEDevice::deinit() here would free
             // the BLE stack from inside its own GATT write callback (use-after-free).
             shutdownRequested = true;
+            break;
+
+        case bleCommandParser::CommandType::SLEEP:
+            LOG_INFO(TAG_BLE, "SLEEP command, requesting noticed shutdown");
+            // `lastActivityMs` was already reset at the top of this callback,
+            // satisfying "SLEEP resets the inactivity timer before the
+            // sequence runs" (feature.md §2) and eliminating the
+            // timer-vs-teardown race. The unified sleep sequence runs from
+            // loop(); this callback only sets the deferred flag, mirroring
+            // TRANSFER_COMPLETE.
+            s_sleepNoticeRequested = true;
             break;
 
         default:
@@ -412,7 +431,8 @@ void handleButtonWhileAwake() {
         // advertising window and onto the full idle timeout.
         if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
             s_connectivityMode = ConnectivityMode::PhotoWake;
-            LOG_INFO(TAG_SYS, "Short press during advertising window: promoting to full connectivity mode");
+            LOG_INFO(TAG_SYS,
+                     "Short press during advertising window: promoting to full connectivity mode");
         }
     }
 
@@ -423,6 +443,37 @@ void handleButtonWhileAwake() {
 }
 #endif
 
+#if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+// Unified pre-sleep shutdown. Emits `GOING_TO_SLEEP` on the Status
+// characteristic, takes a bounded flush window (`cfg::SLEEP_NOTIFY_FLUSH_MS`),
+// then mirrors the `TRANSFER_COMPLETE` teardown: stop HTTP, mDNS, Wi-Fi, stop
+// BLE advertising, deinit NimBLE, re-arm EXT1 wake, enter deep sleep. Called
+// only from `loop()` (single-threaded). The defensive `s_goingToSleepEmitted`
+// guard is structurally redundant because `esp_deep_sleep_start()` never
+// returns, but it documents the exactly-once intent and protects against
+// future re-entry.
+static bool s_goingToSleepEmitted = false;
+
+void enterDeepSleepWithNotice() {
+    if (!s_goingToSleepEmitted) {
+        s_goingToSleepEmitted = true;
+        LOG_INFO(TAG_SYS, "Emitting GOING_TO_SLEEP before deep sleep");
+        bleConnectivity::notifyStatus(cfg::BLE_PAYLOAD_GOING_TO_SLEEP);
+        delay(cfg::SLEEP_NOTIFY_FLUSH_MS);  // bounded; see Config.h comment
+    }
+    LOG_INFO(TAG_BLE, "Sleep teardown (notice path)");
+    httpServer::stop();
+    mdnsManager::stop();
+    wifiManager::disconnect();
+    bleConnectivity::stopAdvertising();
+    NimBLEDevice::deinit(true);
+    LOG_INFO(TAG_BLE, "Radios shutdown complete");
+    configureExt1Wakeup();
+    enterDeepSleep();  // logs "Entering deep sleep", Serial.flush(),
+                       // esp_deep_sleep_start()
+}
+#endif
+
 // cppcheck-suppress unusedFunction
 void loop() {
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
@@ -430,6 +481,9 @@ void loop() {
     httpServer::handleClient();
 
     if (shutdownRequested) {
+        // TRANSFER_COMPLETE — existing path, UNCHANGED: no GOING_TO_SLEEP.
+        // (Contract: GOING_TO_SLEEP is only for inactivity-timeout + SLEEP,
+        //  per gatt-profile.yaml:50-55.)
         LOG_INFO(TAG_BLE, "Shutting down radios (TRANSFER_COMPLETE)");
         httpServer::stop();
         mdnsManager::stop();
@@ -442,10 +496,15 @@ void loop() {
         return;
     }
 
+    if (s_sleepNoticeRequested) {
+        LOG_INFO(TAG_BLE, "Sleep requested (SLEEP command)");
+        enterDeepSleepWithNotice();
+        return;  // never reached
+    }
+
     if (millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
-        LOG_INFO(TAG_SYS, "Idle timeout reached, entering deep sleep");
-        configureExt1Wakeup();
-        enterDeepSleep();
+        LOG_INFO(TAG_SYS, "Idle timeout reached, entering deep sleep with notice");
+        enterDeepSleepWithNotice();
     }
 
     // Mode-aware idle timeout. The 2-min advertising window is anchored at

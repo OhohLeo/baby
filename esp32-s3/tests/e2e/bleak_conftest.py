@@ -34,6 +34,13 @@ CHAR_STATUS = "a1b2c3d4-1234-5678-9abc-def01234567a"
 PAYLOAD_LINK_READY = "LINK_READY"
 PAYLOAD_PING = b"PING"
 PAYLOAD_PONG = "PONG"
+# New heartbeat / sleep-vocabulary tokens (feature.md §2 / esp32_spec.md §6
+# preamble). `SLEEP` is the app→device manual sleep request (bytes, written to
+# the Command characteristic); `GOING_TO_SLEEP` is the device→app notice
+# emitted exactly once before the BLE radio is torn down (str, compared against
+# Status notifications).
+PAYLOAD_SLEEP = b"SLEEP"
+PAYLOAD_GOING_TO_SLEEP = "GOING_TO_SLEEP"
 
 DEFAULT_SCAN_TIMEOUT = 10.0
 DEFAULT_NOTIFY_TIMEOUT = 5.0
