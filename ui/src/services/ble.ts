@@ -171,6 +171,32 @@ export async function writePing(deviceId: string): Promise<void> {
 }
 
 /**
+ * Subscribe to BLE link disconnect events (Objection 2 — UI side).
+ *
+ * Native: registers `manager.onDeviceDisconnected(deviceId, …)`, the
+ * event-based disconnect signal the heartbeat needs to stop hammering a dead
+ * link. Returns the ble-plx `Subscription` whose `remove()` reverses it.
+ *
+ * Web: registers a per-device callback that the existing
+ * `gattserverdisconnected` listener in `hookDisconnect` fans out to (in
+ * addition to clearing the GATT cache, preserving the regression test at
+ * `ble.test.ts:264-277`). Multiple subscribers per device are supported; each
+ * `Subscription.remove()` removes only its own callback.
+ */
+export function subscribeDisconnect(deviceId: string, onDisconnect: () => void): Subscription {
+  if (Platform.OS === 'web') {
+    return subscribeDisconnectWeb(deviceId, onDisconnect) as unknown as Subscription;
+  }
+  const mgr = initialize();
+  return mgr.onDeviceDisconnected(deviceId, (err, _device) => {
+    if (err) {
+      console.warn('BLE onDeviceDisconnected error:', err);
+    }
+    onDisconnect();
+  });
+}
+
+/**
  * Manual sleep request — feature.md §2. The device runs the same sleep sequence
  * as the inactivity-timeout path (emit `GOING_TO_SLEEP`, flush, deep-sleep). No
  * user-facing affordance ships in this feature (`ui_spec.md` §4 `SLEEP` scope
@@ -361,6 +387,8 @@ type WebDeviceEntry = {
   disconnectHooked?: boolean;
   /** In-flight `gatt.connect()`, shared by concurrent `ensureConnected` callers. */
   connecting?: Promise<BluetoothRemoteGATTServer>;
+  /** Per-device disconnect subscribers — fanned out from the single `gattserverdisconnected` listener. */
+  disconnectCallbacks?: Set<() => void>;
 };
 
 const webDevices = new Map<string, WebDeviceEntry>();
@@ -427,7 +455,81 @@ function hookDisconnect(entry: WebDeviceEntry): void {
   entry.device.addEventListener('gattserverdisconnected', () => {
     entry.server = undefined;
     entry.chars.clear();
+    // Fan out to any per-device disconnect subscribers (subscribeDisconnect).
+    // Iteration over a snapshot guards against a callback unsubscribing itself
+    // or a sibling mid-iteration (Set iteration order is insertion order).
+    const callbacks = entry.disconnectCallbacks;
+    if (callbacks) {
+      for (const cb of [...callbacks]) {
+        try {
+          cb();
+        } catch (err) {
+          console.warn('Web Bluetooth disconnect subscriber threw:', err);
+        }
+      }
+    }
   });
+}
+
+/**
+ * Web-Bluetooth arm of `subscribeDisconnect` (Objection 2 — UI side). Appends a
+ * per-device callback that the single `gattserverdisconnected` listener
+ * installed by `hookDisconnect` fans out to. The listener stays single-shot per
+ * device (`entry.disconnectHooked` guard), preserving the regression test at
+ * `ble.test.ts:264-277`. Returns a `{remove}` handle that detaches only this
+ * subscriber; the underlying listener stays alive for the cached device entry.
+ */
+function subscribeDisconnectWeb(
+  deviceId: string,
+  onDisconnect: () => void,
+): { remove: () => void } {
+  // resolveWebEntry is async, but we cannot await here without changing the
+  // synchronous `Subscription` shape callers depend on. Resolve synchronously
+  // from the cache; if the device is unknown fall back to the async path so a
+  // disconnect subscriber on a freshly rehydrated device still wires up.
+  const cached = webDevices.get(deviceId);
+  if (cached) {
+    return attachWebDisconnect(cached, onDisconnect);
+  }
+  let removed = false;
+  let handle: { remove: () => void } | null = null;
+  void resolveWebEntry(deviceId)
+    .then((entry) => {
+      if (removed) {
+        return;
+      }
+      handle = attachWebDisconnect(entry, onDisconnect);
+    })
+    .catch((err) => {
+      console.warn('subscribeDisconnect: could not resolve Web Bluetooth device:', err);
+    });
+  return {
+    remove: () => {
+      removed = true;
+      handle?.remove();
+    },
+  };
+}
+
+function attachWebDisconnect(
+  entry: WebDeviceEntry,
+  onDisconnect: () => void,
+): { remove: () => void } {
+  if (!entry.disconnectCallbacks) {
+    entry.disconnectCallbacks = new Set();
+  }
+  entry.disconnectCallbacks.add(onDisconnect);
+  // Ensure the underlying listener is installed even if `subscribeDisconnect`
+  // is called before the first `ensureConnected` (idempotent via the
+  // `disconnectHooked` guard, so the regression test that asserts
+  // `addEventListener` is called exactly once across a connect/drop/reconnect
+  // cycle stays green).
+  hookDisconnect(entry);
+  return {
+    remove: () => {
+      entry.disconnectCallbacks?.delete(onDisconnect);
+    },
+  };
 }
 
 /**
