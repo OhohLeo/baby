@@ -1,4 +1,5 @@
 #include "BleCommandParser.h"
+
 #include "Logger.h"
 
 namespace bleCommandParser {
@@ -27,6 +28,8 @@ ParsedCommand parse(const String& input) {
         }
     } else if (input == "TRANSFER_COMPLETE") {
         result.type = CommandType::TRANSFER_COMPLETE;
+    } else if (input == "SLEEP") {
+        result.type = CommandType::SLEEP;
     }
 
     if (result.type == CommandType::UNKNOWN) {
@@ -36,4 +39,4 @@ ParsedCommand parse(const String& input) {
     return result;
 }
 
-}
+}  // namespace bleCommandParser

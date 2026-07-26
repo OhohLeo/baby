@@ -10,6 +10,7 @@ enum class CommandType {
     START_SOFTAP,
     HOTSPOT,
     TRANSFER_COMPLETE,
+    SLEEP,  // Manual sleep request — emits GOING_TO_SLEEP, then deep sleep.
     UNKNOWN
 };
 
@@ -21,6 +22,6 @@ struct ParsedCommand {
 
 ParsedCommand parse(const String& input);
 
-}
+}  // namespace bleCommandParser
 
 #endif
