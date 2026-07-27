@@ -23,6 +23,8 @@ const BLINK_HALF_MS = 500;
  *  - connecting — theme bluetooth blue, 1 s opacity blink;
  *  - connected  — solid bluetooth blue;
  *  - error      — theme error red;
+ *  - sleeping   — `sleep` (moon) glyph, muted surface colour, "Sleeping (deep
+ *    sleep)" a11y label (feature: BLE heartbeat & deep-sleep status);
  *  - disconnected — empty slot of the same size (no layout shift).
  * Wi-Fi icon is intentionally not rendered for now.
  */
@@ -62,6 +64,22 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ btState, size = 20 })
 
   if (btState === 'disconnected') {
     return <View style={{ width: size, height: size }} />;
+  }
+
+  if (btState === 'sleeping') {
+    // §4 (Device-tile icon) — replace the Bluetooth glyph with the `sleep`
+    // (moon) glyph when the device entered Deep Sleep. Same size×size slot as
+    // the connected icon so no layout shift; same `styles.row` + `styles.iconWrap`
+    // accelerators the connected branch uses, so the a11y label has the same
+    // surface area as the connecting/connected/error images.
+    const sleepLabel = translate('common.sleeping');
+    return (
+      <View style={styles.row}>
+        <View accessibilityLabel={sleepLabel} style={styles.iconWrap}>
+          <Icon source={mapIcon('sleep')} size={size} color={t.onSurfaceVar} />
+        </View>
+      </View>
+    );
   }
 
   const color = btState === 'error' ? t.error : t.bluetooth;

@@ -27,6 +27,7 @@ const fr: TranslationDictionary = {
     current: 'Actuel',
     rollback: 'Retour arrière',
     seeAll: 'Voir tout',
+    sleeping: 'En veille (sommeil profond)',
   },
   nav: {
     openDevices: 'Ouvrir les appareils',
@@ -132,6 +133,9 @@ const fr: TranslationDictionary = {
     openLabel: 'Ouvrir les notifications',
     closeLabel: 'Fermer les notifications',
     removeLabel: 'Supprimer la notification',
+  },
+  sleep: {
+    notification: "L'ESP32 entre en mode Deep Sleep",
   },
 };
 

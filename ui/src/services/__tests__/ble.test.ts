@@ -1,7 +1,8 @@
+import { Platform } from 'react-native';
 import { BleManager, State } from 'react-native-ble-plx';
 import * as blePlxMock from 'react-native-ble-plx';
 import * as ble from '@/services/ble';
-import { BLE_PAYLOAD_TOKENS, BLE_UUIDS } from '@/constants/ble';
+import { BLE_COMMANDS, BLE_PAYLOAD_TOKENS, BLE_UUIDS } from '@/constants/ble';
 
 jest.mock('react-native-ble-plx', () => {
   const mockMonitor = jest.fn();
@@ -12,6 +13,7 @@ jest.mock('react-native-ble-plx', () => {
   const mockStartScan = jest.fn();
   const mockStopScan = jest.fn();
   const mockState = jest.fn();
+  const mockOnDeviceDisconnected = jest.fn();
 
   const Subscription = { remove: jest.fn() };
   const FakeDevice = {
@@ -27,6 +29,7 @@ jest.mock('react-native-ble-plx', () => {
     readCharacteristicForDevice: mockRead,
     writeCharacteristicWithResponseForDevice: mockWrite,
     monitorCharacteristicForDevice: mockMonitor,
+    onDeviceDisconnected: mockOnDeviceDisconnected,
   }));
 
   return {
@@ -43,6 +46,7 @@ jest.mock('react-native-ble-plx', () => {
       mockStartScan,
       mockStopScan,
       mockState,
+      mockOnDeviceDisconnected,
     },
   };
 });
@@ -95,6 +99,37 @@ describe('ble service: writePing', () => {
     expect(decoded).toBe(BLE_PAYLOAD_TOKENS.PING);
     expect([...decoded]).toHaveLength(4);
   });
+
+  it('rethrows a dead-link native failure as BleLinkDeadError', async () => {
+    // react-native-ble-plx BleErrorCode.DeviceDisconnected (201) — the link
+    // itself is gone, the typed signal useDeviceBleSession flips to sleeping on.
+    mocks.__mocks.mockWrite.mockRejectedValue(
+      Object.assign(new Error('Device device-1 was disconnected'), { errorCode: 201 }),
+    );
+    await expect(ble.writePing('device-1')).rejects.toBeInstanceOf(ble.BleLinkDeadError);
+  });
+
+  it('keeps the original error for a transient native failure', async () => {
+    const transient = Object.assign(new Error('Operation timed out'), { errorCode: 0 });
+    mocks.__mocks.mockWrite.mockRejectedValue(transient);
+    await expect(ble.writePing('device-1')).rejects.toBe(transient);
+  });
+});
+
+describe('ble service: writeSleep', () => {
+  it('writes exactly the 5-byte ASCII SLEEP (base64-encoded)', async () => {
+    mocks.__mocks.mockWrite.mockResolvedValue({});
+    await ble.writeSleep('device-1');
+    expect(mocks.__mocks.mockWrite).toHaveBeenCalledTimes(1);
+    const [deviceId, service, characteristic, encoded] = mocks.__mocks.mockWrite.mock.calls[0];
+    expect(deviceId).toBe('device-1');
+    expect(service).toBe(BLE_UUIDS.BABY_CONTROL_SERVICE);
+    expect(characteristic).toBe(BLE_UUIDS.COMMAND_CHARACTERISTIC);
+    // base64-decode the payload and assert exactly the 5 bytes SLEEP
+    const decoded = atob(encoded);
+    expect(decoded).toBe(BLE_COMMANDS.SLEEP);
+    expect([...decoded]).toHaveLength(5);
+  });
 });
 
 describe('ble service: subscribeStatusTokens', () => {
@@ -106,7 +141,7 @@ describe('ble service: subscribeStatusTokens', () => {
     callback(null, { value: base64Value });
   }
 
-  it('forwards LINK_READY and PONG and ignores other Status payloads', () => {
+  it('forwards LINK_READY, PONG, and GOING_TO_SLEEP and ignores other Status payloads', () => {
     const onToken = jest.fn();
     mocks.__mocks.mockMonitor.mockReturnValue({ remove: jest.fn() });
     const sub = ble.subscribeStatusTokens('device-1', onToken);
@@ -118,14 +153,18 @@ describe('ble service: subscribeStatusTokens', () => {
       expect.any(Function),
     );
 
-    // Emit LINK_READY then PONG then a non-token wi-fi status payload
+    // Emit LINK_READY, PONG, GOING_TO_SLEEP, then a non-token CONNECTED:wifi
+    // payload that must stay ignored (feature.md §2 — recognise exactly the
+    // forward set, drop everything else).
     emit(mocks.__mocks.mockMonitor, btoa(BLE_PAYLOAD_TOKENS.LINK_READY));
     emit(mocks.__mocks.mockMonitor, btoa(BLE_PAYLOAD_TOKENS.PONG));
+    emit(mocks.__mocks.mockMonitor, btoa(BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP));
     emit(mocks.__mocks.mockMonitor, btoa('CONNECTED:wifi'));
 
-    expect(onToken).toHaveBeenCalledTimes(2);
+    expect(onToken).toHaveBeenCalledTimes(3);
     expect(onToken).toHaveBeenNthCalledWith(1, BLE_PAYLOAD_TOKENS.LINK_READY);
     expect(onToken).toHaveBeenNthCalledWith(2, BLE_PAYLOAD_TOKENS.PONG);
+    expect(onToken).toHaveBeenNthCalledWith(3, BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP);
     expect(onToken).not.toHaveBeenCalledWith('CONNECTED:wifi');
   });
 
@@ -197,8 +236,12 @@ describe('ble service: Web Bluetooth link recovery', () => {
         gatt.connected = true;
         return gatt;
       }),
+      // Chrome fires `gattserverdisconnected` for a local disconnect exactly as
+      // it does for a peripheral-initiated drop — the fake must too, or the
+      // suppression path goes untested.
       disconnect: jest.fn(() => {
         gatt.connected = false;
+        listeners.forEach((l) => l());
       }),
     };
     const device = {
@@ -215,7 +258,13 @@ describe('ble service: Web Bluetooth link recovery', () => {
       gatt.connected = false;
       listeners.forEach((l) => l());
     };
-    return { device, gatt, getPrimaryService, characteristic, dropLink };
+    // A `gattserverdisconnected` delivered for a link that has already been
+    // replaced: the event is queued as a task, so it can land after a
+    // reconnect resolved and the link is live again.
+    const emitStaleDisconnect = () => {
+      listeners.forEach((l) => l());
+    };
+    return { device, gatt, getPrimaryService, characteristic, dropLink, emitStaleDisconnect };
   }
 
   async function pickDevice(fake: ReturnType<typeof makeFakeDevice>) {
@@ -369,6 +418,183 @@ describe('ble service: Web Bluetooth link recovery', () => {
     expect(a).toBe(fake.device);
     expect(b).toBe(fake.device);
     expect(fake.gatt.connect).toHaveBeenCalledTimes(1);
+  });
+
+  // Some dispatchers (`writePing`, `subscribeDisconnect`) are gated on
+  // `Platform.OS === 'web'`; register hooks that flip the shared mock for a
+  // describe block and restore it so every native test stays green.
+  function useWebPlatform(): void {
+    let originalOs: typeof Platform.OS;
+    beforeEach(() => {
+      originalOs = Platform.OS;
+      Platform.OS = 'web';
+    });
+    afterEach(() => {
+      Platform.OS = originalOs;
+    });
+  }
+
+  describe('writePing (web)', () => {
+    useWebPlatform();
+
+    it('fails closed with BleLinkDeadError on a dead link without reconnecting', async () => {
+      const fake = makeFakeDevice();
+      await pickDevice(fake);
+      await ble.connectWeb('web-device-1');
+      fake.dropLink();
+
+      await expect(ble.writePing('web-device-1')).rejects.toBeInstanceOf(ble.BleLinkDeadError);
+      // connect was only called once during connectWeb — the keep-alive must
+      // never re-open a link the sleep path just closed.
+      expect(fake.gatt.connect).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('subscribeDisconnect (web)', () => {
+    // Exercises the web branch that fans out the single
+    // `gattserverdisconnected` listener installed by `hookDisconnect`.
+    useWebPlatform();
+
+    it('dropLink fans out to per-device disconnect subscribers AND clears the cache', async () => {
+      const fake = makeFakeDevice();
+      await pickDevice(fake);
+      await ble.connectWeb('web-device-1');
+      // connectWeb installs the listener exactly once via hookDisconnect.
+      expect(fake.device.addEventListener).toHaveBeenCalledTimes(1);
+
+      const onDisconnect = jest.fn();
+      const sub = ble.subscribeDisconnect('web-device-1', onDisconnect);
+      expect(onDisconnect).not.toHaveBeenCalled();
+
+      fake.dropLink();
+
+      expect(onDisconnect).toHaveBeenCalledTimes(1);
+
+      // Cache cleared: a subsequent log-stream write reconnects (the existing
+      // regression at ~267-286 keeps verifying no stale-server reuse).
+      expect(fake.gatt.connect).toHaveBeenCalledTimes(1);
+      await ble.startLogStreamingWeb('web-device-1');
+      expect(fake.gatt.connect).toHaveBeenCalledTimes(2);
+
+      // Per-subscriber removal detaches only this callback; a second dropLink
+      // fires no further callbacks here (the underlying single listener stays
+      // installed, so `addEventListener` is still called exactly once —
+      // regression at ~288-301 stays green).
+      sub.remove();
+      fake.dropLink();
+      expect(onDisconnect).toHaveBeenCalledTimes(1);
+      expect(fake.device.addEventListener).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not report our own disconnect() as a device-initiated drop', async () => {
+      // Regression: the Disconnect button / device removal tore the link down
+      // locally, Chrome fired `gattserverdisconnected`, and subscribers read it
+      // as the peripheral going to sleep — flipping the tile to Zzz.
+      const fake = makeFakeDevice();
+      await pickDevice(fake);
+      await ble.connectWeb('web-device-1');
+
+      const onDisconnect = jest.fn();
+      ble.subscribeDisconnect('web-device-1', onDisconnect);
+
+      await ble.disconnectWeb('web-device-1');
+
+      expect(fake.gatt.disconnect).toHaveBeenCalledTimes(1);
+      expect(onDisconnect).not.toHaveBeenCalled();
+
+      // The suppression is one-shot: the next drop is the device's own.
+      await ble.connectWeb('web-device-1');
+      fake.dropLink();
+      expect(onDisconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores a stale disconnect event delivered after the link came back', async () => {
+      // Regression: `gattserverdisconnected` is dispatched as a task, so an
+      // event queued for a superseded link could land after the reconnect
+      // resolved — putting a freshly paired device straight into Zzz.
+      const fake = makeFakeDevice();
+      await pickDevice(fake);
+      await ble.connectWeb('web-device-1');
+      await ble.startLogStreamingWeb('web-device-1');
+      expect(fake.getPrimaryService).toHaveBeenCalledTimes(1);
+
+      const onDisconnect = jest.fn();
+      ble.subscribeDisconnect('web-device-1', onDisconnect);
+
+      fake.emitStaleDisconnect();
+
+      expect(onDisconnect).not.toHaveBeenCalled();
+      // The live link's cache survived: no reconnect, no re-resolve.
+      await ble.startLogStreamingWeb('web-device-1');
+      expect(fake.gatt.connect).toHaveBeenCalledTimes(1);
+      expect(fake.getPrimaryService).toHaveBeenCalledTimes(1);
+    });
+
+    it('supports multiple subscribers per device and each remove only its own callback', async () => {
+      const fake = makeFakeDevice();
+      await pickDevice(fake);
+      await ble.connectWeb('web-device-1');
+
+      const a = jest.fn();
+      const b = jest.fn();
+      const subA = ble.subscribeDisconnect('web-device-1', a);
+      const subB = ble.subscribeDisconnect('web-device-1', b);
+
+      // The disconnect listener was already installed by connectWeb; the
+      // subscribers piggy-back on the same single listener.
+      expect(fake.device.addEventListener).toHaveBeenCalledTimes(1);
+
+      subA.remove();
+      fake.dropLink();
+
+      expect(a).not.toHaveBeenCalled();
+      expect(b).toHaveBeenCalledTimes(1);
+      subB.remove();
+      expect(fake.device.addEventListener).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('ble service: subscribeDisconnect (native)', () => {
+  it('registers manager.onDeviceDisconnected and fires the callback on link drop', () => {
+    const subRemove = jest.fn();
+    mocks.__mocks.mockOnDeviceDisconnected.mockReturnValue({ remove: subRemove });
+
+    const onDisconnect = jest.fn();
+    const sub = ble.subscribeDisconnect('native-device-1', onDisconnect);
+
+    expect(mocks.__mocks.mockOnDeviceDisconnected).toHaveBeenCalledTimes(1);
+    expect(mocks.__mocks.mockOnDeviceDisconnected).toHaveBeenCalledWith(
+      'native-device-1',
+      expect.any(Function),
+    );
+
+    const cb = mocks.__mocks.mockOnDeviceDisconnected.mock.calls[0][1] as (
+      err: unknown,
+      device: unknown,
+    ) => void;
+    cb(null, null);
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+
+    sub.remove();
+    expect(subRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs and still fires onDisconnect when ble-plx reports an error', () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.__mocks.mockOnDeviceDisconnected.mockReturnValue({ remove: jest.fn() });
+
+    const onDisconnect = jest.fn();
+    ble.subscribeDisconnect('native-device-1', onDisconnect);
+
+    const cb = mocks.__mocks.mockOnDeviceDisconnected.mock.calls[0][1] as (
+      err: unknown,
+      device: unknown,
+    ) => void;
+    cb(new Error('link lost'), null);
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
   });
 });
 

@@ -25,6 +25,13 @@ NimBLECharacteristic* getCommandCharacteristic();
 using CommandCallback = void (*)(const String& command);
 void setCommandCallback(CommandCallback callback);
 
+// Invoked on every Command write that proves the app is alive, including the
+// PING keep-alive that is answered here and never reaches CommandCallback.
+// Lets the owner reset its inactivity timer without the app-level side effects
+// of a real command (see the PING branch in CommandCallbackHandler::onWrite).
+using ActivityCallback = void (*)();
+void setActivityCallback(ActivityCallback callback);
+
 void emitLinkReady();
 bool isLinkReadyEmitted();
 void resetLinkReadyForTest();

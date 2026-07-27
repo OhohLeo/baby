@@ -11,6 +11,7 @@ static NimBLECharacteristic* pStatusChar = nullptr;
 static NimBLECharacteristic* pLogControlChar = nullptr;
 static NimBLECharacteristic* pLogStreamChar = nullptr;
 static bleConnectivity::CommandCallback commandCallback = nullptr;
+static bleConnectivity::ActivityCallback activityCallback = nullptr;
 
 volatile bool linkReadyEmitted = false;
 
@@ -25,6 +26,14 @@ class CommandCallbackHandler : public NimBLECharacteristicCallbacks {
         LOG_INFO(TAG_BLE, "Command received: %s", value.c_str());
 
         if (bleConnectivity::isPingPayload(value)) {
+            // A PING is activity: it must reset the inactivity timer
+            // (feature.md §2 — "a steady heartbeat keeps the device awake"),
+            // but it must NOT reach commandCallback, whose app-level handling
+            // promotes LongPressWindow → PhotoWake. Hence a dedicated hook
+            // rather than falling through to the command path.
+            if (activityCallback) {
+                activityCallback();
+            }
             if (pStatusChar) {
                 pStatusChar->setValue(cfg::BLE_PAYLOAD_PONG);
                 pStatusChar->notify();
@@ -166,7 +175,12 @@ void init() {
     NimBLEDevice::setMTU(cfg::BLE_MTU_TARGET);
 
     pServer = NimBLEDevice::createServer();
-    pServer->setCallbacks(&serverCallbacks);
+    // `serverCallbacks` is a file-static (not heap-allocated). NimBLE's
+    // setCallbacks defaults deleteCallbacks=true, which would `delete` that
+    // static from ~NimBLEServer during NimBLEDevice::deinit(true) and trip
+    // heap_caps_free("free() target pointer is outside heap areas"). Pass
+    // false so ownership stays with us.
+    pServer->setCallbacks(&serverCallbacks, false);
 
     NimBLEService* pBabyControl = pServer->createService(cfg::BLE_SERVICE_BABY_CONTROL);
 
@@ -299,6 +313,10 @@ void notifyIpReady(const String& ip) {
 
 NimBLECharacteristic* getCommandCharacteristic() {
     return pCommandChar;
+}
+
+void setActivityCallback(ActivityCallback callback) {
+    activityCallback = callback;
 }
 
 void setCommandCallback(CommandCallback callback) {

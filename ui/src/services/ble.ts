@@ -3,6 +3,7 @@ import { BleManager, Device, State, Subscription } from 'react-native-ble-plx';
 import {
   BLE_UUIDS,
   BLE_DEVICE_NAME_PREFIX,
+  BLE_COMMANDS,
   BLE_PAYLOAD_TOKENS,
   BLE_LOG_OPCODES,
 } from '@/constants/ble';
@@ -16,6 +17,35 @@ import { LogLineReassembler } from '@/types/log-line';
 let manager: BleManager | null = null;
 
 type OnDeviceFound = (device: Device) => void;
+
+/**
+ * Thrown by `writePing` when the write failed because the GATT link is already
+ * gone (deep-sleep teardown, abrupt disconnect) — the typed signal
+ * `useDeviceBleSession` uses to flip the tile to `'sleeping'` and stop
+ * polling. Transient write failures keep their original error type and the
+ * heartbeat keeps retrying those.
+ */
+export class BleLinkDeadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BleLinkDeadError';
+  }
+}
+
+// react-native-ble-plx `BleErrorCode` values that mean the link itself is
+// gone: 201 DeviceDisconnected, 205 DeviceNotConnected. Checked structurally
+// (numeric `errorCode` field) rather than via `instanceof BleError` so the
+// jest module mock does not need to export the class.
+const NATIVE_DEAD_LINK_ERROR_CODES: ReadonlySet<number> = new Set([201, 205]);
+
+function isNativeDeadLinkError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'errorCode' in err &&
+    NATIVE_DEAD_LINK_ERROR_CODES.has((err as { errorCode: number }).errorCode)
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Platform support
@@ -166,7 +196,54 @@ export async function readFirmwareRevision(deviceId: string): Promise<string> {
 }
 
 export async function writePing(deviceId: string): Promise<void> {
-  await sendCommand(deviceId, BLE_PAYLOAD_TOKENS.PING);
+  if (Platform.OS === 'web') {
+    return writePingWeb(deviceId);
+  }
+  try {
+    await sendCommand(deviceId, BLE_PAYLOAD_TOKENS.PING);
+  } catch (err) {
+    if (isNativeDeadLinkError(err)) {
+      throw new BleLinkDeadError(err instanceof Error ? err.message : String(err));
+    }
+    throw err;
+  }
+}
+
+/**
+ * Subscribe to BLE link disconnect events (Objection 2 — UI side).
+ *
+ * Native: registers `manager.onDeviceDisconnected(deviceId, …)`, the
+ * event-based disconnect signal the heartbeat needs to stop hammering a dead
+ * link. Returns the ble-plx `Subscription` whose `remove()` reverses it.
+ *
+ * Web: registers a per-device callback that the existing
+ * `gattserverdisconnected` listener in `hookDisconnect` fans out to (in
+ * addition to clearing the GATT cache, preserving the regression test at
+ * `ble.test.ts:264-277`). Multiple subscribers per device are supported; each
+ * `Subscription.remove()` removes only its own callback.
+ */
+export function subscribeDisconnect(deviceId: string, onDisconnect: () => void): Subscription {
+  if (Platform.OS === 'web') {
+    return subscribeDisconnectWeb(deviceId, onDisconnect) as unknown as Subscription;
+  }
+  const mgr = initialize();
+  return mgr.onDeviceDisconnected(deviceId, (err, _device) => {
+    if (err) {
+      console.warn('BLE onDeviceDisconnected error:', err);
+    }
+    onDisconnect();
+  });
+}
+
+/**
+ * Manual sleep request — feature.md §2. The device runs the same sleep sequence
+ * as the inactivity-timeout path (emit `GOING_TO_SLEEP`, flush, deep-sleep). No
+ * user-facing affordance ships in this feature (`ui_spec.md` §4 `SLEEP` scope
+ * decision); the helper exists so the constant is not dead code and a follow-up
+ * control can call it.
+ */
+export async function writeSleep(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.SLEEP);
 }
 
 export function subscribeStatusTokens(
@@ -174,7 +251,11 @@ export function subscribeStatusTokens(
   onToken: (token: string) => void,
 ): Subscription {
   return subscribeStatus(deviceId, (payload) => {
-    if (payload === BLE_PAYLOAD_TOKENS.LINK_READY || payload === BLE_PAYLOAD_TOKENS.PONG) {
+    if (
+      payload === BLE_PAYLOAD_TOKENS.LINK_READY ||
+      payload === BLE_PAYLOAD_TOKENS.PONG ||
+      payload === BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP
+    ) {
       onToken(payload);
     }
   });
@@ -329,6 +410,18 @@ type WebDeviceEntry = {
   disconnectHooked?: boolean;
   /** In-flight `gatt.connect()`, shared by concurrent `ensureConnected` callers. */
   connecting?: Promise<BluetoothRemoteGATTServer>;
+  /** Per-device disconnect subscribers — fanned out from the single `gattserverdisconnected` listener. */
+  disconnectCallbacks?: Set<() => void>;
+  /**
+   * Set while we tear the link down ourselves (Disconnect button, device
+   * removal, post-sleep cleanup). Chrome fires `gattserverdisconnected` for a
+   * local `gatt.disconnect()` exactly as it does for a peripheral-initiated
+   * drop, and subscribers must not read our own teardown as the device going
+   * to sleep. Cleared by the listener that consumes it, and on every fresh
+   * connect so a suppressed event that never arrives cannot swallow the next
+   * genuine drop.
+   */
+  suppressDisconnectFanout?: boolean;
 };
 
 const webDevices = new Map<string, WebDeviceEntry>();
@@ -393,9 +486,96 @@ function hookDisconnect(entry: WebDeviceEntry): void {
   }
   entry.disconnectHooked = true;
   entry.device.addEventListener('gattserverdisconnected', () => {
+    // `gattserverdisconnected` is delivered as a task, so an event queued for a
+    // link we have already replaced can land after the reconnect resolved.
+    // Acting on it would clear the *live* link's cache and tell subscribers the
+    // device dropped while it is plainly connected — which showed up as a
+    // freshly paired device jumping straight to the sleeping (Zzz) tile.
+    if (isWebGattLive(entry)) {
+      return;
+    }
     entry.server = undefined;
     entry.chars.clear();
+    // Our own teardown is not the device going away: swallow one event.
+    if (entry.suppressDisconnectFanout) {
+      entry.suppressDisconnectFanout = false;
+      return;
+    }
+    // Fan out to any per-device disconnect subscribers (subscribeDisconnect).
+    // Iteration over a snapshot guards against a callback unsubscribing itself
+    // or a sibling mid-iteration (Set iteration order is insertion order).
+    const callbacks = entry.disconnectCallbacks;
+    if (callbacks) {
+      for (const cb of [...callbacks]) {
+        try {
+          cb();
+        } catch (err) {
+          console.warn('Web Bluetooth disconnect subscriber threw:', err);
+        }
+      }
+    }
   });
+}
+
+/**
+ * Web-Bluetooth arm of `subscribeDisconnect` (Objection 2 — UI side). Appends a
+ * per-device callback that the single `gattserverdisconnected` listener
+ * installed by `hookDisconnect` fans out to. The listener stays single-shot per
+ * device (`entry.disconnectHooked` guard), preserving the regression test at
+ * `ble.test.ts:264-277`. Returns a `{remove}` handle that detaches only this
+ * subscriber; the underlying listener stays alive for the cached device entry.
+ */
+function subscribeDisconnectWeb(
+  deviceId: string,
+  onDisconnect: () => void,
+): { remove: () => void } {
+  // resolveWebEntry is async, but we cannot await here without changing the
+  // synchronous `Subscription` shape callers depend on. Resolve synchronously
+  // from the cache; if the device is unknown fall back to the async path so a
+  // disconnect subscriber on a freshly rehydrated device still wires up.
+  const cached = webDevices.get(deviceId);
+  if (cached) {
+    return attachWebDisconnect(cached, onDisconnect);
+  }
+  let removed = false;
+  let handle: { remove: () => void } | null = null;
+  void resolveWebEntry(deviceId)
+    .then((entry) => {
+      if (removed) {
+        return;
+      }
+      handle = attachWebDisconnect(entry, onDisconnect);
+    })
+    .catch((err) => {
+      console.warn('subscribeDisconnect: could not resolve Web Bluetooth device:', err);
+    });
+  return {
+    remove: () => {
+      removed = true;
+      handle?.remove();
+    },
+  };
+}
+
+function attachWebDisconnect(
+  entry: WebDeviceEntry,
+  onDisconnect: () => void,
+): { remove: () => void } {
+  if (!entry.disconnectCallbacks) {
+    entry.disconnectCallbacks = new Set();
+  }
+  entry.disconnectCallbacks.add(onDisconnect);
+  // Ensure the underlying listener is installed even if `subscribeDisconnect`
+  // is called before the first `ensureConnected` (idempotent via the
+  // `disconnectHooked` guard, so the regression test that asserts
+  // `addEventListener` is called exactly once across a connect/drop/reconnect
+  // cycle stays green).
+  hookDisconnect(entry);
+  return {
+    remove: () => {
+      entry.disconnectCallbacks?.delete(onDisconnect);
+    },
+  };
 }
 
 /**
@@ -419,6 +599,9 @@ async function ensureConnected(entry: WebDeviceEntry): Promise<BluetoothRemoteGA
   }
   // Anything cached was obtained over the dead link and is now invalid.
   entry.chars.clear();
+  // A suppression armed for a teardown whose event never arrived must not
+  // swallow the next genuine drop of this new link.
+  entry.suppressDisconnectFanout = false;
   hookDisconnect(entry);
   entry.connecting = gatt
     .connect()
@@ -430,6 +613,10 @@ async function ensureConnected(entry: WebDeviceEntry): Promise<BluetoothRemoteGA
       entry.connecting = undefined;
     });
   return entry.connecting;
+}
+
+function isWebGattLive(entry: WebDeviceEntry): boolean {
+  return entry.server?.connected === true || entry.device.gatt?.connected === true;
 }
 
 async function getCharacteristic(
@@ -448,6 +635,44 @@ async function getCharacteristic(
   const char = await peekChar(server, service, characteristic);
   entry.chars.set(key, char);
   return char;
+}
+
+/**
+ * Resolve a characteristic on the *current* live link only — never reconnect.
+ *
+ * Notification subscribers (`subscribeStatusWeb` / `subscribeLogStreamWeb`) must
+ * not call `ensureConnected`: when the peripheral deep-sleeps (or otherwise
+ * drops GATT), a reconnect-from-subscribe races the teardown and surfaces as
+ * `NetworkError: GATT Server is disconnected` on `startNotifications`, and can
+ * briefly re-open a link the sleep path just closed (central disconnect 0x0205).
+ */
+async function getCharacteristicLive(
+  entry: WebDeviceEntry,
+  service: string,
+  characteristic: string,
+): Promise<BluetoothRemoteGATTCharacteristic | null> {
+  if (!isWebGattLive(entry)) {
+    return null;
+  }
+  const server = entry.server ?? entry.device.gatt;
+  if (!server?.connected) {
+    return null;
+  }
+  const key = `${service}:${characteristic}`;
+  const cached = entry.chars.get(key);
+  if (cached) {
+    return cached;
+  }
+  try {
+    const char = await peekChar(server, service, characteristic);
+    if (!isWebGattLive(entry)) {
+      return null;
+    }
+    entry.chars.set(key, char);
+    return char;
+  } catch {
+    return null;
+  }
 }
 
 export async function startScanWeb(onDeviceFound: OnDeviceFound): Promise<void> {
@@ -508,6 +733,11 @@ function releaseWebGatt(deviceId: string): WebDeviceEntry | undefined {
   if (!entry) {
     return undefined;
   }
+  if (isWebGattLive(entry)) {
+    // Mark before disconnecting: the resulting `gattserverdisconnected` is our
+    // own doing, not the device dropping us, so subscribers must not see it.
+    entry.suppressDisconnectFanout = true;
+  }
   entry.server?.disconnect();
   entry.server = undefined;
   entry.chars.clear();
@@ -563,10 +793,41 @@ export async function sendCommandWeb(deviceId: string, command: string): Promise
   await char.writeValueWithResponse(encoder.encode(command));
 }
 
-// Shared Web Bluetooth notify-subscriber. Resolves the characteristic, starts
-// notifications, decodes each `DataView` via `decode`, and returns a handle
-// whose `remove()` reverses the subscription. Used by `subscribeStatusWeb`
-// (Status char) and `subscribeLogStreamWeb` (Log Stream char).
+/**
+ * Heartbeat PING on the live link only — never reconnect.
+ *
+ * `sendCommandWeb` → `ensureConnected` would re-open GATT after deep sleep and
+ * race the peripheral teardown (NetworkError spam + connect/drop storms). The
+ * keep-alive must fail closed when the link is already gone so
+ * `useDeviceBleSession` can flip the tile to `'sleeping'` and stop polling.
+ */
+async function writePingWeb(deviceId: string): Promise<void> {
+  const entry = await resolveWebEntry(deviceId);
+  const char = await getCharacteristicLive(
+    entry,
+    BLE_UUIDS.BABY_CONTROL_SERVICE,
+    BLE_UUIDS.COMMAND_CHARACTERISTIC,
+  );
+  if (!char) {
+    throw new BleLinkDeadError('GATT Server is disconnected');
+  }
+  try {
+    await char.writeValueWithResponse(encoder.encode(BLE_PAYLOAD_TOKENS.PING));
+  } catch (err) {
+    // A NetworkError here means the link died between the liveness check and
+    // the write — same dead-link signal as the `!char` branch above.
+    if (err instanceof DOMException && err.name === 'NetworkError') {
+      throw new BleLinkDeadError(err.message);
+    }
+    throw err;
+  }
+}
+
+// Shared Web Bluetooth notify-subscriber. Resolves the characteristic on the
+// *live* link only (never reconnects), starts notifications, decodes each
+// `DataView` via `decode`, and returns a handle whose `remove()` reverses the
+// subscription. Used by `subscribeStatusWeb` (Status char) and
+// `subscribeLogStreamWeb` (Log Stream char).
 function subscribeNotificationWeb(
   deviceId: string,
   service: string,
@@ -586,15 +847,34 @@ function subscribeNotificationWeb(
   void (async () => {
     try {
       const entry = await resolveWebEntry(deviceId);
-      const char = await getCharacteristic(entry, service, characteristic);
+      if (removed || !isWebGattLive(entry)) {
+        return;
+      }
+      const char = await getCharacteristicLive(entry, service, characteristic);
+      if (!char || removed || !isWebGattLive(entry)) {
+        return;
+      }
       target = char;
-      if (!removed) {
-        char.addEventListener('characteristicvaluechanged', handler);
-        await char.startNotifications();
-      } else {
-        await char.stopNotifications();
+      char.addEventListener('characteristicvaluechanged', handler);
+      await char.startNotifications();
+      // Teardown or peripheral sleep may have landed during the await.
+      if (removed || !isWebGattLive(entry)) {
+        char.removeEventListener('characteristicvaluechanged', handler);
+        char.stopNotifications().catch(() => {});
+        target = null;
       }
     } catch (err) {
+      if (removed) {
+        return;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      // Expected when the peripheral tears the radio down mid-subscribe
+      // (GOING_TO_SLEEP → NimBLE deinit). Do not reconnect; the next explicit
+      // connect path owns the link.
+      if (/GATT Server is disconnected/i.test(message)) {
+        console.warn(`Web Bluetooth ${errorTag} skipped — link already down`);
+        return;
+      }
       console.error(`Web Bluetooth ${errorTag} error:`, err);
     }
   })();

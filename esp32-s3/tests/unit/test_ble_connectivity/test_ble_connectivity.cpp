@@ -1,12 +1,13 @@
 #include <Arduino.h>
 #include <unity.h>
+
+#include <cstddef>
+#include <cstring>
+
 #include "BleCommandParser.h"
 #include "BleConnectivity.h"
 #include "BleLogStreaming.h"
 #include "Config.h"
-
-#include <cstddef>
-#include <cstring>
 
 void testParseProvCommand() {
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("PROV:MyWiFi,password123");
@@ -41,6 +42,27 @@ void testParseTransferCompleteCommand() {
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::TRANSFER_COMPLETE, cmd.type);
     TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
     TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
+}
+
+void testParseSleepCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SLEEP");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SLEEP, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
+}
+
+void testParseSleepExactOnly() {
+    // The parser uses an exact `input == "SLEEP"` match, mirroring
+    // TRANSFER_COMPLETE. Mixed case, trailing whitespace, a trailing
+    // newline, and a colon-arg form all fall through to UNKNOWN.
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("sleep");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+    cmd = bleCommandParser::parse("SLEEP\n");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+    cmd = bleCommandParser::parse("SLEEP ");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+    cmd = bleCommandParser::parse("SLEEP:X");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
 }
 
 void testParseUnknownCommand() {
@@ -258,6 +280,8 @@ void setup() {
     RUN_TEST(testParseStartSoftAPCommand);
     RUN_TEST(testParseHotspotCommand);
     RUN_TEST(testParseTransferCompleteCommand);
+    RUN_TEST(testParseSleepCommand);
+    RUN_TEST(testParseSleepExactOnly);
     RUN_TEST(testParseUnknownCommand);
     RUN_TEST(testParseMalformedProvCommand);
     RUN_TEST(testParseEmptyString);
@@ -280,6 +304,4 @@ void setup() {
     UNITY_END();
 }
 
-void loop() {
-    delay(1000);
-}
+void loop() { delay(1000); }

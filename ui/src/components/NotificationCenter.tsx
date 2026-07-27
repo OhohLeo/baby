@@ -24,6 +24,9 @@ function kindIcon(kind: NotificationKind): string {
       return 'link_off';
     case 'connection_failed':
       return 'error';
+    case 'sleeping':
+      // Zzz / moon glyph — same `sleep` mapping used by ConnectionIcons.
+      return 'sleep';
   }
 }
 
@@ -35,6 +38,10 @@ function kindColor(kind: NotificationKind, t: ReturnType<typeof useThemeTokens>)
       return t.onSurfaceVar;
     case 'connection_failed':
       return t.error;
+    case 'sleeping':
+      // Sleep is a passive end-of-session state — the same muted surface colour
+      // as 'disconnected' keeps the panel visually calm.
+      return t.onSurfaceVar;
   }
 }
 

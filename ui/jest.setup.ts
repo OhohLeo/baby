@@ -32,6 +32,10 @@ jest.mock('react-native', () => ({
   StyleSheet: { create: <T>(s: T): T => s, flatten: <T>(s: T): T => s },
   Pressable: 'Pressable',
   Linking: { openSettings: jest.fn(), openURL: jest.fn() },
+  AppState: {
+    currentState: 'active',
+    addEventListener: jest.fn(() => ({ remove: jest.fn() })),
+  },
 }));
 
 jest.mock('expo-router', () => ({

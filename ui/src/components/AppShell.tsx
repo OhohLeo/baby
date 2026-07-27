@@ -7,6 +7,7 @@ import { useDevices } from '@/hooks/use-devices';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import NavRail from './NavRail';
 import DevicesSheet from './DevicesSheet';
+import DeviceBleSession from './DeviceBleSession';
 import NotificationBell from './NotificationBell';
 import NotificationCenter from './NotificationCenter';
 
@@ -63,6 +64,14 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
         updateDevice,
       }}
     >
+      {/* Heartbeat + GOING_TO_SLEEP for every bluetooth device — not only the
+          selected tile — so idle PING keeps the link alive and sleep notices
+          still land when another device is focused. */}
+      {devices
+        .filter((device) => device.transport === 'bluetooth')
+        .map((device) => (
+          <DeviceBleSession key={device.id} device={device} updateDevice={updateDevice} />
+        ))}
       <View style={[styles.root, { backgroundColor: t.bg }]}>
         <NavRail devicesOpen={devicesOpen} onDevicesPress={() => setDevicesOpen(true)} />
         <View style={mainStyle}>

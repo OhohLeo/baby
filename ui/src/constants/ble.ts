@@ -31,6 +31,8 @@ export const BLE_COMMANDS = {
   START_SOFTAP: 'START_SOFTAP',
   HOTSPOT: (ssid: string, password: string) => `HOTSPOT:${ssid},${password}`,
   TRANSFER_COMPLETE: 'TRANSFER_COMPLETE',
+  // Manual sleep request — feature.md §2: device emits GOING_TO_SLEEP then deep-sleeps.
+  SLEEP: 'SLEEP',
 };
 
 export const BLE_PAYLOAD_TOKENS = {
@@ -44,6 +46,21 @@ export const BLE_PAYLOAD_TOKENS = {
    * is the only signal that the stream never started.
    */
   LOG_REFUSED_MTU: 'LOG_REFUSED_MTU',
+  /**
+   * Pre-sleep notice — feature.md §2: emitted exactly once immediately before
+   * the device tears down the BLE radio and enters deep sleep. The app MUST
+   * treat reception as authoritative end-of-session (replacing an abrupt
+   * disconnect) and transition to `btState: 'sleeping'`.
+   */
+  GOING_TO_SLEEP: 'GOING_TO_SLEEP',
 } as const;
+
+/**
+ * Heartbeat target cadence (feature.md §2: 30 s). The app writes `PING` to the
+ * Command characteristic on this interval while connected and in the foreground;
+ * picked to stay comfortably below the device's 120 s inactivity timeout
+ * (`cfg::IDLE_TIMEOUT_MS`), so a single missed tick leaves 60 s of slack.
+ */
+export const BLE_HEARTBEAT_INTERVAL_MS = 30_000;
 
 export const BLE_FIRMWARE_REVISION_E2E = 'baby-fw-1.0.0';

@@ -2,7 +2,13 @@ export type Transport = 'bluetooth' | 'wifi';
 
 export type ConnectionPhase = 'idle' | 'detecting' | 'wifi' | 'done' | 'error';
 
-export type ConnectionState = 'connected' | 'disconnected' | 'connecting' | 'error';
+/**
+ * BLE link state machine values.
+ * - `'sleeping'` is terminal for the session (set on `GOING_TO_SLEEP`): the app
+ *   does not auto-reconnect, and a relaunch resets to `'disconnected'` via
+ *   `useDevices` (feature.md §2).
+ */
+export type ConnectionState = 'connected' | 'disconnected' | 'connecting' | 'error' | 'sleeping';
 
 export interface Device {
   id: string;
