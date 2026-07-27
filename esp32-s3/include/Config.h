@@ -22,6 +22,36 @@ enum ButtonPins : uint8_t {
     BUTTON = 0,
 };
 
+// ---------------------------------------------------------------------------
+// RGB status indicator LED (feature: 2026-07-27-2325-8efb87e0-rgb-status-led)
+// ---------------------------------------------------------------------------
+// Three discrete GPIO pins driven by the Arduino-ESP32 v3 LEDC peripheral.
+// Pins were chosen off every existing bus (camera, SD_MMC, button, strapping,
+// SPI flash/PSRAM) — see esp32_spec.md §3.1 / §3.2 for the conflict audit.
+enum RgbPins : uint8_t {
+    RGB_R = 48,
+    RGB_G = 47,
+    RGB_B = 21,
+};
+
+// LEDC channel assignment. DO NOT "fix" these back to 0/1/2: channels 0 and 1
+// share timer 0 (channel N binds to timer N/2 in Arduino-ESP32 v3), and timer 0
+// is already consumed by `esp_camera` for the 20 MHz XCLK on GPIO 15
+// (CameraReal.cpp:54-55). Re-programming channel 0 or 1 to 5 kHz / 8-bit would
+// silently overwrite timer 0 and break the camera. Channels 4/5 use timer 2
+// (same freq/res, harmless share) and channel 6 uses timer 3 — all isolated
+// from the camera's timer 0. See esp32_spec.md §3.3.
+enum RgbLedcChannels : uint8_t {
+    CH_RED = 4,    // timer 2 — off the camera's LEDC_CHANNEL_0 / TIMER_0
+    CH_GREEN = 5,  // timer 2 — same freq, harmless share
+    CH_BLUE = 6,   // timer 3 — independent
+};
+
+constexpr uint32_t RGB_PWM_FREQ_HZ = 5000;  // 5 kHz
+constexpr uint8_t RGB_PWM_RES_BITS = 8;     // 0–255 duty
+constexpr uint16_t RGB_DUTY_MAX = 255;      // (1 << RGB_PWM_RES_BITS) - 1
+// ---------------------------------------------------------------------------
+
 constexpr uint32_t SD_INIT_RETRY_COUNT = 3;
 constexpr uint32_t SD_INIT_RETRY_DELAY_MS = 200;
 
