@@ -257,6 +257,100 @@ export function subscribeStatusTokens(
       payload === BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP
     ) {
       onToken(payload);
+      return;
+    }
+    // `CONNECTED:<mode>` (success-path first notify) is forwarded so
+    // `useDeviceBleSession`'s `linkProven` heuristic counts provisioning
+    // traffic as proof-of-life. Prefix match — the payload carries a mode
+    // argument (`CONNECTED:STA` / `CONNECTED:AP`). The argument is discarded
+    // here; the IP follows on the `WIFI_READY:` notify.
+    if (payload.startsWith(`${BLE_PAYLOAD_TOKENS.CONNECTED}:`)) {
+      onToken(payload);
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Wi-Fi provisioning over BLE (feature: Smart Wi-Fi configuration over BLE).
+//
+// Three Command writers + one Status subscription. The native path reuses
+// `sendCommand` / `subscribeStatus`; the Web Bluetooth path is covered for
+// free via `sendCommandWeb` / `subscribeStatusWeb` — there is no
+// web-specialised code here. NORMATIVE contract in feature.md §2 +
+// contracts/ble/gatt-profile.yaml: `CONNECT:<ssid>:<password>` splits on the
+// first `:` only, `NETWORKS:<csv>` is one truncated notification the app MUST
+// tolerate, and the success double-notify is `CONNECTED:<mode>` then
+// `WIFI_READY:<ip>`; the failure path is a single `WIFI_FAILED`.
+// ---------------------------------------------------------------------------
+
+/** One-shot Wi-Fi scan; results arrive on a follow-up `NETWORKS:<csv>` notify. */
+export async function scanWifi(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.SCAN_WIFI);
+}
+
+/**
+ * Connect the device to a Station. The template literal does NOT escape `:` —
+ * the device splits on the first `:` only, so a password containing `:`
+ * survives intact. SSIDs may not contain `:`.
+ */
+export async function connectWifi(deviceId: string, ssid: string, password: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.CONNECT(ssid, password));
+}
+
+/** Start the device's SoftAP. Host on cellular/offline → the user joins `baby`. */
+export async function startAccessPoint(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.START_AP);
+}
+
+/**
+ * Handlers for {@link subscribeWifiProvisioning}. `onNetworks([])` means zero
+ * networks were found (the literal `NETWORKS:` tail); `onReady(ip)` carries
+ * the device's real current IP; `onFailed()` is the single-notify failure path
+ * or, from the caller's perspective, the client-side timeout fallback.
+ */
+export interface WifiProvisioningHandlers {
+  onNetworks: (ssids: string[]) => void;
+  onReady: (ip: string) => void;
+  onFailed: () => void;
+}
+
+/**
+ * Subscribe to the Wi-Fi-provisioning Status stream. Decodes the three
+ * provisioning tokens and ignores every other Status payload (the existing
+ * `subscribeStatusTokens` rule). `NETWORKS:` is split on `,` (the CSV
+ * separator, per gatt-profile.yaml) and `filter(Boolean)` collapses the empty
+ * tail to `[]`; `WIFI_READY:` is sliced on the first `:` only so an IPv6 lease
+ * (`fe80::1`) survives intact; `WIFI_FAILED` is matched exactly.
+ *
+ * Returns the `Subscription` from `subscribeStatus`; the caller's `remove()`
+ * reverses the underlying monitor.
+ */
+export function subscribeWifiProvisioning(
+  deviceId: string,
+  handlers: WifiProvisioningHandlers,
+): Subscription {
+  const networksPrefix = `${BLE_PAYLOAD_TOKENS.NETWORKS}:`;
+  const wifiReadyPrefix = `${BLE_PAYLOAD_TOKENS.WIFI_READY}:`;
+  return subscribeStatus(deviceId, (payload) => {
+    if (payload.startsWith(networksPrefix)) {
+      const tail = payload.slice(networksPrefix.length);
+      const ssids = tail.split(',').filter(Boolean);
+      handlers.onNetworks(ssids);
+      return;
+    }
+    if (payload.startsWith(wifiReadyPrefix)) {
+      // `indexOf` (not `split`) — a single first-`:` strip leaves any `:` in
+      // an IPv6 lease intact, mirroring `subscribeLogStartRefused`. The 9-byte
+      // `WIFI_READY:` device prefix is already gone via `startsWith` above;
+      // `slice(i + 1)` defends against a future token rename that adds a
+      // second `:` to the prefix.
+      const i = payload.indexOf(':');
+      const ip = payload.slice(i + 1);
+      handlers.onReady(ip);
+      return;
+    }
+    if (payload === BLE_PAYLOAD_TOKENS.WIFI_FAILED) {
+      handlers.onFailed();
     }
   });
 }

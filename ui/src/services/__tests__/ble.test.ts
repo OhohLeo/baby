@@ -153,19 +153,23 @@ describe('ble service: subscribeStatusTokens', () => {
       expect.any(Function),
     );
 
-    // Emit LINK_READY, PONG, GOING_TO_SLEEP, then a non-token CONNECTED:wifi
-    // payload that must stay ignored (feature.md §2 — recognise exactly the
-    // forward set, drop everything else).
+    // Emit LINK_READY, PONG, GOING_TO_SLEEP, then `CONNECTED:STA` (now
+    // forwarded per feature.md §2 double-notify success path — provisioning
+    // traffic counts as proof-of-life for useDeviceBleSession), and a
+    // non-token `LOG_REFUSED_MTU:200` that must stay ignored (feature.md §2 —
+    // recognise exactly the forward set, drop everything else).
     emit(mocks.__mocks.mockMonitor, btoa(BLE_PAYLOAD_TOKENS.LINK_READY));
     emit(mocks.__mocks.mockMonitor, btoa(BLE_PAYLOAD_TOKENS.PONG));
     emit(mocks.__mocks.mockMonitor, btoa(BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP));
-    emit(mocks.__mocks.mockMonitor, btoa('CONNECTED:wifi'));
+    emit(mocks.__mocks.mockMonitor, btoa('CONNECTED:STA'));
+    emit(mocks.__mocks.mockMonitor, btoa('LOG_REFUSED_MTU:200'));
 
-    expect(onToken).toHaveBeenCalledTimes(3);
+    expect(onToken).toHaveBeenCalledTimes(4);
     expect(onToken).toHaveBeenNthCalledWith(1, BLE_PAYLOAD_TOKENS.LINK_READY);
     expect(onToken).toHaveBeenNthCalledWith(2, BLE_PAYLOAD_TOKENS.PONG);
     expect(onToken).toHaveBeenNthCalledWith(3, BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP);
-    expect(onToken).not.toHaveBeenCalledWith('CONNECTED:wifi');
+    expect(onToken).toHaveBeenNthCalledWith(4, 'CONNECTED:STA');
+    expect(onToken).not.toHaveBeenCalledWith('LOG_REFUSED_MTU:200');
   });
 
   it('does not forward when monitor reports an error', () => {
