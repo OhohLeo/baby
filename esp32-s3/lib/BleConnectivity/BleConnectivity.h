@@ -18,8 +18,19 @@ void stopAdvertising();
 bool isAdvertising();
 void notifyStatus(const String& payload);
 void notifyConnected(const String& mode);
-void notifyErrorWifi();
-void notifyIpReady(const String& ip);
+void notifyWifiFailed();
+void notifyWifiReady(const String& ip);
+// Wi-Fi scan result — emits `NETWORKS:<csv>` on the Status characteristic.
+// An empty `csv` produces the literal `"NETWORKS:"` (zero-networks sentinel
+// per gatt-profile.yaml lines 87-88 / feature.md §2).
+void notifyNetworks(const String& csv);
+// Byte budget for ONE notification: `clamp(negotiatedMTU, 23u, 512u) - 3`.
+// The negotiated MTU is the cached value maintained by
+// `bleLogStreaming::onNegotiatedMtu` (fed from onConnect / onMTUChange). The
+// 23 floor is the BLE ATT default MTU; the 512 cap mirrors
+// `cfg::BLE_MTU_TARGET`. The `-3` accounts for the ATT header (signed by the
+// contract — gatt-profile.yaml line 17).
+size_t maxNotifyPayload();
 NimBLECharacteristic* getCommandCharacteristic();
 
 using CommandCallback = void (*)(const String& command);

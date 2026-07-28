@@ -66,6 +66,12 @@ void onLogControlWrite(uint8_t opcode);
 // enforce the refuse-below-256 guard and the `min(MTU,512)-3` fragment cap.
 void onNegotiatedMtu(uint16_t mtu);
 
+// Public accessor for the cached negotiated MTU. Used by
+// `bleConnectivity::maxNotifyPayload()` (Wi-Fi provisioning `NETWORKS:<csv>`
+// truncation budget per gatt-profile.yaml lines 82-86) and by the existing
+// refuse-below-256 START guard indirectly via this same cached value.
+uint16_t getNegotiatedMtu();
+
 // Reflects the operational streaming flag driven by START/STOP opcodes.
 bool isLogStreaming();
 
@@ -89,7 +95,10 @@ void logStreamingEnqueue(const char* data, size_t len);
 // the FreeRTOS stream task. Always administer `resetForTest()` at
 // setUp/tearDown.
 void setNegotiatedMtuForTest(uint16_t mtu);
-uint16_t getNegotiatedMtuForTest();
+// Thin alias over the public `getNegotiatedMtu()` so existing Unity
+// references in test_ble_connectivity.cpp keep compiling. Retained for
+// backward compatibility only — new code should call `getNegotiatedMtu()`.
+inline uint16_t getNegotiatedMtuForTest() { return getNegotiatedMtu(); }
 unsigned long getDroppedLinesForTest();
 bool drainOneLogLineForTest(char* outBuf, size_t outSize, size_t* outWritten);
 

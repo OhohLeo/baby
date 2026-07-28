@@ -296,7 +296,7 @@ void onLogControlWrite(uint8_t opcode) {
                 // an empty view forever — which is exactly what a central that
                 // cannot raise its MTU (iOS caps ATT MTU at 185) always gets.
                 // Report it out-of-band on Status, alongside CONNECTED:/
-                // ERROR_WIFI/IP_READY:.
+                // WIFI_FAILED/WIFI_READY:.
                 bleConnectivity::notifyStatus(String(cfg::BLE_PAYLOAD_LOG_REFUSED_MTU) +
                                               ":" + String(mtu));
                 break;
@@ -331,7 +331,7 @@ void setNegotiatedMtuForTest(uint16_t mtu) {
     s_negotiatedMtu.store(mtu);
 }
 
-uint16_t getNegotiatedMtuForTest() {
+uint16_t getNegotiatedMtu() {
     return s_negotiatedMtu.load();
 }
 

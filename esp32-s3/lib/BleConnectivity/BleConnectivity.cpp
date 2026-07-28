@@ -312,12 +312,31 @@ void notifyConnected(const String& mode) {
     notifyStatus("CONNECTED:" + mode);
 }
 
-void notifyErrorWifi() {
-    notifyStatus("ERROR_WIFI");
+void notifyWifiFailed() {
+    notifyStatus(cfg::BLE_PAYLOAD_WIFI_FAILED);
 }
 
-void notifyIpReady(const String& ip) {
-    notifyStatus("IP_READY:" + ip);
+void notifyWifiReady(const String& ip) {
+    notifyStatus(String(cfg::BLE_PAYLOAD_WIFI_READY) + ":" + ip);
+}
+
+void notifyNetworks(const String& csv) {
+    // An empty `csv` produces the literal `"NETWORKS:"` (zero-networks
+    // sentinel per gatt-profile.yaml lines 87-88 / feature.md §2) — no
+    // special-case branch needed; the concatenation already yields it.
+    notifyStatus(String(cfg::BLE_PAYLOAD_NETWORKS) + ":" + csv);
+}
+
+size_t maxNotifyPayload() {
+    // `min(negotiatedMTU, 512) - 3` with the 23-BLE-ATT-default floor. The
+    // cached MTU is maintained by `bleLogStreaming::onNegotiatedMtu`
+    // (fed from onConnect / onMTUChange). Returns `size_t` so budget
+    // arithmetic in `main.cpp`'s `SCAN_WIFI` case stays unsigned.
+    uint16_t mtu = bleLogStreaming::getNegotiatedMtu();
+    uint16_t clamped = (mtu < 23u) ? 23u : (mtu > cfg::BLE_MTU_TARGET
+                                                ? cfg::BLE_MTU_TARGET
+                                                : mtu);
+    return static_cast<size_t>(clamped) - 3u;
 }
 
 NimBLECharacteristic* getCommandCharacteristic() {
