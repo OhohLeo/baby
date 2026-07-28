@@ -2,6 +2,7 @@
 #include "BleLogStreaming.h"
 #include "Config.h"
 #include "Logger.h"
+#include "RgbLed.h"
 
 #include <NimBLEDevice.h>
 
@@ -31,6 +32,12 @@ class CommandCallbackHandler : public NimBLECharacteristicCallbacks {
             // but it must NOT reach commandCallback, whose app-level handling
             // promotes LongPressWindow → PhotoWake. Hence a dedicated hook
             // rather than falling through to the command path.
+            //
+            // PING also short-circuits before handleBleCommand, so its LED
+            // flash is emitted here (non-PING commands flash once via
+            // handleBleCommand's entry hook). One flash per write — matches
+            // esp32_spec.md §6 ("rgb: command flash exactly once per write").
+            rgbLed::flashCommand();
             if (activityCallback) {
                 activityCallback();
             }
@@ -70,6 +77,7 @@ static LogControlCallbackHandler logControlHandler;
 
 class ServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo) override {
+        rgbLed::onBleConnected();  // LED → solid blue (esp32_spec.md §4.5.5)
         linkReadyEmitted = false;
         // Capture the post-connect peer MTU. The MTU exchange that finalizes the
         // negotiated value arrives later (onMTUChange below); caching here too
@@ -122,6 +130,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         // Keep isAdvertising() honest: this path restarts the advertiser
         // without going through bleConnectivity::startAdvertising().
         advertising = true;
+        rgbLed::onBleDisconnected();  // LED → back to advertising blink (§4.5.5)
     }
 };
 

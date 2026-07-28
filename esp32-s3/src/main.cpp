@@ -12,6 +12,7 @@
 #include "HttpServer.h"
 #include "Logger.h"
 #include "MdnsManager.h"
+#include "RgbLed.h"
 #include "Storage.h"
 #include "WifiManager.h"
 #include "driver/rtc_io.h"
@@ -72,6 +73,12 @@ static bool s_awaitButtonRelease = false;
 void noteBleActivity() { lastActivityMs = millis(); }
 
 void handleBleCommand(const String& command) {
+    rgbLed::flashCommand();  // ~100 ms white flash on any Command write
+                             // (esp32_spec.md §4.5.6 / §6). PING never reaches here
+                             // — it short-circuits inside BleConnectivity::onWrite,
+                             // where it emits its own flashCommand(). One flash per
+                             // write in either path; the "exactly once per write"
+                             // §6 assertion holds.
     // Activity promotion: any command that reaches us means the app did
     // something app-level. PING is short-circuited inside onWrite at
     // BleConnectivity.cpp and never reaches this callback, so it cannot
@@ -265,6 +272,7 @@ void capturePhoto() {
 
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION
 void simulateDeepSleep() {
+    rgbLed::fadeToSleep();  // sim shows the magenta fade too (esp32_spec.md §4.5.11)
     LOG_INFO(TAG_SYS, "Entering deep sleep");
 #if LOG_ENABLE_FILE
     logger::shutdown();
@@ -306,6 +314,17 @@ void setup() {
     }
 #endif
 
+    // RGB status LED: init + brief blocking white boot flash BEFORE
+    // initLogger() (esp32_spec.md §4.5.1) so the LED satisfies the AC "no
+    // other init output required from the LED". The "rgb: boot flash" /
+    // "rgb: init ok" log lines emitted inside RgbLed run before Serial is
+    // open, so logger::log() early-returns (Logger.cpp:78) and they are
+    // silently dropped on real hardware; the later "rgb: self-test verdict"
+    // line is logged after initLogger() and is captured. Behavior of the
+    // LED (the actual white flash) is unaffected.
+    rgbLed::init();
+    rgbLed::set(rgbLed::State::BootFlash);  // blocking 150 ms white flash
+
     initLogger();
 
     bleConnectivity::init();
@@ -331,11 +350,33 @@ void setup() {
     // Always advertise so the app can connect over BLE — whether we auto-reconnected
     // (IDLE state = advertising + HTTP ready) or are waiting for provisioning.
     bleConnectivity::startAdvertising();
+    rgbLed::onBleAdvertisingStart();  // LED → advertising blink (esp32_spec.md §4.5.3)
 
-    if (!camera::init()) {
+#if defined(RGB_LED_FORCE_SELFTEST_FAIL)
+    const bool camOk = false;  // test seam: force self-test failure (§4.5.2 / §6)
+#else
+    const bool camOk = camera::init();
+#endif
+    if (camOk) {
+        LOG_INFO(TAG_RGB, "rgb: self-test verdict (ok=%d)", 1);
+        LOG_INFO(TAG_SYS, "Camera profile: %s", camera::profileName());
+        // Advertising LED state was already set by the onBleAdvertisingStart()
+        // hook above (esp32_spec.md §4.5.3); nothing more to do on success.
+    } else {
+        LOG_INFO(TAG_RGB, "rgb: self-test verdict (ok=%d)", 0);
+        rgbLed::set(rgbLed::State::SelfTestFail);  // blocking red x3
         LOG_ERROR(TAG_CAM, "Camera initialization failed");
+        // feature.md §4.6: halt is owned by main.cpp, not RgbLed.
+        while (true) {
+            delay(100);
+        }
     }
-    LOG_INFO(TAG_SYS, "Camera profile: %s", camera::profileName());
+
+    // Pump the non-blocking advertising blink once so the §6
+    // "rgb: BLE advertising blink" log line is emitted before the Wokwi
+    // diverged loop's first simulateDeepSleep() (which has no loop()). On the
+    // non-Wokwi path loop() continues pumping tick() each iteration.
+    rgbLed::tick();
 
     operationalBootCount++;
 
@@ -346,10 +387,15 @@ void setup() {
     LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
 
     while (true) {
-        simulateDeepSleep();
+        simulateDeepSleep();  // rgbLed::fadeToSleep() runs at its top (§4.5.11)
         operationalBootCount++;
         LOG_INFO(TAG_SYS, "[BOOT] EXT1 wakeup, count=%ld", static_cast<long>(operationalBootCount));
         capturePhoto();
+        // The sim has no real BLE central: advertising is the appropriate rest
+        // state after a simulated wake (esp32_spec.md §4.5.11). Pump tick() so
+        // the non-blocking advertising blink animates and logs.
+        rgbLed::onBleAdvertisingStart();
+        rgbLed::tick();
     }
 #else
     // `cause` / `wakePhase` were resolved at the top of setup(); acting on the
@@ -426,6 +472,7 @@ void handleButtonWhileAwake() {
         } else {
             LOG_INFO(TAG_BLE, "Long press: starting BLE advertising");
             bleConnectivity::startAdvertising();
+            rgbLed::onBleAdvertisingStart();  // LED → advertising blink (§4.5.3)
         }
         // Re-anchor the window so the user gets a full budget from this press.
         // Only meaningful in LongPressWindow mode; the ColdBoot / PhotoWake
@@ -463,6 +510,7 @@ static void shutdownRadiosAndDeepSleep() {
     wifiManager::disconnect();
     bleConnectivity::stopAdvertising();
     NimBLEDevice::deinit(true);
+    rgbLed::setRGB(0, 0, 0);  // all channels dark entering sleep (esp32_spec.md §4.5.9)
     LOG_INFO(TAG_BLE, "Radios shutdown complete");
     configureExt1Wakeup();
     enterDeepSleep();  // logs "Entering deep sleep", Serial.flush(),
@@ -474,6 +522,7 @@ static void shutdownRadiosAndDeepSleep() {
 // characteristic, takes a bounded flush window (`cfg::SLEEP_NOTIFY_FLUSH_MS`)
 // so the notify reaches the air, then tears down and sleeps.
 static void enterDeepSleepWithNotice() {
+    rgbLed::fadeToSleep();  // blocking magenta fade, ~255 ms (esp32_spec.md §4.5.8)
     LOG_INFO(TAG_SYS, "Emitting GOING_TO_SLEEP before deep sleep");
     bleConnectivity::notifyStatus(cfg::BLE_PAYLOAD_GOING_TO_SLEEP);
     delay(cfg::SLEEP_NOTIFY_FLUSH_MS);  // bounded; see Config.h comment
@@ -484,6 +533,8 @@ static void enterDeepSleepWithNotice() {
 // cppcheck-suppress unusedFunction
 void loop() {
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+    rgbLed::tick();  // pump non-blocking animations (advertising blink /
+                     // command-flash auto-revert) — esp32_spec.md §4.3 / §4.4
     handleButtonWhileAwake();
     httpServer::handleClient();
 
@@ -522,6 +573,7 @@ void loop() {
                      static_cast<unsigned long>(cfg::BLE_ADVERTISING_WINDOW_MS));
             // No GOING_TO_SLEEP here either — contract lists only
             // inactivity-timeout + SLEEP as notice triggers.
+            rgbLed::setRGB(0, 0, 0);  // instant dark, no fade (esp32_spec.md §4.5.10)
             shutdownRadiosAndDeepSleep();
         }
     }
