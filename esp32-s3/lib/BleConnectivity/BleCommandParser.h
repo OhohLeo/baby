@@ -6,8 +6,9 @@
 namespace bleCommandParser {
 
 enum class CommandType {
-    PROV,
-    START_SOFTAP,
+    CONNECT,
+    START_AP,
+    SCAN_WIFI,
     HOTSPOT,
     TRANSFER_COMPLETE,
     SLEEP,  // Manual sleep request — emits GOING_TO_SLEEP, then deep sleep.

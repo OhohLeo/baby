@@ -8,16 +8,25 @@ ParsedCommand parse(const String& input) {
     ParsedCommand result;
     result.type = CommandType::UNKNOWN;
 
-    if (input.startsWith("PROV:")) {
-        result.type = CommandType::PROV;
-        String params = input.substring(5);
-        int commaIndex = params.indexOf(',');
-        if (commaIndex > 0) {
-            result.ssid = params.substring(0, commaIndex);
-            result.password = params.substring(commaIndex + 1);
+    if (input.startsWith("CONNECT:")) {
+        result.type = CommandType::CONNECT;
+        String params = input.substring(8);
+        // NORMATIVE parsing (gatt-profile.yaml lines 43-49): split the
+        // remainder on the FIRST ":" only. SSID = text before that ":"; the
+        // password is everything after it, so passwords may contain ":". The
+        // `idx > 0` guard mirrors the prior `PROV:` branch: `CONNECT:` with
+        // no payload (`idx == -1`) or a leading colon (`CONNECT::pw`,
+        // `idx == 0`) leaves `ssid` empty, which `main.cpp`'s `CONNECT` case
+        // rejects with `notifyWifiFailed()` BEFORE touching the radio.
+        int idx = params.indexOf(':');
+        if (idx > 0) {
+            result.ssid = params.substring(0, idx);
+            result.password = params.substring(idx + 1);
         }
-    } else if (input == "START_SOFTAP") {
-        result.type = CommandType::START_SOFTAP;
+    } else if (input == "START_AP") {
+        result.type = CommandType::START_AP;
+    } else if (input == "SCAN_WIFI") {
+        result.type = CommandType::SCAN_WIFI;
     } else if (input.startsWith("HOTSPOT:")) {
         result.type = CommandType::HOTSPOT;
         String params = input.substring(8);
