@@ -132,6 +132,147 @@ describe('ble service: writeSleep', () => {
   });
 });
 
+describe('ble service: wifi provisioning writers', () => {
+  function decodeCall(): string {
+    expect(mocks.__mocks.mockWrite).toHaveBeenCalledTimes(1);
+    expect(mocks.__mocks.mockWrite.mock.calls[0][0]).toBe('device-1');
+    expect(mocks.__mocks.mockWrite.mock.calls[0][1]).toBe(BLE_UUIDS.BABY_CONTROL_SERVICE);
+    expect(mocks.__mocks.mockWrite.mock.calls[0][2]).toBe(BLE_UUIDS.COMMAND_CHARACTERISTIC);
+    return atob(mocks.__mocks.mockWrite.mock.calls[0][3]);
+  }
+
+  beforeEach(() => {
+    mocks.__mocks.mockWrite.mockResolvedValue({});
+  });
+
+  it('scanWifi writes exactly the ASCII SCAN_WIFI opcode', async () => {
+    await ble.scanWifi('device-1');
+    expect(decodeCall()).toBe(BLE_COMMANDS.SCAN_WIFI);
+  });
+
+  it('startAccessPoint writes exactly the 8-byte ASCII START_AP', async () => {
+    await ble.startAccessPoint('device-1');
+    expect(decodeCall()).toBe(BLE_COMMANDS.START_AP);
+  });
+
+  it('connectWifi writes CONNECT:<ssid>:<password> with NO colon escaping', async () => {
+    // The device splits on the first ':' only (gatt-profile.yaml), so a
+    // password containing ':' survives intact and the writer must not escape.
+    await ble.connectWifi('device-1', 'HomeNet', 'pa:ss');
+    expect(decodeCall()).toBe('CONNECT:HomeNet:pa:ss');
+  });
+
+  it('connectWifi with an empty ssid still emits a malformed CONNECT:', async () => {
+    // The device rejects this with WIFI_FAILED before touching the radio
+    // (main.cpp empty-SSID guard). The writer does NOT pre-validate.
+    await ble.connectWifi('device-1', '', 'pw');
+    expect(decodeCall()).toBe('CONNECT::pw');
+  });
+});
+
+describe('ble service: subscribeWifiProvisioning', () => {
+  function emit(base64Value: string) {
+    const callback = mocks.__mocks.mockMonitor.mock.calls[0][3] as (
+      error: unknown,
+      characteristic: { value?: string | null } | null,
+    ) => void;
+    callback(null, { value: base64Value });
+  }
+
+  beforeEach(() => {
+    mocks.__mocks.mockMonitor.mockReturnValue({ remove: jest.fn() });
+  });
+
+  it('decodes a NETWORKS:<csv> payload into the SSID list (split on ",")', () => {
+    const onNetworks = jest.fn();
+    const onReady = jest.fn();
+    const onFailed = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', { onNetworks, onReady, onFailed });
+    emit(btoa('NETWORKS:HomeNet,GuestNet,Baby_APT'));
+    expect(onNetworks).toHaveBeenCalledTimes(1);
+    expect(onNetworks).toHaveBeenCalledWith(['HomeNet', 'GuestNet', 'Baby_APT']);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it('tolerates a truncated NETWORKS tail (no chunk reassembly)', () => {
+    // gatt-profile.yaml: the device emits exactly ONE NETWORKS: notify,
+    // truncated to fit one MTU; the app MUST render the list as-is.
+    const onNetworks = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', {
+      onNetworks,
+      onReady: jest.fn(),
+      onFailed: jest.fn(),
+    });
+    emit(btoa('NETWORKS:OneOnly'));
+    expect(onNetworks).toHaveBeenCalledWith(['OneOnly']);
+  });
+
+  it('decodes an empty NETWORKS: tail to [] (zero networks found)', () => {
+    const onNetworks = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', {
+      onNetworks,
+      onReady: jest.fn(),
+      onFailed: jest.fn(),
+    });
+    emit(btoa('NETWORKS:'));
+    expect(onNetworks).toHaveBeenCalledWith([]);
+  });
+
+  it('forwards WIFI_READY:<ip> slicing on the first ":" so an IPv6 lease survives', () => {
+    const onReady = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', {
+      onNetworks: jest.fn(),
+      onReady,
+      onFailed: jest.fn(),
+    });
+    emit(btoa('WIFI_READY:192.168.4.1'));
+    expect(onReady).toHaveBeenCalledWith('192.168.4.1');
+    emit(btoa('WIFI_READY:fe80::1'));
+    expect(onReady).toHaveBeenLastCalledWith('fe80::1');
+  });
+
+  it('forwards WIFI_FAILED (exact equality) to onFailed', () => {
+    const onFailed = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', {
+      onNetworks: jest.fn(),
+      onReady: jest.fn(),
+      onFailed,
+    });
+    emit(btoa('WIFI_FAILED'));
+    expect(onFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores unrelated Status tokens (PONG, LOG_REFUSED_MTU:200, LINK_READY)', () => {
+    const onNetworks = jest.fn();
+    const onReady = jest.fn();
+    const onFailed = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', { onNetworks, onReady, onFailed });
+    emit(btoa('PONG'));
+    emit(btoa('LOG_REFUSED_MTU:200'));
+    emit(btoa('LINK_READY'));
+    // `CONNECTED:<mode>` is NOT a provisioning token — it stays ignored here
+    // (the success double-notify's first notify is forwarded separately by
+    // `subscribeStatusTokens`).
+    emit(btoa('CONNECTED:STA'));
+    expect(onNetworks).not.toHaveBeenCalled();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it('returns the monitor Subscription whose remove() reverses the subscription', () => {
+    const sub = ble.subscribeWifiProvisioning('device-1', {
+      onNetworks: jest.fn(),
+      onReady: jest.fn(),
+      onFailed: jest.fn(),
+    });
+    expect(sub).toBeDefined();
+    expect((sub as { remove: jest.Mock }).remove).toBeDefined();
+    (sub as { remove: jest.Mock }).remove();
+    expect(mocks.__mocks.mockMonitor.mock.results[0].value.remove).toHaveBeenCalled();
+  });
+});
+
 describe('ble service: subscribeStatusTokens', () => {
   function emit(monitor: jest.Mock, base64Value: string) {
     const callback = monitor.mock.calls[0][3] as (
