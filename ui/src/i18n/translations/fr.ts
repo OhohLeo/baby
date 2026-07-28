@@ -76,6 +76,14 @@ const fr: TranslationDictionary = {
     credentials: 'Identifiants Wi-Fi',
     network: 'Réseau (SSID)',
     password: 'Mot de passe',
+    scanning: 'Recherche des réseaux à proximité…',
+    selectNetwork: 'Sélectionner un réseau',
+    noNetworks: 'Aucun réseau trouvé',
+    connecting: 'Connexion…',
+    failed: 'Échec de la connexion Wi-Fi',
+    startingHotspot: 'Démarrage du point d’accès…',
+    hotspotInstructions:
+      'Rejoignez le point d’accès de l’appareil sur votre téléphone, puis revenez ici. SSID et mot de passe ci-dessous.',
   },
   devicesSheet: {
     title: 'Appareils',

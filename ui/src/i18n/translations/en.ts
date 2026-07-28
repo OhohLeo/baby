@@ -76,6 +76,14 @@ const en = {
     credentials: 'Wi-Fi credentials',
     network: 'Network (SSID)',
     password: 'Password',
+    scanning: 'Scanning for nearby networks…',
+    selectNetwork: 'Select a network',
+    noNetworks: 'No networks found',
+    connecting: 'Connecting…',
+    failed: 'Wi-Fi connection failed',
+    startingHotspot: 'Starting device hotspot…',
+    hotspotInstructions:
+      'Join the device hotspot on your phone, then return here. SSID and password shown below.',
   },
   devicesSheet: {
     title: 'Devices',
@@ -216,6 +224,13 @@ export type TranslationDictionary = {
     credentials: string;
     network: string;
     password: string;
+    scanning: string;
+    selectNetwork: string;
+    noNetworks: string;
+    connecting: string;
+    failed: string;
+    startingHotspot: string;
+    hotspotInstructions: string;
   };
   devicesSheet: {
     title: string;
