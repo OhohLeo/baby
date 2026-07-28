@@ -73,6 +73,16 @@ constexpr char UPLOAD_DIR[] = "/uploads";
 
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 10000;
 
+// Wi-Fi provisioning scan tuning (feature: smart-wifi-provisioning).
+// `WIFI_SCAN_MAX_NETWORKS` caps the on-stack SSID array built by
+// `wifiManager::scanNetworks` and the parallel array declared in `main.cpp`'s
+// `SCAN_WIFI` case. 20 is a generous bound for a 2.4 GHz environment and keeps
+// the array <= ~640 B (20 x ~32 B SSID bodies). `WIFI_SCAN_MS_PER_CHANNEL`
+// is the 4th arg to `WiFi.scanNetworks(...)`; 13 channels x 150 ms ≈ 2 s, the
+// same order of magnitude as the existing `connectStation()` block.
+constexpr uint8_t WIFI_SCAN_MAX_NETWORKS = 20;
+constexpr uint8_t WIFI_SCAN_MS_PER_CHANNEL = 150;
+
 // Inactivity window (device-side autonomous sleep). feature.md §2 pins the
 // target at 120 s. Was 300000 (5 min) before the heartbeat feature; lowered
 // so the device sleeps within ~2 min of the app abandoning the link.
@@ -140,6 +150,15 @@ constexpr char FIRMWARE_REVISION[] = "baby-fw-1.0.0";
 constexpr char BLE_PAYLOAD_LINK_READY[] = "LINK_READY";
 constexpr char BLE_PAYLOAD_PING[] = "PING";
 constexpr char BLE_PAYLOAD_PONG[] = "PONG";
+// Wi-Fi provisioning status tokens (feature: smart-wifi-provisioning /
+// contracts/ble/gatt-profile.yaml). `WIFI_READY:<ip>` is the double-notify
+// success tail following `CONNECTED:<mode>`; `WIFI_FAILED` is the single
+// failure path. `NETWORKS` carries no trailing `:` here — the colon is
+// concatenated in `bleConnectivity::notifyNetworks` so the payload-token
+// constant matches the colon-free style of `LINK_READY` / `PONG` / etc.
+constexpr char BLE_PAYLOAD_WIFI_READY[] = "WIFI_READY";
+constexpr char BLE_PAYLOAD_WIFI_FAILED[] = "WIFI_FAILED";
+constexpr char BLE_PAYLOAD_NETWORKS[] = "NETWORKS";
 // New heartbeat / sleep-vocabulary tokens (feature.md §2). Carried by the
 // existing Command (write) and Status (notify) characteristics — no new
 // characteristics. `SLEEP` is the app→device manual sleep request; the device
