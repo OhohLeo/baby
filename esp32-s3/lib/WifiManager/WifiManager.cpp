@@ -159,4 +159,133 @@ bool autoReconnect() {
     return connectSTA(ssid, password);
 }
 
+size_t scanNetworks(String* out, size_t maxCount) {
+    if (out == nullptr || maxCount == 0) {
+        return 0;
+    }
+    // The parallel RSSI buffer below is sized to `WIFI_SCAN_MAX_NETWORKS`, so
+    // defensively cap `maxCount` to the same bound. The contract pins the
+    // caller's array (handleBleCommand's `SCAN_WIFI` case) to exactly
+    // `WIFI_SCAN_MAX_NETWORKS == 20`; an over-large request would otherwise
+    // overflow the parallel RSSI stack array.
+    if (maxCount > cfg::WIFI_SCAN_MAX_NETWORKS) {
+        maxCount = cfg::WIFI_SCAN_MAX_NETWORKS;
+    }
+
+    // Mode caveat (§1 / contracts): SCAN_WIFI forces WIFI_STA, which tears the
+    // SoftAP down if it is up. Log a WARNING naming the transition BEFORE
+    // flipping the mode so a mid-session SCAN_WIFI does not look like a
+    // spontaneous AP loss.
+    if (currentMode == WifiMode::AP) {
+        LOG_WARNING(TAG_WIFI,
+                    "SCAN_WIFI forcing AP->STA mode (SoftAP will be torn down)");
+    }
+
+    WiFi.mode(WIFI_STA);
+    // 2nd arg `false` keeps NVS credentials so a subsequent autoReconnect()
+    // can still see the stored SSID/pass (mirrors the NVS round-trip in
+    // saveCredentials / loadCredentials).
+    WiFi.disconnect(false, false);
+    delay(100);  // settle the mode switch before the scan
+
+    int n = WiFi.scanNetworks(
+        false /*async*/, false /*show_hidden*/,
+        false /*passive*/, cfg::WIFI_SCAN_MS_PER_CHANNEL);
+
+    // Parallel RSSI buffer for the strongest-RSSI-first insertion sort
+    // (§4.2 step 6). Arduino-ESP32's `WiFi.scanNetworks` returns results in
+    // scan/channel order, NOT RSSI-sorted, so we must capture each candidate's
+    // RSSI here (before `WiFi.scanDelete` frees the results) and insert into
+    // `out` at the position that keeps `out` ordered by RSSI descending. The
+    // buffer is bounded by the same `maxCount` cap as `out`; the contract pins
+    // `maxCount == WIFI_SCAN_MAX_NETWORKS == 20`, so 20 x `long` = 80 B on
+    // this frame — a small refinement to the §4.7 estimate (which assumed no
+    // parallel RSSI buffer). Total per-`SCAN_WIFI` transient stack stays well
+    // inside the 8 KB task stack.
+    long rssiArr[cfg::WIFI_SCAN_MAX_NETWORKS];
+
+    size_t written = 0;
+    if (n > 0) {
+        for (int i = 0; i < n && written < maxCount; ++i) {
+            String ssid = WiFi.SSID(i);
+            if (ssid.length() == 0) {
+                continue;  // hidden / empty SSID — omit per contract.
+            }
+            // KNOWN LIMITATION (gatt-profile.yaml lines 89-92): an SSID
+            // containing a comma splits into two bogus entries downstream.
+            // The contract says log a WARNING naming the offending SSID but
+            // still include it — the user may need that network. The WARNING
+            // is emitted here (where the SSID is known) rather than from the
+            // pure buildNetworksCsv (which has no logger).
+            if (ssid.indexOf(',') >= 0) {
+                LOG_WARNING(TAG_WIFI,
+                            "SSID contains comma (will split in CSV): %s",
+                            ssid.c_str());
+            }
+            // Deduplicate by SSID (case-sensitive — SSIDs are byte strings).
+            bool dup = false;
+            for (size_t k = 0; k < written; ++k) {
+                if (out[k] == ssid) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) {
+                continue;
+            }
+            long rssi = WiFi.RSSI(i);
+            // Insert at the position that keeps `out[]` sorted by RSSI
+            // descending: walk from the end, shifting weaker entries one slot
+            // right, until we find the first slot whose RSSI is >= the new
+            // entry's. Stable on ties (later scans never out-rank earlier
+            // same-RSSI ones).
+            size_t pos = written;
+            while (pos > 0 && rssiArr[pos - 1] < rssi) {
+                if (pos < maxCount) {
+                    out[pos] = out[pos - 1];
+                    rssiArr[pos] = rssiArr[pos - 1];
+                }
+                --pos;
+            }
+            out[pos] = ssid;
+            rssiArr[pos] = rssi;
+            ++written;
+        }
+    }
+
+    // Free the cached scan list on EVERY exit path (success, zero networks,
+    // scan error n == -1 / -2). The contract pins this: no scan result
+    // memory leaks back to the heap idle pool.
+    WiFi.scanDelete();
+
+    if (n < 0) {
+        LOG_WARNING(TAG_WIFI, "Wi-Fi scan failed (n=%d)", n);
+        return 0;
+    }
+    return written;
+}
+
+String buildNetworksCsv(const String* ssids, size_t count, size_t maxBytes) {
+    String out;
+    if (ssids == nullptr || count == 0) {
+        return out;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const String& s = ssids[i];
+        size_t add = (out.length() == 0 ? 0 : 1) + s.length();
+        if (out.length() + add > maxBytes) {
+            // Break on the first SSID that does not fit — do NOT keep
+            // scanning for a shorter one. The list is RSSI-ordered; silently
+            // dropping the strongest remaining network would be worse than a
+            // clean break at the budget.
+            break;
+        }
+        if (out.length() > 0) {
+            out += ',';
+        }
+        out += s;
+    }
+    return out;
+}
+
 }
