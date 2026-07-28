@@ -12,6 +12,7 @@
 #define TAG_WIFI "WIFI"
 #define TAG_HTTP "HTTP"
 #define TAG_MDNS "MDNS"
+#define TAG_RGB  "RGB"
 
 // Bunyan log levels
 enum class LogLevel : int {
