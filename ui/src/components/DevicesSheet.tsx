@@ -19,6 +19,7 @@ import { useNotificationsStore } from '@/stores/notifications-store';
 import { createShadow } from '@/utils/shadow';
 import DevicesList from './DevicesList';
 import DevicesAdd from './DevicesAdd';
+import WifiSetup from './WifiSetup';
 
 type DevicesSheetProps = {
   visible: boolean;
@@ -57,6 +58,14 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     setSelectedDevice(device);
     handleClose();
   };
+
+  // First bluetooth device that has paired but still needs Wi-Fi provisioning
+  // (btState connected, wifiState not yet connected). Feature: Smart Wi-Fi
+  // configuration over BLE — WifiSetup drives scan/connect (or SoftAP start)
+  // and learns the device's real IP from the `WIFI_READY:` notification.
+  const provisioningDevice = devices.find(
+    (d) => d.transport === 'bluetooth' && d.btState === 'connected' && d.wifiState !== 'connected',
+  );
 
   if (!visible) {
     return null;
@@ -117,7 +126,12 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
             keyboardShouldPersistTaps="handled"
           >
             {effectiveView === 'list' && (
-              <DevicesList onSelect={handleSelect} onNotify={handleNotify} />
+              <>
+                {provisioningDevice && (
+                  <WifiSetup device={provisioningDevice} onNotify={handleNotify} />
+                )}
+                <DevicesList onSelect={handleSelect} onNotify={handleNotify} />
+              </>
             )}
             {effectiveView === 'add' && <DevicesAdd onDone={handleBack} onNotify={handleNotify} />}
           </ScrollView>
