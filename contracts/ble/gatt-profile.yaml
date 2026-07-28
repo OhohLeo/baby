@@ -27,8 +27,27 @@ services:
   - name: Baby Control
     uuid: a1b2c3d4-1234-5678-9abc-def012345678
     characteristics:
-      # Command — app→device well-known opcodes (UTF-8 strings): PROV,
-      # START_SOFTAP, HOTSPOT, TRANSFER_COMPLETE, PING, and SLEEP.
+      # Command — app→device well-known opcodes (UTF-8 strings):
+      # SCAN_WIFI, CONNECT:<ssid>:<password>, START_AP,
+      # HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, and SLEEP.
+      #
+      # Vocabulary vs. the prior feature:
+      #  - RENAMED: PROV → CONNECT:<ssid>:<password>,
+      #             START_SOFTAP → START_AP.
+      #  - NEW:     SCAN_WIFI (one-shot Wi-Fi scan → NETWORKS: notify).
+      #  - UNCHANGED: HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP.
+      # `HOTSPOT:` keeps its comma separator even though it has the same
+      # <ssid>/<password> shape as `CONNECT:` — unifying them is tracked as
+      # follow-up (see feature.md §7).
+      #
+      # CONNECT:<ssid>:<password> (NORMATIVE parsing):
+      #  1. Strip the leading "CONNECT:" prefix.
+      #  2. Split the remainder on the FIRST ":" only.
+      #  3. SSID = text before that ":"; password = everything after it
+      #     (so passwords may contain ":"; SSIDs may not).
+      #  4. Empty SSID ⇒ the device treats the command as malformed and
+      #     notifies WIFI_FAILED (it does NOT attempt to connect).
+      #
       # PING is the link-level heartbeat: the device resets its inactivity
       # timer on it (as on any valid command) and acks it with a PONG Status
       # notification.
@@ -43,9 +62,41 @@ services:
         format: string
 
       # Status — device→app notifications. Free-form UTF-8 tokens, some with a
-      # `:`-separated argument: LINK_READY, PONG, CONNECTED:<mode>, ERROR_WIFI,
-      # IP_READY:<ip>, LOG_REFUSED_MTU:<negotiated_mtu>, and GOING_TO_SLEEP.
+      # `:`-separated argument: LINK_READY, PONG, NETWORKS:<csv>,
+      # CONNECTED:<mode>, WIFI_READY:<ip>, WIFI_FAILED,
+      # LOG_REFUSED_MTU:<negotiated_mtu>, and GOING_TO_SLEEP.
+      #
+      # Vocabulary vs. the prior feature:
+      #  - RENAMED: IP_READY:<ip> → WIFI_READY:<ip>,
+      #             ERROR_WIFI    → WIFI_FAILED.
+      #  - NEW:     NETWORKS:<csv> (one-shot Wi-Fi scan result).
+      #  - UNCHANGED: LINK_READY, PONG, CONNECTED:<mode>, LOG_REFUSED_MTU:<mtu>,
+      #               GOING_TO_SLEEP.
       # The app MUST ignore tokens it does not recognise.
+      #
+      # NETWORKS:<csv> (NORMATIVE formatting):
+      #  - The body is a single comma-joined list of SSIDs — no quoting,
+      #    no escaping.
+      #  - Deduplicated, strongest RSSI first.
+      #  - Hidden and empty SSIDs are omitted.
+      #  - The notification is TRUNCATED to fit exactly one notification:
+      #    max body bytes = (min(negotiated_MTU, 512) − 3) − 9, where 9 is
+      #    the byte length of the "NETWORKS:" prefix. (The −3 accounts for
+      #    the ATT header.) A small MTU may therefore leave out later
+      #    networks — the app MUST tolerate a truncated list.
+      #  - An empty tail (the literal string "NETWORKS:") means ZERO
+      #    networks were found.
+      #  - KNOWN LIMITATION: an SSID containing a comma splits into two
+      #    bogus entries. The device logs a WARNING naming the offending
+      #    SSID but still includes it, rather than hiding a network the
+      #    user may need (see feature.md §7).
+      #
+      # SUCCESS double-notify pattern (NORMATIVE): a successful connect
+      # (or SoftAP start) notifies Status TWICE in order — first
+      # CONNECTED:<mode> (mode = STA | AP), then WIFI_READY:<ip>. The
+      # redundant CONNECTED:<mode> notify is preserved because a bare
+      # WIFI_READY:<ip> would drop the mode information the app needs to
+      # label the connection. A failure path emits a single WIFI_FAILED.
       #
       # GOING_TO_SLEEP — emitted exactly once, immediately before the device
       # tears down the BLE radio and enters deep sleep (either because the
