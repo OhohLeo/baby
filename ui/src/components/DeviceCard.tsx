@@ -25,7 +25,9 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
           ]}
           numberOfLines={1}
         >
-          {device.transport === 'bluetooth' ? device.name || '—' : (device.ip ?? '—')}
+          {device.transport === 'bluetooth'
+            ? (device.ip ?? device.name ?? '—')
+            : (device.ip ?? '—')}
         </Text>
       </View>
     </M3Card>

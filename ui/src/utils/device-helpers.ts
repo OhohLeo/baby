@@ -64,7 +64,12 @@ export function createDeviceFromBle(id: string, name: string, mac: string, rssi?
     connected: false,
     mac,
     btRssi: formatRssi(rssi),
-    ip: '192.168.4.1',
+    // `ip` is intentionally left undefined here (feature: Smart Wi-Fi
+    // configuration over BLE). The real IP is learned from the
+    // `WIFI_READY:<ip>` notification via `WifiSetup.onReady` →
+    // `updateDevice({ ip, ... })`; hardcoding `192.168.4.1` lied for AP
+    // devices that obtained a different lease and for Station devices that
+    // obtained a router-assigned IP.
   });
 }
 
