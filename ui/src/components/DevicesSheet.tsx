@@ -73,7 +73,13 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
       onRequestClose={handleClose}
     >
       <View style={styles.overlay}>
-        <Pressable style={[styles.scrim, { backgroundColor: t.scrim }]} onPress={handleClose} />
+        {/* The scrim is the only way to dismiss the sheet — label it so the tap
+            target is reachable by assistive tech (and by E2E selectors). */}
+        <Pressable
+          style={[styles.scrim, { backgroundColor: t.scrim }]}
+          onPress={handleClose}
+          accessibilityLabel={translate('nav.closeDevices')}
+        />
         <View
           style={[
             styles.sheet,

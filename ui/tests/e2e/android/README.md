@@ -77,7 +77,12 @@ This requires **Android 13+ (API 33)**. When running Maestro directly (not via
 | `app.yaml` | App loads and shows the Settings screen |
 | `theme-toggle.yaml` | Theme toggle visibility and click |
 | `device-connectivity.yaml` | Devices sheet, Wi-Fi tab, manual HTTP entry |
+| `bluetooth-permission.yaml` | Permission banner asks for Bluetooth + location |
 | `i18n-locale-switching.yaml` | Language switching en → fr → en |
+
+`bluetooth-permission.yaml` expects the runtime permissions to still be
+ungranted (i.e. a fresh install). Re-running it on a device that already
+granted them needs a revoke first — see the header of the flow file.
 
 ## Selectors
 

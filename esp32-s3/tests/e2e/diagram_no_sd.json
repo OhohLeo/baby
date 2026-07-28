@@ -22,6 +22,6 @@
     ["esp:TX", "$serialMonitor:RX", ""],
     ["esp:RX", "$serialMonitor:TX", ""],
     ["btn1:1.l", "esp:GND.2", "black"],
-    ["btn1:2.l", "esp:4", "green"]
+    ["btn1:2.l", "esp:0", "green"]
   ]
 }

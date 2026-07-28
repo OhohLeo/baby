@@ -64,12 +64,15 @@ e2e() {
     local hw_port=""
     hw_port="$(_detect_esp32_port)"
 
-    # Resolve which marker filter to apply.
-    local pytest_marker=""
+    # Resolve which marker filter to apply. An array, not a string: the
+    # `not bleak` expression is a single -m argument, and an unquoted string
+    # would word-split it into `-m not` plus a bogus `bleak` path — pytest then
+    # collected nothing and failed with "file or directory not found: bleak".
+    local -a pytest_marker=()
     case "$kind" in
         simulate)
             info "E2E mode: simulate (Wokwi serial only — no hardware required)"
-            pytest_marker='-m not bleak'
+            pytest_marker=(-m 'not bleak')
             ;;
         real)
             info "E2E mode: real (bleak real-hardware witnesses only)"
@@ -79,7 +82,7 @@ e2e() {
                 return 1
             fi
             info "ESP32-S3 detected on $hw_port"
-            pytest_marker='-m bleak'
+            pytest_marker=(-m bleak)
             ;;
         both)
             info "E2E mode: both (Wokwi serial + bleak real-hardware witnesses)"
@@ -101,7 +104,7 @@ e2e() {
     success "Dependencies installed"
 
     info "Running E2E test suite (kind=$kind)..."
-    python3 -m pytest "$SCRIPT_DIR/tests/e2e/" -v --tb=short $pytest_marker
+    python3 -m pytest "$SCRIPT_DIR/tests/e2e/" -v --tb=short ${pytest_marker[@]+"${pytest_marker[@]}"}
     success "E2E tests passed (kind=$kind)"
 }
 
