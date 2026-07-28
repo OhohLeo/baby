@@ -4,7 +4,7 @@ window promotes the device to full connectivity idle timeout for the
 remainder of the session.
 
 User Story: while the device is in the 2-minute long-press advertising
-window, the app connects and sends a START_SOFTAP command (a non-PING
+window, the app connects and sends a START_AP command (a non-PING
 app-level command). The device must promote to the 5-min idle path (which
 in turn keeps Wi-Fi/BLE/HTTP up long enough for provisioning to finish).
 
@@ -43,7 +43,7 @@ except ImportError:  # pragma: no cover
 
 @pytest.mark.asyncio
 async def test_ble_command_promotes_mode(real_ble_device, status_collector):
-    """A START_SOFTAP command during the long-press window must promote."""
+    """A START_AP command during the long-press window must promote."""
     if not _bleak_available():
         pytest.skip("bleak not installed")
 
@@ -67,29 +67,30 @@ async def test_ble_command_promotes_mode(real_ble_device, status_collector):
                 f"Expected LINK_READY, got {link_ready_payload!r}"
             )
 
-            # Send a START_SOFTAP command — a non-PING app-level command that
+            # Send a START_AP command — a non-PING app-level command that
             # must promote the device from LongPressWindow to PhotoWake.
             status_collector.reset()
             await client.write_gatt_char(
-                CHAR_COMMAND, b"START_SOFTAP", response=True
+                CHAR_COMMAND, b"START_AP", response=True
             )
 
-            # Wait for a follow-on Status notification (CONNECTED:AP, IP_READY,
-            # or ERROR_WIFI) — any of which proves the command was dispatched
-            # through handleBleCommand(), which is the promotion hook.
+            # Wait for a follow-on Status notification (CONNECTED:AP,
+            # WIFI_READY, or WIFI_FAILED) — any of which proves the command
+            # was dispatched through handleBleCommand(), which is the
+            # promotion hook.
             try:
                 await asyncio.wait_for(
                     status_collector._event.wait(),
                     timeout=DEFAULT_NOTIFY_TIMEOUT,
                 )
             except asyncio.TimeoutError:
-                pytest.fail("No response to START_SOFTAP within window")
+                pytest.fail("No response to START_AP within window")
 
             response = status_collector.notifications[-1]
             assert (
                 "CONNECTED:" in response
-                or "IP_READY" in response
-                or "ERROR_WIFI" in response
-            ), f"Expected a PROV/START_SOFTAP response, got {response!r}"
+                or "WIFI_READY" in response
+                or "WIFI_FAILED" in response
+            ), f"Expected a CONNECT/START_AP response, got {response!r}"
         finally:
             await client.stop_notify(CHAR_STATUS)

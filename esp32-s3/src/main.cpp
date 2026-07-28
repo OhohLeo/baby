@@ -97,28 +97,36 @@ void handleBleCommand(const String& command) {
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(command);
 
     switch (cmd.type) {
-        case bleCommandParser::CommandType::PROV:
-            LOG_INFO(TAG_BLE, "PROV command: %s", cmd.ssid.c_str());
+        case bleCommandParser::CommandType::CONNECT:
+            LOG_INFO(TAG_BLE, "CONNECT command: %s", cmd.ssid.c_str());
+            // Empty SSID ⇒ malformed: reject BEFORE touching the radio per
+            // gatt-profile.yaml lines 43-49 / feature.md §6. Catches
+            // `CONNECT:`, `CONNECT::pw` (parser guard leaves ssid empty), and
+            // any other malformed payload.
+            if (cmd.ssid.length() == 0) {
+                bleConnectivity::notifyWifiFailed();
+                break;
+            }
             if (wifiManager::connectSTA(cmd.ssid, cmd.password)) {
                 wifiManager::saveCredentials(cmd.ssid, cmd.password);
                 mdnsManager::start();
                 httpServer::start();
                 bleConnectivity::notifyConnected("STA");
-                bleConnectivity::notifyIpReady(wifiManager::getIPAddress());
+                bleConnectivity::notifyWifiReady(wifiManager::getIPAddress());
             } else {
-                bleConnectivity::notifyErrorWifi();
+                bleConnectivity::notifyWifiFailed();
             }
             break;
 
-        case bleCommandParser::CommandType::START_SOFTAP:
-            LOG_INFO(TAG_BLE, "START_SOFTAP command");
+        case bleCommandParser::CommandType::START_AP:
+            LOG_INFO(TAG_BLE, "START_AP command");
             if (wifiManager::startSoftAP()) {
                 mdnsManager::start();
                 httpServer::start();
                 bleConnectivity::notifyConnected("AP");
-                bleConnectivity::notifyIpReady(wifiManager::getIPAddress());
+                bleConnectivity::notifyWifiReady(wifiManager::getIPAddress());
             } else {
-                bleConnectivity::notifyErrorWifi();
+                bleConnectivity::notifyWifiFailed();
             }
             break;
 
@@ -129,11 +137,29 @@ void handleBleCommand(const String& command) {
                 mdnsManager::start();
                 httpServer::start();
                 bleConnectivity::notifyConnected("HOTSPOT");
-                bleConnectivity::notifyIpReady(wifiManager::getIPAddress());
+                bleConnectivity::notifyWifiReady(wifiManager::getIPAddress());
             } else {
-                bleConnectivity::notifyErrorWifi();
+                bleConnectivity::notifyWifiFailed();
             }
             break;
+
+        case bleCommandParser::CommandType::SCAN_WIFI: {
+            // One-shot blocking Wi-Fi scan → single `NETWORKS:<csv>` notify.
+            // Runs on the NimBLE host task (same task that already blocks up
+            // to WIFI_CONNECT_TIMEOUT_MS inside connectStation), task WDT is
+            // deinitialized in setup() — no async restructure per §4.5.
+            String ssids[cfg::WIFI_SCAN_MAX_NETWORKS];
+            size_t n = wifiManager::scanNetworks(ssids, cfg::WIFI_SCAN_MAX_NETWORKS);
+            // Body budget per gatt-profile.yaml lines 82-86:
+            //   maxBytes = (min(mtu, 512) - 3) - strlen("NETWORKS") - 1
+            // where the -1 is the colon between `NETWORKS` and the CSV body.
+            size_t budget = bleConnectivity::maxNotifyPayload()
+                          - strlen(cfg::BLE_PAYLOAD_NETWORKS)
+                          - 1;
+            bleConnectivity::notifyNetworks(
+                wifiManager::buildNetworksCsv(ssids, n, budget));
+            break;
+        }
 
         case bleCommandParser::CommandType::TRANSFER_COMPLETE:
             LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command, requesting radio shutdown");
@@ -337,11 +363,11 @@ void setup() {
             mdnsManager::start();
             httpServer::start();
             bleConnectivity::notifyConnected("STA");
-            bleConnectivity::notifyIpReady(wifiManager::getIPAddress());
+            bleConnectivity::notifyWifiReady(wifiManager::getIPAddress());
             LOG_INFO(TAG_SYS, "Auto-reconnect successful");
         } else {
             LOG_WARNING(TAG_SYS, "Auto-reconnect failed, falling back to BLE advertising");
-            bleConnectivity::notifyErrorWifi();
+            bleConnectivity::notifyWifiFailed();
         }
     } else {
         LOG_INFO(TAG_SYS, "No stored credentials, starting BLE advertising");
