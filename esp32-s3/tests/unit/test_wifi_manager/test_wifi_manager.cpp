@@ -76,6 +76,35 @@ void testBuildNetworksCsvSsidExactlyFitsBudget() {
     TEST_ASSERT_EQUAL_STRING("a,b", out.c_str());
 }
 
+void testTransportKindIdleByDefault() {
+    TEST_ASSERT_EQUAL_STRING("idle", wifiManager::transportKind());
+}
+
+void testProvisioningStrategyDefaultsToRejoinFirst() {
+    // Fresh NVS (or unset key) → rejoin_first. Unit env has no prior write.
+    TEST_ASSERT_EQUAL(wifiManager::ProvisioningStrategy::REJOIN_FIRST,
+                      wifiManager::getProvisioningStrategy());
+    TEST_ASSERT_EQUAL_STRING("rejoin_first", wifiManager::provisioningStrategyString());
+}
+
+void testProvisioningStrategyRoundTrip() {
+    TEST_ASSERT_TRUE(wifiManager::setProvisioningStrategy("scan_first"));
+    TEST_ASSERT_EQUAL(wifiManager::ProvisioningStrategy::SCAN_FIRST,
+                      wifiManager::getProvisioningStrategy());
+    TEST_ASSERT_EQUAL_STRING("scan_first", wifiManager::provisioningStrategyString());
+
+    TEST_ASSERT_TRUE(wifiManager::setProvisioningStrategy("rejoin_first"));
+    TEST_ASSERT_EQUAL(wifiManager::ProvisioningStrategy::REJOIN_FIRST,
+                      wifiManager::getProvisioningStrategy());
+}
+
+void testProvisioningStrategyRejectsUnknown() {
+    // Seed a known value, then reject — mode must stay unchanged.
+    TEST_ASSERT_TRUE(wifiManager::setProvisioningStrategy("rejoin_first"));
+    TEST_ASSERT_FALSE(wifiManager::setProvisioningStrategy("bogus"));
+    TEST_ASSERT_EQUAL_STRING("rejoin_first", wifiManager::provisioningStrategyString());
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -96,6 +125,11 @@ void setup() {
     RUN_TEST(testBuildNetworksCsvEmptyInputZeroCount);
     RUN_TEST(testBuildNetworksCsvSingleSsidLongerThanBudget);
     RUN_TEST(testBuildNetworksCsvSsidExactlyFitsBudget);
+    // v2 transport + provisioning_strategy
+    RUN_TEST(testTransportKindIdleByDefault);
+    RUN_TEST(testProvisioningStrategyDefaultsToRejoinFirst);
+    RUN_TEST(testProvisioningStrategyRoundTrip);
+    RUN_TEST(testProvisioningStrategyRejectsUnknown);
     UNITY_END();
 }
 

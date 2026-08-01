@@ -96,7 +96,8 @@ paths:
       summary: Get device status
       description: >-
         Returns current device status including connection mode, IP address,
-        Wi-Fi RSSI, and available storage space.
+        Wi-Fi RSSI, available storage space, current transport (mirrors the
+        BLE TRANSPORT: token), and the NVS-backed provisioning_strategy.
       tags:
         - Device
       responses:
@@ -106,6 +107,42 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeviceStatus'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /prefs:
+    put:
+      operationId: putDevicePrefs
+      summary: Update device preferences
+      description: >-
+        Write the NVS-backed provisioning_strategy. Only reachable once the
+        device has an IP (use BLE GET_PREF / SET_PREF while provisioning).
+        Unknown strategy values are rejected with 400.
+      tags:
+        - Device
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevicePrefs'
+      responses:
+        '200':
+          description: Preference stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevicePrefs'
+        '400':
+          description: Unknown preference value
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           description: Internal server error
           content:
@@ -166,6 +203,18 @@ components:
           enum: [STA, AP, HOTSPOT, IDLE]
           description: Current Wi-Fi connection mode
           example: STA
+        current_transport:
+          type: string
+          enum: [wifi_sta, wifi_ap, wifi_hotspot, idle, ethernet_reserved]
+          description: >-
+            Device transport mirroring the BLE TRANSPORT:<kind> token.
+            ethernet_reserved is never produced by v2 firmware (no PHY).
+          example: wifi_sta
+        provisioning_strategy:
+          type: string
+          enum: [rejoin_first, scan_first]
+          description: NVS-backed boot Wi-Fi provisioning policy
+          example: rejoin_first
         ip:
           type: string
           description: Device IP address (absent when mode is IDLE / not connected)
@@ -182,7 +231,18 @@ components:
           type: integer
           description: Available storage in bytes
           example: 1073741824
-      required: [mode, storage_free]
+      required: [mode, current_transport, provisioning_strategy, storage_free]
+      additionalProperties: false
+
+    DevicePrefs:
+      type: object
+      properties:
+        provisioning_strategy:
+          type: string
+          enum: [rejoin_first, scan_first]
+          description: Boot Wi-Fi provisioning policy persisted to NVS
+          example: rejoin_first
+      required: [provisioning_strategy]
       additionalProperties: false
 
     Error:

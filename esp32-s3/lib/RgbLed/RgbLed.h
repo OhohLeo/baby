@@ -9,16 +9,19 @@ namespace rgbLed {
 // deep-sleep window: all channels at duty 0, `tick()` is a no-op. The blocking
 // visuals (`BootFlash`, `SelfTestFail`, `SleepFade`) run inside `set()` /
 // `fadeToSleep()` and use `delay()`; the non-blocking visuals
-// (`BleAdvertising`, `CommandFlash`) are pumped by `tick()` and use `millis()`.
-// See esp32_spec.md §4.4 for the blocking/non-blocking split.
+// (`BleAdvertising`, `WifiProvisioning`, `CommandFlash`) are pumped by
+// `tick()` and use `millis()`. See esp32_spec.md §4.4 for the
+// blocking/non-blocking split.
 enum class State : uint8_t {
-    Off,             // all channels off (deep sleep, idle before advertising)
-    BootFlash,       // blocking white power-on flash (setup only)
-    SelfTestFail,    // blocking red blink (setup only, then halt)
-    BleAdvertising,  // non-blocking blue blink, pumped by loop()
-    BleConnected,    // solid blue
-    CommandFlash,    // ~100 ms white flash, non-blocking, auto-reverts
-    SleepFade,       // blocking magenta fade-out (pre-sleep path)
+    Off,               // all channels off (deep sleep, idle before advertising)
+    BootFlash,         // blocking white power-on flash (setup only)
+    SelfTestFail,      // blocking red blink (setup only, then halt)
+    BleAdvertising,    // non-blocking blue blink, pumped by loop()
+    BleConnected,      // solid blue
+    WifiProvisioning,  // non-blocking green blink (scan / connect in progress)
+    WifiConnected,     // solid green (STA / SoftAP / hotspot up)
+    CommandFlash,      // ~100 ms white flash, non-blocking, auto-reverts
+    SleepFade,         // blocking magenta fade-out (pre-sleep path)
 };
 
 // Injectable time source so unit tests can drive a deterministic fake clock
@@ -38,35 +41,43 @@ void init();
 void setRGB(uint8_t r, uint8_t g, uint8_t b);
 
 // Advance non-blocking animations. Call once per `loop()` iteration. Drives
-// the `BleAdvertising` blue blink and the `CommandFlash` auto-revert. Returns
-// immediately if the LED is not initialized/enabled.
+// the advertising / Wi-Fi-provisioning blinks and the `CommandFlash`
+// auto-revert. Returns immediately if the LED is not initialized/enabled.
 void tick();
 
 // Generic state transition. For the blocking visuals (`BootFlash`,
 // `SelfTestFail`) this runs the blocking sequence inline and returns when it
-// finishes. For the steady states (`Off`, `BleConnected`, `BleAdvertising`)
-// it latches the state and writes the steady duty. `CommandFlash` and
-// `SleepFade` are exposed via `flashCommand()` / `fadeToSleep()`; `set()`
-// latches the state but does not run the blocking fade for `SleepFade`.
-// No-op (returns immediately) when the LED is disabled.
+// finishes. For the steady states (`Off`, `BleConnected`, `WifiConnected`,
+// `BleAdvertising`, `WifiProvisioning`) it latches the state and writes the
+// steady / blink-start duty. `CommandFlash` and `SleepFade` are exposed via
+// `flashCommand()` / `fadeToSleep()`; `set()` latches the state but does not
+// run the blocking fade for `SleepFade`. No-op when the LED is disabled.
 void set(State next);
 
 // Convenience: single ~100 ms white flash on a Command write. Latches the
-// pre-flash state (`BleConnected` or `BleAdvertising`) so `tick()` can
-// auto-revert to it when the flash ends. Covers PING-while-connected AND
-// PING-during-advertising. No-op when the LED is disabled.
+// pre-flash state so `tick()` can auto-revert when the flash ends. Covers
+// PING while BLE-connected / advertising / Wi-Fi-connected / provisioning.
+// No-op when the LED is disabled.
 void flashCommand();
 
 // BLE lifecycle convenience setters. `onBleConnected()` latches `BleConnected`
-// (solid blue) and emits the §6 "rgb: BLE connected (solid blue)" log line.
-// `onBleDisconnected()` returns to `BleAdvertising` (the caller is expected to
-// have re-started advertising). `onBleAdvertisingStart()` latches
-// `BleAdvertising`; `onBleAdvertisingStop()` is idempotent/no-op-safe for the
+// (solid blue) unless Wi-Fi is showing (green wins while STA/AP is up).
+// `onBleDisconnected()` returns to `BleAdvertising` unless Wi-Fi is still
+// showing. `onBleAdvertisingStart()` latches `BleAdvertising` unless Wi-Fi
+// owns the LED; `onBleAdvertisingStop()` is idempotent/no-op-safe for the
 // teardown path.
 void onBleConnected();
 void onBleDisconnected();
 void onBleAdvertisingStart();
 void onBleAdvertisingStop();
+
+// Wi-Fi lifecycle convenience setters. `onWifiProvisioning()` → green blink
+// (scan / CONNECT / START_AP / HOTSPOT in progress). `onWifiConnected()` →
+// solid green. `onWifiIdle(bleCentralConnected)` restores BLE blue or
+// advertising after Wi-Fi fails or is torn down.
+void onWifiProvisioning();
+void onWifiConnected();
+void onWifiIdle(bool bleCentralConnected);
 
 // Pre-sleep: blocking magenta fade-out to off. Intended to run in the
 // shutdown path (loop() never pumps during this). Emits the §6

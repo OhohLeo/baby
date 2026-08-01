@@ -11,10 +11,23 @@ objection_count: 0
 
 ## 1. Verdict
 
-**Feasible — no objections.** The contract in `feature.md` §2 + the normative
+**Feasible — no objections (v1 + v2).** The contract in `feature.md` §2 + the normative
 `contracts/ble/gatt-profile.yaml` is implementable in the existing Expo /
 React-Native app without any new npm dependency, any new design-system token, or
 any breaking change to existing flows.
+
+### v2 delta (STATUS / TRANSPORT / prefs / Settings inline)
+
+- Settings mounts `WifiSetup` when BLE is connected and
+  `currentTransport === 'idle'` (fallback: `wifiState !== 'connected'`).
+- `ble.queryStatus` + `TRANSPORT:` / `PREF:` parsing update Device fields.
+- WifiSetup **defaults to device-side `SCAN_WIFI`** (SSID picker + password).
+  SoftAP is an explicit “Use device hotspot” CTA — not auto-started from
+  host NetInfo. `wifiState` / IP are written only after host `fetchHealth`
+  succeeds; `WIFI_FAILED` / health failure clear state and auto-rescan.
+- `fetchStatus` / `putPrefs` consume extended OpenAPI schemas once an IP exists.
+- ConnectionIcons Wi-Fi glyph only when `wifiState === 'connected'`; DeviceCard
+  shows IP only when connected.
 
 - **Design system.** `react-native-paper@^5.15.3` is already the design system
   (`PaperProvider` at `src/app/_layout.tsx:3`). All required primitives already

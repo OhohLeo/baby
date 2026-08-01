@@ -71,19 +71,26 @@ const en = {
     viewLabel: 'Log view for {{name}}',
   },
   wifi: {
+    setUp: 'Set up Wi-Fi',
+    setUpHint: 'Choose a network for this device, or use the device hotspot as a fallback.',
     connected: 'Connected',
     ipAddress: 'IP address',
     credentials: 'Wi-Fi credentials',
     network: 'Network (SSID)',
     password: 'Password',
+    showPassword: 'Show password',
+    hidePassword: 'Hide password',
     scanning: 'Scanning for nearby networks…',
     selectNetwork: 'Select a network',
     noNetworks: 'No networks found',
     connecting: 'Connecting…',
     failed: 'Wi-Fi connection failed',
     startingHotspot: 'Starting device hotspot…',
+    useHotspot: 'Use device hotspot',
     hotspotInstructions:
       'Join the device hotspot on your phone, then return here. SSID and password shown below.',
+    hotspotReachabilityHint:
+      'The device IP (192.168.4.1) is only reachable after you join the baby hotspot — ping from another network will fail.',
   },
   devicesSheet: {
     title: 'Devices',
@@ -219,18 +226,24 @@ export type TranslationDictionary = {
     viewLabel: string;
   };
   wifi: {
+    setUp: string;
+    setUpHint: string;
     connected: string;
     ipAddress: string;
     credentials: string;
     network: string;
     password: string;
+    showPassword: string;
+    hidePassword: string;
     scanning: string;
     selectNetwork: string;
     noNetworks: string;
     connecting: string;
     failed: string;
     startingHotspot: string;
+    useHotspot: string;
     hotspotInstructions: string;
+    hotspotReachabilityHint: string;
   };
   devicesSheet: {
     title: string;

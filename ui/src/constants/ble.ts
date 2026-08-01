@@ -39,6 +39,12 @@ export const BLE_COMMANDS = {
   TRANSFER_COMPLETE: 'TRANSFER_COMPLETE',
   // Manual sleep request — feature.md §2: device emits GOING_TO_SLEEP then deep-sleeps.
   SLEEP: 'SLEEP',
+  /** Non-mutating transport query → `TRANSPORT:<kind>` notify (v2). */
+  STATUS: 'STATUS',
+  /** Read NVS provisioning_strategy → `PREF:<value>` (v2). */
+  GET_PREF: 'GET_PREF',
+  /** Write provisioning_strategy → `PREF:<value>` echo (v2). */
+  SET_PREF: (value: string) => `SET_PREF:${value}`,
 };
 
 export const BLE_PAYLOAD_TOKENS = {
@@ -80,6 +86,16 @@ export const BLE_PAYLOAD_TOKENS = {
    * follow-up `WIFI_READY:` notify.
    */
   CONNECTED: 'CONNECTED',
+  /**
+   * `TRANSPORT:<kind>` — reply to STATUS (v2). kind ∈ wifi_sta | wifi_ap |
+   * wifi_hotspot | idle. Distinct from reactive CONNECTED:<mode>.
+   */
+  TRANSPORT: 'TRANSPORT',
+  /**
+   * `PREF:<value>` — reply to GET_PREF / echo for SET_PREF (v2).
+   * value ∈ rejoin_first | scan_first.
+   */
+  PREF: 'PREF',
 } as const;
 
 /**

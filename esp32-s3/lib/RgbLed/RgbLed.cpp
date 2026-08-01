@@ -27,6 +27,8 @@ constexpr uint16_t kDutyMax = cfg::RGB_DUTY_MAX;
 constexpr uint32_t kCmdFlashMs = 100;       // single white command flash
 constexpr uint32_t kAdvBlinkOnMs = 400;     // advertising blue blink on
 constexpr uint32_t kAdvBlinkOffMs = 400;    // ... and off (50% duty cycle)
+constexpr uint32_t kWifiBlinkOnMs = 400;    // Wi-Fi provisioning green blink on
+constexpr uint32_t kWifiBlinkOffMs = 400;   // ... and off (50% duty cycle)
 constexpr uint32_t kBootFlashMs = 150;      // blocking boot white flash
 constexpr uint32_t kSelfTestBlinkMs = 200;  // blocking self-test red blink
 constexpr int kSelfTestBlinks = 3;          // ... blinked this many times
@@ -42,15 +44,20 @@ bool s_enabled = false;        // false after any ledcSetup / ledcAttachPin fail
 bool s_forceInitFail = false;  // test seam + RGB_LED_FORCE_INIT_FAIL macro
 State s_state = State::Off;
 State s_preFlashState = State::Off;  // latched auto-revert target for CommandFlash
-uint8_t s_advPhase = 0;              // 0 = off-half, 1 = on-half (BleAdvertising blink)
+uint8_t s_advPhase = 0;              // 0 = off-half, 1 = on-half (blink animations)
 uint32_t s_stateMs = 0;              // millis() anchor for the current animation
 uint8_t s_prevR = 0, s_prevG = 0, s_prevB = 0;
-bool s_advBlinkLogged = false;  // emit "rgb: BLE advertising blink" once per entry
+bool s_advBlinkLogged = false;   // emit advertising blink log once per entry
+bool s_wifiBlinkLogged = false;  // emit Wi-Fi provisioning blink log once
 
 // Injectable time source. `nullptr` → `millis()`. Tests drive a fake clock.
 NowFn s_nowFn = nullptr;
 
 inline uint32_t now() { return s_nowFn ? s_nowFn() : millis(); }
+
+inline bool wifiOwnsLed() {
+    return s_state == State::WifiConnected || s_state == State::WifiProvisioning;
+}
 
 // Map a 0..255 brightness to the physical LEDC duty, honoring common-anode.
 inline uint8_t dutyFor(uint8_t brightness) {
@@ -69,19 +76,19 @@ void writeChannels(uint8_t r, uint8_t g, uint8_t b) {
     s_prevB = b;
 }
 
-// Latch a steady state (`Off` / `BleConnected` / `BleAdvertising`) and write
-// the steady duty. Does NOT log and does NOT reset `s_advBlinkLogged` — used
-// by both `set()` (real entry, which resets the log flag separately) and
-// `tick()`'s CommandFlash auto-revert (which must NOT spam the advertising
-// log line on every PING-during-advertising).
+// Latch a steady / blink-start state and write the matching duty. Does NOT
+// log and does NOT reset blink log flags — used by both `set()` (real entry)
+// and `tick()`'s CommandFlash auto-revert.
 void enterSteady(State next) {
     s_state = next;
     s_stateMs = now();
     s_advPhase = 0;
     if (next == State::BleConnected) {
         writeChannels(0, 0, static_cast<uint8_t>(kDutyMax));  // solid blue
+    } else if (next == State::WifiConnected) {
+        writeChannels(0, static_cast<uint8_t>(kDutyMax), 0);  // solid green
     } else {
-        // Off / BleAdvertising start dark; tick() flips the blue blink on.
+        // Off / BleAdvertising / WifiProvisioning start dark; tick() blinks.
         writeChannels(0, 0, 0);
     }
 }
@@ -107,6 +114,7 @@ void resetDefaultsForTest() {
     s_stateMs = 0;
     s_prevR = s_prevG = s_prevB = 0;
     s_advBlinkLogged = false;
+    s_wifiBlinkLogged = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -191,7 +199,12 @@ void set(State next) {
             s_advBlinkLogged = false;
             enterSteady(next);
             break;
+        case State::WifiProvisioning:
+            s_wifiBlinkLogged = false;
+            enterSteady(next);
+            break;
         case State::BleConnected:
+        case State::WifiConnected:
         case State::Off:
             enterSteady(next);
             break;
@@ -214,11 +227,9 @@ void set(State next) {
 
 void flashCommand() {
     if (!s_enabled) return;
-    // Latch the auto-revert target: remembers whether the LED was
-    // BleConnected or BleAdvertising before the flash, so tick() restores
-    // that exact state when the flash ends. Correctly handles
-    // PING-during-advertising AND PING-while-connected (esp32_spec.md §4.4).
-    if (s_state == State::BleConnected || s_state == State::BleAdvertising) {
+    // Latch the auto-revert target so tick() restores the exact prior visual.
+    if (s_state == State::BleConnected || s_state == State::BleAdvertising ||
+        s_state == State::WifiConnected || s_state == State::WifiProvisioning) {
         s_preFlashState = s_state;
     }
     s_state = State::CommandFlash;
@@ -233,27 +244,59 @@ void flashCommand() {
 
 void onBleConnected() {
     if (!s_enabled) return;
+    // Wi-Fi green owns the LED while STA/AP is up or provisioning.
+    if (wifiOwnsLed()) return;
     set(State::BleConnected);
     LOG_INFO(TAG_RGB, "rgb: BLE connected (solid blue)");
 }
 
 void onBleDisconnected() {
     if (!s_enabled) return;
+    if (wifiOwnsLed()) return;
     // Caller re-starts advertising on disconnect; mirror that into the LED.
     set(State::BleAdvertising);
 }
 
 void onBleAdvertisingStart() {
     if (!s_enabled) return;
+    if (wifiOwnsLed()) return;
     set(State::BleAdvertising);
 }
 
 void onBleAdvertisingStop() {
     // Idempotent / no-op-safe for the teardown path where the fade already
-    // ran. Don't fight a SleepFade/Off in progress.
+    // ran. Don't fight a SleepFade/Off / Wi-Fi visual in progress.
     if (!s_enabled) return;
     if (s_state == State::SleepFade || s_state == State::Off) return;
+    if (wifiOwnsLed()) return;
     set(State::Off);
+}
+
+// ---------------------------------------------------------------------------
+// Wi-Fi lifecycle convenience setters
+// ---------------------------------------------------------------------------
+
+void onWifiProvisioning() {
+    if (!s_enabled) return;
+    set(State::WifiProvisioning);
+    LOG_INFO(TAG_RGB, "rgb: Wi-Fi provisioning blink (green)");
+}
+
+void onWifiConnected() {
+    if (!s_enabled) return;
+    set(State::WifiConnected);
+    LOG_INFO(TAG_RGB, "rgb: Wi-Fi connected (solid green)");
+}
+
+void onWifiIdle(bool bleCentralConnected) {
+    if (!s_enabled) return;
+    if (bleCentralConnected) {
+        set(State::BleConnected);
+        LOG_INFO(TAG_RGB, "rgb: Wi-Fi idle → BLE connected (solid blue)");
+    } else {
+        set(State::BleAdvertising);
+        LOG_INFO(TAG_RGB, "rgb: Wi-Fi idle → BLE advertising blink");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -299,16 +342,31 @@ void tick() {
             }
             break;
         }
+        case State::WifiProvisioning: {
+            if (!s_wifiBlinkLogged) {
+                // Entry log is also emitted from onWifiProvisioning(); keep
+                // tick silent after the first pump so we don't double-spam.
+                s_wifiBlinkLogged = true;
+            }
+            const uint32_t phaseLen = s_advPhase ? kWifiBlinkOnMs : kWifiBlinkOffMs;
+            if (t - s_stateMs >= phaseLen) {
+                s_advPhase ^= 1;
+                s_stateMs = t;
+                // Green blink: green on during the on-half, dark during off-half.
+                writeChannels(0, s_advPhase ? static_cast<uint8_t>(kDutyMax) : 0, 0);
+            }
+            break;
+        }
         case State::CommandFlash:
             if (t - s_stateMs >= kCmdFlashMs) {
                 // Auto-revert to the latched pre-flash state. enterSteady()
-                // (not set()) so the advertising log flag is not reset.
+                // (not set()) so blink log flags are not reset.
                 enterSteady(s_preFlashState);
             }
             break;
         default:
-            // Off / BleConnected / BootFlash / SelfTestFail / SleepFade are
-            // not animated by tick() (esp32_spec.md §4.4).
+            // Off / BleConnected / WifiConnected / BootFlash / SelfTestFail /
+            // SleepFade are not animated by tick() (esp32_spec.md §4.4).
             break;
     }
 }

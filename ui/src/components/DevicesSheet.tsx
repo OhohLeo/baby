@@ -17,6 +17,7 @@ import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { createShadow } from '@/utils/shadow';
+import { deviceNeedsWifiProvisioning } from '@/utils/wifi-provisioning';
 import DevicesList from './DevicesList';
 import DevicesAdd from './DevicesAdd';
 import WifiSetup from './WifiSetup';
@@ -59,13 +60,8 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     handleClose();
   };
 
-  // First bluetooth device that has paired but still needs Wi-Fi provisioning
-  // (btState connected, wifiState not yet connected). Feature: Smart Wi-Fi
-  // configuration over BLE — WifiSetup drives scan/connect (or SoftAP start)
-  // and learns the device's real IP from the `WIFI_READY:` notification.
-  const provisioningDevice = devices.find(
-    (d) => d.transport === 'bluetooth' && d.btState === 'connected' && d.wifiState !== 'connected',
-  );
+  // First BLE device that still needs Wi-Fi provisioning.
+  const provisioningDevice = devices.find(deviceNeedsWifiProvisioning);
 
   if (!visible) {
     return null;

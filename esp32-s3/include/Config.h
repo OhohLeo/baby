@@ -108,6 +108,11 @@ constexpr char BLE_DEVICE_NAME[] = "baby";
 constexpr char NVS_WIFI_NAMESPACE[] = "wifi_creds";
 constexpr char NVS_WIFI_SSID_KEY[] = "ssid";
 constexpr char NVS_WIFI_PASS_KEY[] = "password";
+// Boot Wi-Fi provisioning policy (feature v2). Values: "rejoin_first" (default)
+// or "scan_first". Stored in the same NVS namespace as the credentials.
+constexpr char NVS_WIFI_STRATEGY_KEY[] = "prov_strat";
+constexpr char WIFI_STRATEGY_REJOIN_FIRST[] = "rejoin_first";
+constexpr char WIFI_STRATEGY_SCAN_FIRST[] = "scan_first";
 
 constexpr char SOFTAP_SSID[] = "baby";
 constexpr char SOFTAP_PASSWORD[] = "babypassword";
@@ -132,6 +137,15 @@ constexpr uint8_t BLE_LOG_OPCODE_START = 0x01;
 constexpr uint16_t BLE_MTU_TARGET = 512;
 constexpr uint16_t BLE_MTU_MIN_STREAMING = 256;
 constexpr uint16_t BLE_LOG_APP_BUFFER_MAX = 512;
+
+// Preferred BLE connection interval range advertised to centrals, and applied
+// via updateConnParams when Wi-Fi comes up under an existing link. Units are
+// 1.25 ms. Floor stays above the Chrome/BlueZ ~30 ms disconnect threshold;
+// the span leaves RF time for STA ARP/HTTP under software coexistence.
+constexpr uint16_t BLE_CONN_INTERVAL_MIN = 0x40;  // 80 ms
+constexpr uint16_t BLE_CONN_INTERVAL_MAX = 0x80;  // 160 ms
+// Supervision timeout for renegotiated params (10 ms units) — 4 s.
+constexpr uint16_t BLE_CONN_SUPERVISION_TIMEOUT = 400;
 
 // BLE log ring buffer (device-side LOG stream staging). Drop-oldest on
 // overflow; bounded so the producer (logger::log) never blocks the BLE/HTTP
@@ -159,6 +173,9 @@ constexpr char BLE_PAYLOAD_PONG[] = "PONG";
 constexpr char BLE_PAYLOAD_WIFI_READY[] = "WIFI_READY";
 constexpr char BLE_PAYLOAD_WIFI_FAILED[] = "WIFI_FAILED";
 constexpr char BLE_PAYLOAD_NETWORKS[] = "NETWORKS";
+// v2 transport / preference tokens (colon concatenated by notify helpers).
+constexpr char BLE_PAYLOAD_TRANSPORT[] = "TRANSPORT";
+constexpr char BLE_PAYLOAD_PREF[] = "PREF";
 // New heartbeat / sleep-vocabulary tokens (feature.md §2). Carried by the
 // existing Command (write) and Status (notify) characteristics — no new
 // characteristics. `SLEEP` is the app→device manual sleep request; the device

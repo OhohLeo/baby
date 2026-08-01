@@ -1,12 +1,28 @@
-import { DeviceStatus, UploadResult } from '@/types/device';
+import { DevicePrefs, DeviceStatus, UploadResult } from '@/types/device';
 import { z } from 'zod';
+
+const DeviceTransportSchema = z.enum([
+  'wifi_sta',
+  'wifi_ap',
+  'wifi_hotspot',
+  'idle',
+  'ethernet_reserved',
+]);
+
+const ProvisioningStrategySchema = z.enum(['rejoin_first', 'scan_first']);
 
 const DeviceStatusSchema = z.object({
   mode: z.enum(['STA', 'AP', 'HOTSPOT', 'IDLE']),
+  current_transport: DeviceTransportSchema,
+  provisioning_strategy: ProvisioningStrategySchema,
   ip: z.string().optional(),
   ssid: z.string().optional(),
   rssi: z.number().optional(),
   storage_free: z.number(),
+});
+
+const DevicePrefsSchema = z.object({
+  provisioning_strategy: ProvisioningStrategySchema,
 });
 
 const UploadResultSchema = z.object({
@@ -23,6 +39,25 @@ export async function fetchStatus(baseUrl: string = API_BASE): Promise<DeviceSta
   }
   const data = await response.json();
   return DeviceStatusSchema.parse(data);
+}
+
+export async function putPrefs(
+  prefs: DevicePrefs,
+  baseUrl: string = API_BASE,
+): Promise<DevicePrefs> {
+  const response = await fetch(`${baseUrl}/prefs`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(prefs),
+  });
+  if (response.status === 400) {
+    throw new Error('Unknown provisioning_strategy');
+  }
+  if (!response.ok) {
+    throw new Error('Failed to update device preferences');
+  }
+  const data = await response.json();
+  return DevicePrefsSchema.parse(data);
 }
 
 export async function fetchHealth(baseUrl: string = API_BASE): Promise<boolean> {

@@ -54,19 +54,29 @@ created: 2026-07-28
   (`CONNECTED:<mode>` then `WIFI_READY:<ip>`) and the single `WIFI_FAILED`
   failure path are already part of the GATT contract commentary.
 
-**Verdict**: no objections. feature.md is unambiguous against the codebase and
-the normative GATT profile; the plan below is implementable as-is.
+**Verdict**: no objections (v1 + v2). feature.md is unambiguous against the
+codebase and the normative GATT profile; the plan below is implementable as-is.
+
+### v2 delta
+
+- `STATUS` → `TRANSPORT:<kind>` is non-mutating; SoftAP + `SCAN_WIFI` MUST
+  sync `currentMode` to IDLE when tearing SoftAP so STATUS / GET /status do
+  not lie.
+- NVS `prov_strat` (`rejoin_first` default / `scan_first`); boot fail →
+  auto-scan; BLE `GET_PREF` / `SET_PREF` + HTTP `PUT /prefs`.
+- Never emit `ethernet` (no PHY).
 
 ## 2. Active Objections
 
-> None. `feature.md` §2 is internally consistent, the parsing rule for
+> None (v1 + v2). `feature.md` §2 is internally consistent, the parsing rule for
 > `CONNECT:` (split on the first `:` only) is unambiguous, the
 > `NETWORKS:<csv>` truncation formula and the double-notify success pattern
 > are pinned verbatim in both `feature.md` §2 and
 > `contracts/ble/gatt-profile.yaml`, and all the renamed opcodes
 > (`PROV`→`CONNECT`, `START_SOFTAP`→`START_AP`) / status tokens
 > (`IP_READY`→`WIFI_READY`, `ERROR_WIFI`→`WIFI_FAILED`) are mirrored between
-> the two. Set `status: agreed` once §4 and §5 are filled (§5 is the Commit
+> the two. v2 STATUS / TRANSPORT / PREF / provisioning_strategy are likewise
+> pinned. Set `status: agreed` once §4 and §5 are filled (§5 is the Commit
 > Plan, which is filled after negotiation reaches agreement; §4 is filled
 > below). The frontmatter stays `under_review` until `@main` confirms the
 > feature as `validated`.

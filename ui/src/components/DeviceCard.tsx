@@ -16,7 +16,7 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
   return (
     <M3Card elevated style={styles.card} contentStyle={styles.content}>
       <View style={styles.row}>
-        <ConnectionIcons btState={device.btState} size={22} />
+        <ConnectionIcons btState={device.btState} wifiState={device.wifiState} size={22} />
         <Text
           style={[
             styles.address,
@@ -26,8 +26,12 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
           numberOfLines={1}
         >
           {device.transport === 'bluetooth'
-            ? (device.ip ?? device.name ?? '—')
-            : (device.ip ?? '—')}
+            ? device.wifiState === 'connected'
+              ? (device.ip ?? device.name ?? '—')
+              : (device.name ?? '—')
+            : device.wifiState === 'connected'
+              ? (device.ip ?? '—')
+              : '—'}
         </Text>
       </View>
     </M3Card>

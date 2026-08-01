@@ -4,10 +4,29 @@
 
 #include <WiFi.h>
 #include <Preferences.h>
+#include <esp_coexist.h>
 
 static wifiManager::WifiMode currentMode = wifiManager::WifiMode::IDLE;
 
 namespace wifiManager {
+
+// Bias the ESP32-S3 RF arbiter toward Wi-Fi once STA/AP is up. Without this,
+// an active BLE central (short conn interval + MTU 512) starves the Wi-Fi
+// time slice: association + DHCP still succeed, but ARP/ICMP/HTTP from the
+// LAN never get airtime ("Destination Host Unreachable" while STATUS still
+// reports wifi_sta). Balance is restored on disconnect().
+static void preferWifiCoex() {
+    const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+    if (err != ESP_OK) {
+        LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(WIFI) failed: %d", static_cast<int>(err));
+        return;
+    }
+    // Reinforce modem-sleep (Arduino S3 default is already MIN_MODEM, but a
+    // prior WIFI_PS_NONE leaves coexistence in a bad state). Ignore the
+    // boolean: setSleep returns false when the value is already set.
+    (void)WiFi.setSleep(WIFI_PS_MIN_MODEM);
+    LOG_INFO(TAG_WIFI, "RF coexistence prefer=WIFI (BLE+STA reachable)");
+}
 
 // Shared station-mode connect used by both STA provisioning and hotspot mode:
 // the Wi-Fi flow is identical, only the resulting mode label differs.
@@ -25,6 +44,7 @@ static bool connectStation(const String& ssid, const String& password, WifiMode 
 
     if (WiFi.status() == WL_CONNECTED) {
         currentMode = resultMode;
+        preferWifiCoex();
         LOG_INFO(TAG_WIFI, "Wi-Fi connected (%s): %s", label, WiFi.localIP().toString().c_str());
         return true;
     }
@@ -53,6 +73,7 @@ bool startSoftAP() {
     
     if (result) {
         currentMode = WifiMode::AP;
+        preferWifiCoex();
         LOG_INFO(TAG_WIFI, "SoftAP started: %s", WiFi.softAPIP().toString().c_str());
         return true;
     }
@@ -72,11 +93,31 @@ void disconnect() {
         WiFi.disconnect(true);
     }
     currentMode = WifiMode::IDLE;
+    // Hand RF priority back to the arbiter's default once Wi-Fi is down.
+    const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
+    if (err != ESP_OK) {
+        LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BALANCE) failed: %d",
+                    static_cast<int>(err));
+    }
     LOG_INFO(TAG_WIFI, "Wi-Fi disconnected");
 }
 
 WifiMode getMode() {
     return currentMode;
+}
+
+const char* transportKind() {
+    switch (currentMode) {
+        case WifiMode::STA:
+            return "wifi_sta";
+        case WifiMode::AP:
+            return "wifi_ap";
+        case WifiMode::HOTSPOT:
+            return "wifi_hotspot";
+        case WifiMode::IDLE:
+        default:
+            return "idle";
+    }
 }
 
 String getIPAddress() {
@@ -159,6 +200,59 @@ bool autoReconnect() {
     return connectSTA(ssid, password);
 }
 
+// RAM cache for GET_PREF / GET /status — avoids opening NVS on every poll.
+static bool s_strategyLoaded = false;
+static ProvisioningStrategy s_strategy = ProvisioningStrategy::REJOIN_FIRST;
+
+static void ensureStrategyLoaded() {
+    if (s_strategyLoaded) {
+        return;
+    }
+    Preferences prefs;
+    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, true)) {
+        s_strategy = ProvisioningStrategy::REJOIN_FIRST;
+        s_strategyLoaded = true;
+        return;
+    }
+    String raw = prefs.getString(cfg::NVS_WIFI_STRATEGY_KEY, cfg::WIFI_STRATEGY_REJOIN_FIRST);
+    prefs.end();
+    s_strategy = (raw == cfg::WIFI_STRATEGY_SCAN_FIRST) ? ProvisioningStrategy::SCAN_FIRST
+                                                         : ProvisioningStrategy::REJOIN_FIRST;
+    s_strategyLoaded = true;
+}
+
+ProvisioningStrategy getProvisioningStrategy() {
+    ensureStrategyLoaded();
+    return s_strategy;
+}
+
+bool setProvisioningStrategy(const String& value) {
+    if (value != cfg::WIFI_STRATEGY_REJOIN_FIRST && value != cfg::WIFI_STRATEGY_SCAN_FIRST) {
+        LOG_WARNING(TAG_WIFI, "Rejected unknown provisioning_strategy: %s", value.c_str());
+        return false;
+    }
+    Preferences prefs;
+    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, false)) {
+        LOG_ERROR(TAG_WIFI, "Failed to open NVS namespace for strategy write");
+        return false;
+    }
+    bool ok = prefs.putString(cfg::NVS_WIFI_STRATEGY_KEY, value) > 0;
+    prefs.end();
+    if (ok) {
+        s_strategy = (value == cfg::WIFI_STRATEGY_SCAN_FIRST) ? ProvisioningStrategy::SCAN_FIRST
+                                                              : ProvisioningStrategy::REJOIN_FIRST;
+        s_strategyLoaded = true;
+        LOG_INFO(TAG_WIFI, "provisioning_strategy saved: %s", value.c_str());
+    }
+    return ok;
+}
+
+const char* provisioningStrategyString() {
+    return getProvisioningStrategy() == ProvisioningStrategy::SCAN_FIRST
+               ? cfg::WIFI_STRATEGY_SCAN_FIRST
+               : cfg::WIFI_STRATEGY_REJOIN_FIRST;
+}
+
 size_t scanNetworks(String* out, size_t maxCount) {
     if (out == nullptr || maxCount == 0) {
         return 0;
@@ -179,14 +273,36 @@ size_t scanNetworks(String* out, size_t maxCount) {
     if (currentMode == WifiMode::AP) {
         LOG_WARNING(TAG_WIFI,
                     "SCAN_WIFI forcing AP->STA mode (SoftAP will be torn down)");
+        // SoftAP is about to be torn down — sync currentMode so STATUS /
+        // GET /status do not keep reporting wifi_ap after the radio flip.
+        currentMode = WifiMode::IDLE;
     }
 
+    // If STA/HOTSPOT is already associated, scan in place. Calling
+    // WiFi.disconnect() here is WIFI_REASON_ASSOC_LEAVE (8): it drops the
+    // LAN path the app just provisioned, fetchHealth fails, WifiSetup
+    // auto-rescans, and the loop repeats. Only disconnect when we are not
+    // currently joined (idle / after SoftAP teardown).
+    const bool stayAssociated =
+        (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) &&
+        WiFi.status() == WL_CONNECTED;
+    const WifiMode modeBeforeScan = currentMode;
+
     WiFi.mode(WIFI_STA);
-    // 2nd arg `false` keeps NVS credentials so a subsequent autoReconnect()
-    // can still see the stored SSID/pass (mirrors the NVS round-trip in
-    // saveCredentials / loadCredentials).
-    WiFi.disconnect(false, false);
-    delay(100);  // settle the mode switch before the scan
+    if (stayAssociated) {
+        LOG_INFO(TAG_WIFI, "SCAN_WIFI while associated — scanning without disconnect");
+    } else {
+        // 2nd arg `false` keeps NVS credentials so a subsequent autoReconnect()
+        // can still see the stored SSID/pass (mirrors the NVS round-trip in
+        // saveCredentials / loadCredentials).
+        WiFi.disconnect(false, false);
+        delay(100);  // settle the mode switch before the scan
+        // We deliberately left any prior association — STATUS must not keep
+        // reporting wifi_sta / wifi_hotspot until CONNECT succeeds again.
+        if (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) {
+            currentMode = WifiMode::IDLE;
+        }
+    }
 
     int n = WiFi.scanNetworks(
         false /*async*/, false /*show_hidden*/,
@@ -257,6 +373,17 @@ size_t scanNetworks(String* out, size_t maxCount) {
     // scan error n == -1 / -2). The contract pins this: no scan result
     // memory leaks back to the heap idle pool.
     WiFi.scanDelete();
+
+    if (stayAssociated) {
+        if (WiFi.status() == WL_CONNECTED) {
+            currentMode = modeBeforeScan;
+        } else {
+            // Rare: driver dropped the association during the scan. Be honest.
+            currentMode = WifiMode::IDLE;
+            LOG_WARNING(TAG_WIFI,
+                        "SCAN_WIFI dropped STA association — transport now idle");
+        }
+    }
 
     if (n < 0) {
         LOG_WARNING(TAG_WIFI, "Wi-Fi scan failed (n=%d)", n);

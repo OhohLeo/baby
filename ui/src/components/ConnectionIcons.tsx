@@ -8,10 +8,8 @@ import { ConnectionState } from '@/types/device';
 
 type ConnectionIconsProps = {
   btState: ConnectionState;
-  /** @deprecated Wi-Fi icon is hidden for now; kept so callers compile unchanged. */
+  /** When `'connected'`, a Wi-Fi glyph is shown beside the Bluetooth icon. */
   wifiState?: ConnectionState;
-  /** @deprecated Icon colour is driven by `btState` only. */
-  paired?: boolean;
   size?: number;
   gap?: number;
 };
@@ -19,16 +17,17 @@ type ConnectionIconsProps = {
 const BLINK_HALF_MS = 500;
 
 /**
- * Bluetooth connection iconography:
- *  - connecting — theme bluetooth blue, 1 s opacity blink;
- *  - connected  — solid bluetooth blue;
- *  - error      — theme error red;
- *  - sleeping   — `sleep` (moon) glyph, muted surface colour, "Sleeping (deep
- *    sleep)" a11y label (feature: BLE heartbeat & deep-sleep status);
- *  - disconnected — empty slot of the same size (no layout shift).
- * Wi-Fi icon is intentionally not rendered for now.
+ * Connection iconography:
+ *  - Bluetooth: connecting (blink) / connected / error / sleeping / disconnected;
+ *  - Wi-Fi: shown only when `wifiState === 'connected'` (signals the device is
+ *    on a network after provisioning).
  */
-const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ btState, size = 20 }) => {
+const ConnectionIcons: React.FC<ConnectionIconsProps> = ({
+  btState,
+  wifiState,
+  size = 20,
+  gap = 4,
+}) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const [opacity] = useState(() => new Animated.Value(1));
@@ -62,21 +61,35 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ btState, size = 20 })
     };
   }, [btState, opacity]);
 
-  if (btState === 'disconnected') {
+  const showWifi = wifiState === 'connected';
+  const wifiLabel = `${translate('common.wifi')} ${translate('common.connected')}`;
+
+  if (btState === 'disconnected' && !showWifi) {
     return <View style={{ width: size, height: size }} />;
   }
 
   if (btState === 'sleeping') {
-    // §4 (Device-tile icon) — replace the Bluetooth glyph with the `sleep`
-    // (moon) glyph when the device entered Deep Sleep. Same size×size slot as
-    // the connected icon so no layout shift; same `styles.row` + `styles.iconWrap`
-    // accelerators the connected branch uses, so the a11y label has the same
-    // surface area as the connecting/connected/error images.
     const sleepLabel = translate('common.sleeping');
     return (
-      <View style={styles.row}>
+      <View style={[styles.row, { gap }]}>
         <View accessibilityLabel={sleepLabel} style={styles.iconWrap}>
           <Icon source={mapIcon('sleep')} size={size} color={t.onSurfaceVar} />
+        </View>
+        {showWifi ? (
+          <View accessibilityLabel={wifiLabel} style={styles.iconWrap}>
+            <Icon source={mapIcon('wifi')} size={size} color={t.primary} />
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (btState === 'disconnected' && showWifi) {
+    return (
+      <View style={[styles.row, { gap }]}>
+        <View style={{ width: size, height: size }} />
+        <View accessibilityLabel={wifiLabel} style={styles.iconWrap}>
+          <Icon source={mapIcon('wifi')} size={size} color={t.primary} />
         </View>
       </View>
     );
@@ -93,10 +106,15 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ btState, size = 20 })
   const btLabel = `${translate('common.bluetooth')} ${stateLabel}`;
 
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, { gap }]}>
       <Animated.View accessibilityLabel={btLabel} style={[styles.iconWrap, { opacity }]}>
         <Icon source={mapIcon('bluetooth')} size={size} color={color} />
       </Animated.View>
+      {showWifi ? (
+        <View accessibilityLabel={wifiLabel} style={styles.iconWrap}>
+          <Icon source={mapIcon('wifi')} size={size} color={t.primary} />
+        </View>
+      ) : null}
     </View>
   );
 };

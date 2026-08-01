@@ -181,6 +181,77 @@ void test_command_flash_reverts_to_advertising() {
 }
 
 // ---------------------------------------------------------------------------
+// Wi-Fi provisioning green blink + solid green when connected
+// ---------------------------------------------------------------------------
+
+void test_wifi_provisioning_blink_toggles_green_duty() {
+    resetWithDefaults();
+    rgbLed::init();
+
+    fakeNow = 0;
+    rgbLed::onWifiProvisioning();
+    TEST_ASSERT_EQUAL(static_cast<int>(State::WifiProvisioning),
+                      static_cast<int>(rgbLed::stateForTest()));
+    TEST_ASSERT_EQUAL(0, readDutyG());
+
+    rgbLed::tick();
+    fakeNow = 400;
+    rgbLed::tick();
+    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyG());
+    TEST_ASSERT_EQUAL(0, readDutyR());
+    TEST_ASSERT_EQUAL(0, readDutyB());
+
+    fakeNow = 800;
+    rgbLed::tick();
+    TEST_ASSERT_EQUAL(0, readDutyG());
+}
+
+void test_wifi_connected_is_solid_green() {
+    resetWithDefaults();
+    rgbLed::init();
+
+    rgbLed::onBleConnected();
+    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyB());
+
+    rgbLed::onWifiConnected();
+    TEST_ASSERT_EQUAL(static_cast<int>(State::WifiConnected),
+                      static_cast<int>(rgbLed::stateForTest()));
+    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyG());
+    TEST_ASSERT_EQUAL(0, readDutyR());
+    TEST_ASSERT_EQUAL(0, readDutyB());
+
+    // BLE connect must not override solid green while Wi-Fi owns the LED.
+    rgbLed::onBleConnected();
+    TEST_ASSERT_EQUAL(static_cast<int>(State::WifiConnected),
+                      static_cast<int>(rgbLed::stateForTest()));
+    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyG());
+
+    rgbLed::onWifiIdle(/*bleCentralConnected=*/true);
+    TEST_ASSERT_EQUAL(static_cast<int>(State::BleConnected),
+                      static_cast<int>(rgbLed::stateForTest()));
+    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyB());
+    TEST_ASSERT_EQUAL(0, readDutyG());
+}
+
+void test_command_flash_reverts_to_wifi_connected() {
+    resetWithDefaults();
+    rgbLed::init();
+
+    fakeNow = 0;
+    rgbLed::onWifiConnected();
+    rgbLed::flashCommand();
+    TEST_ASSERT_EQUAL(static_cast<int>(State::CommandFlash),
+                      static_cast<int>(rgbLed::stateForTest()));
+
+    fakeNow = 100;
+    rgbLed::tick();
+    TEST_ASSERT_EQUAL(static_cast<int>(State::WifiConnected),
+                      static_cast<int>(rgbLed::stateForTest()));
+    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyG());
+    TEST_ASSERT_EQUAL(0, readDutyB());
+}
+
+// ---------------------------------------------------------------------------
 // (iv) init() failure disables the LED; subsequent calls are no-ops
 // ---------------------------------------------------------------------------
 
@@ -234,6 +305,9 @@ void setup() {
     RUN_TEST(test_advertising_blink_toggles_blue_duty);
     RUN_TEST(test_command_flash_reverts_to_connected);
     RUN_TEST(test_command_flash_reverts_to_advertising);
+    RUN_TEST(test_wifi_provisioning_blink_toggles_green_duty);
+    RUN_TEST(test_wifi_connected_is_solid_green);
+    RUN_TEST(test_command_flash_reverts_to_wifi_connected);
     RUN_TEST(test_init_failure_disables_led);
     UNITY_END();
 }

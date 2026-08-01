@@ -39,6 +39,13 @@ ParsedCommand parse(const String& input) {
         result.type = CommandType::TRANSFER_COMPLETE;
     } else if (input == "SLEEP") {
         result.type = CommandType::SLEEP;
+    } else if (input == "STATUS") {
+        result.type = CommandType::STATUS;
+    } else if (input == "GET_PREF") {
+        result.type = CommandType::GET_PREF;
+    } else if (input.startsWith("SET_PREF:")) {
+        result.type = CommandType::SET_PREF;
+        result.value = input.substring(9);
     }
 
     if (result.type == CommandType::UNKNOWN) {

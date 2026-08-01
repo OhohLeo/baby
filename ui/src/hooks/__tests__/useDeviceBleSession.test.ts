@@ -15,11 +15,26 @@ jest.mock('@/services/ble', () => {
     BleLinkDeadError,
     writePing: jest.fn().mockResolvedValue(undefined),
     subscribeDisconnect: jest.fn().mockReturnValue({ remove: jest.fn() }),
-    subscribeStatusTokens: jest.fn().mockReturnValue({ remove: jest.fn() }),
+    subscribeStatusTokens: jest.fn().mockReturnValue({
+      remove: jest.fn(),
+      ready: Promise.resolve(),
+    }),
     stopLogStreaming: jest.fn().mockResolvedValue(undefined),
     disconnect: jest.fn().mockResolvedValue(undefined),
+    queryStatus: jest.fn().mockResolvedValue(undefined),
+    getPref: jest.fn().mockResolvedValue(undefined),
   };
 });
+
+jest.mock('@/services/http', () => ({
+  __esModule: true,
+  fetchStatus: jest.fn().mockResolvedValue({
+    mode: 'STA',
+    current_transport: 'wifi_sta',
+    provisioning_strategy: 'rejoin_first',
+    storage_free: 0,
+  }),
+}));
 
 // Stub the locale hook with a deterministic translator.
 jest.mock('@/contexts/LocaleContext', () => ({
@@ -48,6 +63,8 @@ type BleMock = {
   subscribeStatusTokens: jest.Mock;
   stopLogStreaming: jest.Mock;
   disconnect: jest.Mock;
+  queryStatus: jest.Mock;
+  getPref: jest.Mock;
 };
 const bleMock = ble as unknown as BleMock;
 
@@ -128,6 +145,9 @@ const SLEEPING_UPDATE = {
   btState: 'sleeping',
   connected: false,
   paired: false,
+  ip: undefined,
+  wifiState: 'disconnected',
+  currentTransport: 'idle',
 };
 
 // Fire a captured BLE callback and flush the async teardown IIFE
@@ -163,9 +183,14 @@ beforeEach(() => {
   appStateMock.currentState = 'active';
   bleMock.writePing.mockResolvedValue(undefined);
   bleMock.subscribeDisconnect.mockReturnValue({ remove: jest.fn() });
-  bleMock.subscribeStatusTokens.mockReturnValue({ remove: jest.fn() });
+  bleMock.subscribeStatusTokens.mockReturnValue({
+    remove: jest.fn(),
+    ready: Promise.resolve(),
+  });
   bleMock.stopLogStreaming.mockResolvedValue(undefined);
   bleMock.disconnect.mockResolvedValue(undefined);
+  bleMock.queryStatus.mockResolvedValue(undefined);
+  bleMock.getPref.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -178,6 +203,8 @@ describe('useDeviceBleSession — heartbeat', () => {
 
     expect(bleMock.subscribeDisconnect).toHaveBeenCalledWith('device-1', expect.any(Function));
     expect(bleMock.subscribeStatusTokens).toHaveBeenCalledWith('device-1', expect.any(Function));
+    expect(bleMock.queryStatus).toHaveBeenCalledWith('device-1');
+    expect(bleMock.getPref).toHaveBeenCalledWith('device-1');
     expect(bleMock.writePing).not.toHaveBeenCalled();
 
     act(() => {
@@ -343,6 +370,9 @@ describe('useDeviceBleSession — sleep transitions', () => {
       btState: 'error',
       connected: false,
       paired: false,
+      ip: undefined,
+      wifiState: 'disconnected',
+      currentTransport: 'idle',
     });
     // No history entry: a central retrying in a loop would bury the panel.
     expect(mockPush).not.toHaveBeenCalled();
@@ -448,5 +478,48 @@ describe('useDeviceBleSession — sleep transitions', () => {
       jest.advanceTimersByTime(BLE_HEARTBEAT_INTERVAL_MS * 5);
     });
     expect(bleMock.writePing).not.toHaveBeenCalled();
+  });
+});
+
+describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
+  it('maps TRANSPORT:idle onto currentTransport + wifiState', () => {
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+
+    act(() => {
+      emitStatusToken('TRANSPORT:idle')();
+    });
+
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      currentTransport: 'idle',
+      wifiState: 'disconnected',
+    });
+  });
+
+  it('maps TRANSPORT:wifi_sta onto connected wifiState', () => {
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+
+    act(() => {
+      emitStatusToken('TRANSPORT:wifi_sta')();
+    });
+
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      currentTransport: 'wifi_sta',
+      wifiState: 'connected',
+    });
+  });
+
+  it('stores PREF:scan_first as provisioningStrategy', () => {
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+
+    act(() => {
+      emitStatusToken('PREF:scan_first')();
+    });
+
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      provisioningStrategy: 'scan_first',
+    });
   });
 });

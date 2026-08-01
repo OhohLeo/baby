@@ -1,0 +1,14 @@
+# Settings Wi-Fi provisioning CTA (v2).
+# Soft assertion: after a BLE device is remembered and still idle on Wi-Fi,
+# Settings shows the "Set up Wi-Fi" section label.
+appId: com.anonymous.ui
+---
+- launchApp
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 15000
+- tapOn: 'Settings'
+- extendedWaitUntil:
+    visible: 'Set up Wi-Fi'
+    timeout: 15000
+- assertVisible: 'Set up Wi-Fi'

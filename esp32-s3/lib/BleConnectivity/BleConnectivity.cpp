@@ -13,6 +13,7 @@ static NimBLECharacteristic* pLogControlChar = nullptr;
 static NimBLECharacteristic* pLogStreamChar = nullptr;
 static bleConnectivity::CommandCallback commandCallback = nullptr;
 static bleConnectivity::ActivityCallback activityCallback = nullptr;
+static bleConnectivity::DisconnectCallback disconnectCallback = nullptr;
 
 volatile bool linkReadyEmitted = false;
 
@@ -126,6 +127,13 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         // aggressive; logging the code makes that diagnosable on-serial.
         LOG_INFO(TAG_BLE, "Central disconnected, reason=0x%04x, resuming advertising",
                  static_cast<unsigned int>(reason));
+        // Ask main to drop Wi-Fi / HTTP / mDNS on the loop task — do not call
+        // wifiManager from the NimBLE host (stack + re-entrancy). Advertising
+        // resumes so the app can reconnect; only the departed session's LAN
+        // path is torn down.
+        if (disconnectCallback) {
+            disconnectCallback();
+        }
         NimBLEDevice::getAdvertising()->start();
         // Keep isAdvertising() honest: this path restarts the advertiser
         // without going through bleConnectivity::startAdvertising().
@@ -279,8 +287,11 @@ void startAdvertising() {
         // Android phones but causes Chrome on Linux to complete gatt.connect()
         // and then drop the link within ~30 ms — before getPrimaryService —
         // which surfaces in the app as "GATT Server is disconnected".
-        // 0x18–0x28 = 30–50 ms (1.25 ms units).
-        pAdvertising->setPreferredParams(0x18, 0x28);
+        // 0x18–0x28 (30–50 ms) fixed Chrome, but left so little RF for Wi-Fi
+        // that STA could DHCP yet fail ARP/HTTP while BLE stayed up. Values
+        // come from cfg::BLE_CONN_INTERVAL_* (80–160 ms).
+        pAdvertising->setPreferredParams(cfg::BLE_CONN_INTERVAL_MIN,
+                                         cfg::BLE_CONN_INTERVAL_MAX);
         // NimBLE 2.x no longer advertises the device name by default; set it
         // explicitly so the app still sees "baby" in scan results (mirrors
         // Bluedroid, which auto-advertised the init() name).
@@ -327,6 +338,38 @@ void notifyNetworks(const String& csv) {
     notifyStatus(String(cfg::BLE_PAYLOAD_NETWORKS) + ":" + csv);
 }
 
+void notifyTransport(const String& kind) {
+    notifyStatus(String(cfg::BLE_PAYLOAD_TRANSPORT) + ":" + kind);
+}
+
+void notifyPref(const String& value) {
+    notifyStatus(String(cfg::BLE_PAYLOAD_PREF) + ":" + value);
+}
+
+void onWifiUp() {
+    if (pServer == nullptr) {
+        return;
+    }
+    const uint8_t n = pServer->getConnectedCount();
+    if (n == 0) {
+        return;
+    }
+    for (uint8_t i = 0; i < n; ++i) {
+        NimBLEConnInfo info = pServer->getPeerInfo(i);
+        const uint16_t handle = info.getConnHandle();
+        pServer->updateConnParams(handle,
+                                  cfg::BLE_CONN_INTERVAL_MIN,
+                                  cfg::BLE_CONN_INTERVAL_MAX,
+                                  0 /*latency*/,
+                                  cfg::BLE_CONN_SUPERVISION_TIMEOUT);
+        LOG_INFO(TAG_BLE,
+                 "Renegotiated BLE conn_handle=%u for Wi-Fi coex (%u-%u)",
+                 static_cast<unsigned int>(handle),
+                 static_cast<unsigned int>(cfg::BLE_CONN_INTERVAL_MIN),
+                 static_cast<unsigned int>(cfg::BLE_CONN_INTERVAL_MAX));
+    }
+}
+
 size_t maxNotifyPayload() {
     // `min(negotiatedMTU, 512) - 3` with the 23-BLE-ATT-default floor. The
     // cached MTU is maintained by `bleLogStreaming::onNegotiatedMtu`
@@ -345,6 +388,14 @@ NimBLECharacteristic* getCommandCharacteristic() {
 
 void setActivityCallback(ActivityCallback callback) {
     activityCallback = callback;
+}
+
+void setDisconnectCallback(DisconnectCallback callback) {
+    disconnectCallback = callback;
+}
+
+bool isCentralConnected() {
+    return pServer != nullptr && pServer->getConnectedCount() > 0;
 }
 
 void setCommandCallback(CommandCallback callback) {

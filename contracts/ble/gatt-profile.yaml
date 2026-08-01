@@ -29,12 +29,16 @@ services:
     characteristics:
       # Command — app→device well-known opcodes (UTF-8 strings):
       # SCAN_WIFI, CONNECT:<ssid>:<password>, START_AP,
-      # HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, and SLEEP.
+      # HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP,
+      # STATUS, GET_PREF, and SET_PREF:<value>.
       #
       # Vocabulary vs. the prior feature:
       #  - RENAMED: PROV → CONNECT:<ssid>:<password>,
       #             START_SOFTAP → START_AP.
-      #  - NEW:     SCAN_WIFI (one-shot Wi-Fi scan → NETWORKS: notify).
+      #  - NEW (v1): SCAN_WIFI (one-shot Wi-Fi scan → NETWORKS: notify).
+      #  - NEW (v2): STATUS (non-mutating transport query → TRANSPORT: notify),
+      #              GET_PREF (read provisioning_strategy → PREF: notify),
+      #              SET_PREF:<value> (write strategy → PREF: echo).
       #  - UNCHANGED: HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP.
       # `HOTSPOT:` keeps its comma separator even though it has the same
       # <ssid>/<password> shape as `CONNECT:` — unifying them is tracked as
@@ -47,6 +51,15 @@ services:
       #     (so passwords may contain ":"; SSIDs may not).
       #  4. Empty SSID ⇒ the device treats the command as malformed and
       #     notifies WIFI_FAILED (it does NOT attempt to connect).
+      #
+      # STATUS (NORMATIVE, v2): non-mutating query. The device MUST NOT change
+      # currentMode, tear down a link, or otherwise mutate state. Reply is a
+      # single TRANSPORT:<kind> notify (see Status characteristic).
+      #
+      # GET_PREF / SET_PREF:<value> (NORMATIVE, v2): read/write the NVS-backed
+      # provisioning_strategy. Canonical values: rejoin_first | scan_first.
+      # GET_PREF → PREF:<value>. SET_PREF echoes PREF:<value> after persist;
+      # an unknown value is rejected silently (no PREF: echo).
       #
       # PING is the link-level heartbeat: the device resets its inactivity
       # timer on it (as on any valid command) and acks it with a PONG Status
@@ -64,15 +77,27 @@ services:
       # Status — device→app notifications. Free-form UTF-8 tokens, some with a
       # `:`-separated argument: LINK_READY, PONG, NETWORKS:<csv>,
       # CONNECTED:<mode>, WIFI_READY:<ip>, WIFI_FAILED,
-      # LOG_REFUSED_MTU:<negotiated_mtu>, and GOING_TO_SLEEP.
+      # LOG_REFUSED_MTU:<negotiated_mtu>, GOING_TO_SLEEP,
+      # TRANSPORT:<kind>, and PREF:<value>.
       #
       # Vocabulary vs. the prior feature:
       #  - RENAMED: IP_READY:<ip> → WIFI_READY:<ip>,
       #             ERROR_WIFI    → WIFI_FAILED.
-      #  - NEW:     NETWORKS:<csv> (one-shot Wi-Fi scan result).
+      #  - NEW (v1): NETWORKS:<csv> (one-shot Wi-Fi scan result).
+      #  - NEW (v2): TRANSPORT:<kind> (reply to STATUS),
+      #              PREF:<value> (reply/echo for GET_PREF / SET_PREF).
       #  - UNCHANGED: LINK_READY, PONG, CONNECTED:<mode>, LOG_REFUSED_MTU:<mtu>,
       #               GOING_TO_SLEEP.
       # The app MUST ignore tokens it does not recognise.
+      #
+      # TRANSPORT:<kind> (NORMATIVE, v2): reply to STATUS. <kind> ∈ wifi_sta,
+      # wifi_ap, wifi_hotspot, idle. The value ethernet is RESERVED (no PHY
+      # today) and MUST NOT be emitted by v2 firmware. Reusing CONNECTED:<mode>
+      # for this query reply is FORBIDDEN — CONNECTED: remains a reactive
+      # success indicator after connect/SoftAP.
+      #
+      # PREF:<value> (NORMATIVE, v2): reply to GET_PREF / echo for SET_PREF.
+      # <value> ∈ rejoin_first | scan_first.
       #
       # NETWORKS:<csv> (NORMATIVE formatting):
       #  - The body is a single comma-joined list of SSIDs — no quoting,

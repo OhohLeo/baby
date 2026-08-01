@@ -1,8 +1,14 @@
 import { useEffect, useRef } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import * as ble from '@/services/ble';
+import { fetchStatus } from '@/services/http';
 import { BLE_HEARTBEAT_INTERVAL_MS, BLE_PAYLOAD_TOKENS } from '@/constants/ble';
 import type { Device } from '@/types/device';
+import {
+  applyBleV2StatusToken,
+  clearedProvisionedState,
+  statusSyncUpdate,
+} from '@/utils/wifi-provisioning';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 
@@ -51,6 +57,7 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
 
   const deviceId = device?.id ?? null;
   const btState = device?.btState ?? 'disconnected';
+  const deviceIp = device?.ip;
 
   const btStateRef = useRef(btState);
   useEffect(() => {
@@ -86,10 +93,14 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       handled = true;
       stopTicking();
       const sleeping = reason === 'notice' || linkProven;
+      // Firmware tears down Wi-Fi/HTTP/mDNS on BLE disconnect and on deep
+      // sleep — drop stale ip / wifiState / currentTransport so icons and
+      // Settings gating match the radio.
       updateDevice(deviceId, {
         btState: sleeping ? 'sleeping' : 'error',
         connected: false,
         paired: false,
+        ...clearedProvisionedState(),
       });
       if (sleeping) {
         pushNotification('sleeping', translate('sleep.notification'));
@@ -162,15 +173,30 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
     // One Status subscription does both jobs: `GOING_TO_SLEEP` ends the
     // session, and any other well-known token is proof the link carries
     // traffic (`LINK_READY` follows our CCCD subscribe, `PONG` answers a PING).
+    // v2 also parses TRANSPORT: / PREF: into Device fields for Settings gating.
     const statusSub = ble.subscribeStatusTokens(deviceId, (token) => {
       if (token === BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP) {
         endSession('notice');
         return;
       }
       linkProven = true;
+
+      const mapped = applyBleV2StatusToken(token);
+      if (mapped) {
+        updateDevice(deviceId, mapped);
+      }
     });
     const disconnectSub = ble.subscribeDisconnect(deviceId, () => {
       endSession('link-lost');
+    });
+
+    // Ask the device for its current transport + provisioning preference once
+    // the session is up (non-mutating STATUS / GET_PREF).
+    void ble.queryStatus(deviceId).catch((err: unknown) => {
+      console.warn('useDeviceBleSession: queryStatus failed', { deviceId, err });
+    });
+    void ble.getPref(deviceId).catch((err: unknown) => {
+      console.warn('useDeviceBleSession: getPref failed', { deviceId, err });
     });
 
     return () => {
@@ -181,4 +207,28 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       disconnectSub.remove();
     };
   }, [deviceId, btState, updateDevice, pushNotification, translate]);
+
+  // Once the device has an IP (wifi-transport path), sync transport + strategy
+  // over HTTP so Settings gating stays accurate without another BLE STATUS.
+  useEffect(() => {
+    if (!deviceIp || btState !== 'connected') {
+      return;
+    }
+    let cancelled = false;
+    void fetchStatus(`http://${deviceIp}`)
+      .then((status) => {
+        if (cancelled) {
+          return;
+        }
+        if (deviceId) {
+          updateDevice(deviceId, statusSyncUpdate(status));
+        }
+      })
+      .catch((err: unknown) => {
+        console.warn('useDeviceBleSession: fetchStatus failed', { deviceIp, err });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deviceId, deviceIp, btState, updateDevice]);
 }
