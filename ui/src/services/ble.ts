@@ -13,6 +13,7 @@ import type {
   BluetoothRemoteGATTServer,
 } from '@/types/web-bluetooth';
 import { LogLineReassembler } from '@/types/log-line';
+import { parsePhotoToken } from '@/utils/photos';
 
 let manager: BleManager | null = null;
 
@@ -289,6 +290,16 @@ export function subscribeStatusTokens(
       payload.startsWith(`${BLE_PAYLOAD_TOKENS.PREF}:`)
     ) {
       onToken(payload);
+      return;
+    }
+    // Photo capture tokens — forwarded so the always-mounted session can
+    // persist the latest id and push a Notification Center entry, and so
+    // capture traffic counts toward `linkProven`.
+    if (
+      payload === BLE_PAYLOAD_TOKENS.PHOTO_FAILED ||
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.PHOTO}:`)
+    ) {
+      onToken(payload);
     }
   });
 }
@@ -338,6 +349,37 @@ export async function connectWifi(deviceId: string, ssid: string, password: stri
 /** Start the device's SoftAP. Host on cellular/offline → the user joins `baby`. */
 export async function startAccessPoint(deviceId: string): Promise<void> {
   await sendCommand(deviceId, BLE_COMMANDS.START_AP);
+}
+
+/** Capture one photo now; result arrives as `PHOTO:<id>` or `PHOTO_FAILED`. */
+export async function capturePhoto(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.CAPTURE);
+}
+
+export interface PhotoEventHandlers {
+  onPhoto: (id: number) => void;
+  onFailed: () => void;
+}
+
+/**
+ * Subscribe to photo Status tokens. Await `ready` before writing `CAPTURE`
+ * (same CCCD race as `SCAN_WIFI` → `NETWORKS:`).
+ */
+export function subscribePhotoEvents(
+  deviceId: string,
+  handlers: PhotoEventHandlers,
+): StatusSubscription {
+  return subscribeStatus(deviceId, (payload) => {
+    const event = parsePhotoToken(payload);
+    if (event === null) {
+      return;
+    }
+    if (event.kind === 'photo') {
+      handlers.onPhoto(event.id);
+      return;
+    }
+    handlers.onFailed();
+  });
 }
 
 /**
