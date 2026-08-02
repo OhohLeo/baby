@@ -21,6 +21,10 @@ bool parseId(const char* raw, uint32_t& outId);
 // existing file (NVS erased, or a card carrying photos moved between devices).
 bool reconcileWithStorage();
 
+// Test helper: clear the lazy-load / reconcile statics so the next call
+// re-reads NVS. Not used on the production path.
+void resetForTest();
+
 }  // namespace photoStore
 
 #endif

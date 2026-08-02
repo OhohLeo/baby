@@ -147,4 +147,10 @@ bool reconcileWithStorage() {
     return true;
 }
 
+void resetForTest() {
+    s_nextId = 0;
+    s_loaded = false;
+    s_reconciled = false;
+}
+
 }  // namespace photoStore
