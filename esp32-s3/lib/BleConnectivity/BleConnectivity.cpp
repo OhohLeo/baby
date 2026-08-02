@@ -16,6 +16,7 @@ static bleConnectivity::ActivityCallback activityCallback = nullptr;
 static bleConnectivity::DisconnectCallback disconnectCallback = nullptr;
 
 volatile bool linkReadyEmitted = false;
+static bool s_statusSubscribed = false;
 
 // Advertiser state. `advertising` backs isAdvertising(); `advertisingConfigured`
 // makes the one-shot payload setup in startAdvertising() idempotent.
@@ -113,6 +114,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         (void)pServer;
         (void)connInfo;
         linkReadyEmitted = false;
+        s_statusSubscribed = false;
         // Streaming teardown BEFORE the existing `startAdvertising()` so
         // (a) the producer (logger::log) stops enqueuing into a teardown-bound
         // BLE ring, and (b) the `log_ble_stream` never notifies the
@@ -156,6 +158,7 @@ class StatusCharCallbacks : public NimBLECharacteristicCallbacks {
         // Mirror the original Status CCCD handler: emit LINK_READY when the
         // central enables notifications (Status is NOTIFY-only, so subValue
         // bit 0 is the only one that can be set).
+        s_statusSubscribed = (subValue != 0);
         if (subValue != 0) {
             bleConnectivity::emitLinkReady();
         }
@@ -344,6 +347,19 @@ void notifyTransport(const String& kind) {
 
 void notifyPref(const String& value) {
     notifyStatus(String(cfg::BLE_PAYLOAD_PREF) + ":" + value);
+}
+
+void notifyPhoto(uint32_t id) {
+    // String(uint32_t) renders unpadded decimal — the canonical wire form.
+    notifyStatus(String(cfg::BLE_PAYLOAD_PHOTO) + ":" + String(id));
+}
+
+void notifyPhotoFailed() {
+    notifyStatus(cfg::BLE_PAYLOAD_PHOTO_FAILED);
+}
+
+bool isStatusSubscribed() {
+    return s_statusSubscribed;
 }
 
 void onWifiUp() {

@@ -28,6 +28,12 @@ void notifyNetworks(const String& csv);
 void notifyTransport(const String& kind);
 // PREF:<value> — reply to GET_PREF / echo for SET_PREF.
 void notifyPref(const String& value);
+// PHOTO:<id> — unpadded decimal identifier after a durable capture.
+void notifyPhoto(uint32_t id);
+// PHOTO_FAILED — capture attempt failed; no identifier exists.
+void notifyPhotoFailed();
+// True while a central has the Status CCCD enabled (notifications/indications).
+bool isStatusSubscribed();
 // After Wi-Fi STA/AP is up: renegotiate any live BLE connection toward the
 // longer interval range in Config.h so ARP/HTTP get RF time alongside GATT.
 void onWifiUp();
