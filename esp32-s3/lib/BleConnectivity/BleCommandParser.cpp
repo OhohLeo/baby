@@ -46,6 +46,8 @@ ParsedCommand parse(const String& input) {
     } else if (input.startsWith("SET_PREF:")) {
         result.type = CommandType::SET_PREF;
         result.value = input.substring(9);
+    } else if (input == "CAPTURE") {
+        result.type = CommandType::CAPTURE;
     }
 
     if (result.type == CommandType::UNKNOWN) {

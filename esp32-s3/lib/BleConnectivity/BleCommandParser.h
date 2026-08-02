@@ -15,6 +15,7 @@ enum class CommandType {
     STATUS,     // Non-mutating transport query → TRANSPORT:<kind>.
     GET_PREF,   // Read provisioning_strategy → PREF:<value>.
     SET_PREF,   // Write provisioning_strategy → PREF:<value> echo.
+    CAPTURE,    // Capture one photo → PHOTO:<id> or PHOTO_FAILED.
     UNKNOWN
 };
 
