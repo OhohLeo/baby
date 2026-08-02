@@ -48,6 +48,21 @@ ParsedCommand parse(const String& input) {
         result.value = input.substring(9);
     } else if (input == "CAPTURE") {
         result.type = CommandType::CAPTURE;
+    } else if (input.startsWith("SWITCH:")) {
+        // feature.md §2.1.1: `SWITCH:<kind>` parses on the FIRST `:` like
+        // the other prefixed opcodes. The remainder is the kind string
+        // (`ble` | `wifi`); the handler (main.cpp SWITCH arm) validates it
+        // and emits `SWITCH_FAILED:<kind>` for unrecognised values, so the
+        // parser passes any non-empty remainder through in `value`. An empty
+        // remainder (`SWITCH:`) is malformed → UNKNOWN (default WARNING log,
+        // device stays put).
+        result.type = CommandType::SWITCH;
+        const String remainder = input.substring(7);
+        if (remainder.length() > 0) {
+            result.value = remainder;
+        } else {
+            result.type = CommandType::UNKNOWN;
+        }
     }
 
     if (result.type == CommandType::UNKNOWN) {
