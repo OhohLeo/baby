@@ -90,7 +90,11 @@ static const char* activeKindOf(ActiveTransport kind) {
         case ActiveTransport::Idle: default: return "idle";
     }
 }
-static const char* activeTransportKind() {
+// External linkage so HttpServer::handleStatus (POST /status / GET /status in
+// the feature) reports `current_transport` consistently with the BLE
+// `TRANSPORT:<kind>` emit, including the `ble` kind (the gap wifiManager::
+// transportKind() cannot close — esp32_spec §4.1).
+const char* activeTransportKind() {
     return activeKindOf(s_activeTransport);
 }
 
@@ -168,8 +172,17 @@ static volatile bool s_bleCentralGone = false;
 // keep-alive — answered inside onWrite and deliberately never routed to
 // handleBleCommand — still resets the timer. Without this a heartbeating app
 // was deep-slept out from under after cfg::IDLE_TIMEOUT_MS, which is exactly
-// what the heartbeat exists to prevent (feature.md §2).
-void noteBleActivity() { lastActivityMs = millis(); }
+// what the heartbeat exists to prevent (feature.md §2). Also transitions
+// s_activeTransport Idle → BleActive on the first app-level BLE activity
+// after a cold boot or after the Wi-Fi teardown path leaves the device in
+// BLE-only advertising — emitting `TRANSPORT:ble` closes the gap that
+// `wifiManager::transportKind()` only filled with `wifi_*|idle`.
+void noteBleActivity() {
+    lastActivityMs = millis();
+    if (s_activeTransport == ActiveTransport::Idle) {
+        setActiveTransport(ActiveTransport::BleActive, "first BLE activity");
+    }
+}
 
 // Same role as noteBleActivity for the LAN path — HTTP traffic also counts as
 // liveness so an actively-used device is not deep-slept while BLE is quiet.
@@ -179,7 +192,12 @@ void noteHttpActivity() { lastActivityMs = millis(); }
 void noteBleCentralDisconnected() { s_bleCentralGone = true; }
 
 // Drop HTTP + mDNS + Wi-Fi after the BLE central leaves. BLE advertising is
-// already restarted inside onDisconnect — only the LAN path goes down.
+// already restarted inside onDisconnect — only the LAN path goes down. After
+// the teardown the device has no central and no Wi-Fi, so the active
+// transport is `idle` (a transient gap — a re-connect or a future SWITCH
+// re-establishes `ble`/`wifi_*`). Per esp32_spec §4.1 the Wi-Fi teardown
+// transition is `BleActive` if a BLE central is still connected, `Idle`
+// otherwise; on this path the central has already gone → Idle.
 static void tearDownWifiAfterBleDisconnect() {
     LOG_INFO(TAG_SYS, "BLE central gone — disconnecting Wi-Fi / HTTP / mDNS");
     // Cancel queued + in-flight connect/scan for the departed session.
@@ -196,6 +214,7 @@ static void tearDownWifiAfterBleDisconnect() {
     }
     // BLE advertising already restarted in onDisconnect; restore blue blink.
     rgbLed::onWifiIdle(/*bleCentralConnected=*/false);
+    setActiveTransport(ActiveTransport::Idle, "wifi teardown after BLE central gone");
 }
 
 static void processBleCentralDisconnect() {
@@ -571,9 +590,11 @@ void handleBleCommand(const String& command) {
 
         case bleCommandParser::CommandType::STATUS: {
             // Non-mutating snapshot — MUST NOT change currentMode or radio.
-            LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s",
-                     wifiManager::transportKind());
-            bleConnectivity::notifyTransport(wifiManager::transportKind());
+            // Reports the active transport including the `ble` kind
+            // (activeTransportKind) — `wifiManager::transportKind()` only
+            // emits `wifi_*|idle` and never `ble` (esp32_spec §4.1 gap).
+            LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s", activeTransportKind());
+            bleConnectivity::notifyTransport(activeTransportKind());
             break;
         }
 

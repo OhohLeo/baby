@@ -12,6 +12,11 @@
 #include <uri/UriBraces.h>
 #include <array>
 
+// Defined in src/main.cpp (esp32_spec §4.1). Reports the active transport
+// including the `ble` kind — `wifiManager::transportKind()` only emits
+// `wifi_*|idle` and cannot.
+extern const char* activeTransportKind();
+
 static WebServer* pServer = nullptr;
 static bool serverRunning = false;
 // Held across multi-chunk POST /upload so capture/logger cannot touch SD_MMC
@@ -45,7 +50,7 @@ void handleStatus() {
     doc["mode"] = wifiManager::getMode() == wifiManager::WifiMode::STA ? "STA" :
                   wifiManager::getMode() == wifiManager::WifiMode::AP ? "AP" :
                   wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ? "HOTSPOT" : "IDLE";
-    doc["current_transport"] = wifiManager::transportKind();
+    doc["current_transport"] = activeTransportKind();
     doc["provisioning_strategy"] = wifiManager::provisioningStrategyString();
     doc["ip"] = wifiManager::getIPAddress();
     doc["ssid"] = wifiManager::getSSID();
