@@ -16,6 +16,18 @@ import { LogLineReassembler } from '@/types/log-line';
 
 let manager: BleManager | null = null;
 
+/**
+ * Status-characteristic subscription with a `ready` promise that resolves once
+ * notifications are actually enabled (CCCD written). Callers that write a
+ * command expecting a Status reply (e.g. SCAN_WIFI → NETWORKS:) MUST await
+ * `ready` before the write, otherwise the notify can race past an unsubscribed
+ * CCCD — which is exactly what stuck WifiSetup on "Scanning…".
+ */
+export type StatusSubscription = {
+  remove: () => void;
+  ready: Promise<void>;
+};
+
 type OnDeviceFound = (device: Device) => void;
 
 /**
@@ -161,12 +173,12 @@ export async function sendCommand(deviceId: string, command: string): Promise<vo
 export function subscribeStatus(
   deviceId: string,
   callback: (payload: string) => void,
-): Subscription {
+): StatusSubscription {
   if (Platform.OS === 'web') {
-    return subscribeStatusWeb(deviceId, callback) as unknown as Subscription;
+    return subscribeStatusWeb(deviceId, callback);
   }
   const mgr = initialize();
-  return mgr.monitorCharacteristicForDevice(
+  const sub = mgr.monitorCharacteristicForDevice(
     deviceId,
     BLE_UUIDS.BABY_CONTROL_SERVICE,
     BLE_UUIDS.STATUS_CHARACTERISTIC,
@@ -180,6 +192,9 @@ export function subscribeStatus(
       }
     },
   );
+  // Native ble-plx enables the CCCD as part of monitorCharacteristicForDevice;
+  // treat the subscription as ready immediately so callers can await uniformly.
+  return { remove: () => sub.remove(), ready: Promise.resolve() };
 }
 
 export async function readFirmwareRevision(deviceId: string): Promise<string> {
@@ -249,7 +264,7 @@ export async function writeSleep(deviceId: string): Promise<void> {
 export function subscribeStatusTokens(
   deviceId: string,
   onToken: (token: string) => void,
-): Subscription {
+): StatusSubscription {
   return subscribeStatus(deviceId, (payload) => {
     if (
       payload === BLE_PAYLOAD_TOKENS.LINK_READY ||
@@ -257,6 +272,124 @@ export function subscribeStatusTokens(
       payload === BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP
     ) {
       onToken(payload);
+      return;
+    }
+    // `CONNECTED:<mode>` (success-path first notify) is forwarded so
+    // `useDeviceBleSession`'s `linkProven` heuristic counts provisioning
+    // traffic as proof-of-life. Prefix match — the payload carries a mode
+    // argument (`CONNECTED:STA` / `CONNECTED:AP`). The argument is discarded
+    // here; the IP follows on the `WIFI_READY:` notify.
+    if (payload.startsWith(`${BLE_PAYLOAD_TOKENS.CONNECTED}:`)) {
+      onToken(payload);
+      return;
+    }
+    // v2 query replies — forwarded so session + Settings can update transport/pref.
+    if (
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.TRANSPORT}:`) ||
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.PREF}:`)
+    ) {
+      onToken(payload);
+    }
+  });
+}
+
+/** Non-mutating STATUS query; device replies with `TRANSPORT:<kind>`. */
+export async function queryStatus(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.STATUS);
+}
+
+/** Read NVS provisioning_strategy; device replies with `PREF:<value>`. */
+export async function getPref(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.GET_PREF);
+}
+
+/** Write NVS provisioning_strategy; device echoes `PREF:<value>` on success. */
+export async function setPref(deviceId: string, value: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.SET_PREF(value));
+}
+
+// ---------------------------------------------------------------------------
+// Wi-Fi provisioning over BLE (feature: Smart Wi-Fi configuration over BLE).
+//
+// Three Command writers + one Status subscription. The native path reuses
+// `sendCommand` / `subscribeStatus`; the Web Bluetooth path is covered for
+// free via `sendCommandWeb` / `subscribeStatusWeb` — there is no
+// web-specialised code here. NORMATIVE contract in feature.md §2 +
+// contracts/ble/gatt-profile.yaml: `CONNECT:<ssid>:<password>` splits on the
+// first `:` only, `NETWORKS:<csv>` is one truncated notification the app MUST
+// tolerate, and the success double-notify is `CONNECTED:<mode>` then
+// `WIFI_READY:<ip>`; the failure path is a single `WIFI_FAILED`.
+// ---------------------------------------------------------------------------
+
+/** One-shot Wi-Fi scan; results arrive on a follow-up `NETWORKS:<csv>` notify. */
+export async function scanWifi(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.SCAN_WIFI);
+}
+
+/**
+ * Connect the device to a Station. The template literal does NOT escape `:` —
+ * the device splits on the first `:` only, so a password containing `:`
+ * survives intact. SSIDs may not contain `:`.
+ */
+export async function connectWifi(deviceId: string, ssid: string, password: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.CONNECT(ssid, password));
+}
+
+/** Start the device's SoftAP. Host on cellular/offline → the user joins `baby`. */
+export async function startAccessPoint(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.START_AP);
+}
+
+/**
+ * Handlers for {@link subscribeWifiProvisioning}. `onNetworks([])` means zero
+ * networks were found (the literal `NETWORKS:` tail); `onReady(ip)` carries
+ * the device's real current IP; `onFailed()` is the single-notify failure path
+ * or, from the caller's perspective, the client-side timeout fallback.
+ */
+export interface WifiProvisioningHandlers {
+  onNetworks: (ssids: string[]) => void;
+  onReady: (ip: string) => void;
+  onFailed: () => void;
+}
+
+/**
+ * Subscribe to the Wi-Fi-provisioning Status stream. Decodes the three
+ * provisioning tokens and ignores every other Status payload (the existing
+ * `subscribeStatusTokens` rule). `NETWORKS:` is split on `,` (the CSV
+ * separator, per gatt-profile.yaml) and `filter(Boolean)` collapses the empty
+ * tail to `[]`; `WIFI_READY:` is sliced on the first `:` only so an IPv6 lease
+ * (`fe80::1`) survives intact; `WIFI_FAILED` is matched exactly.
+ *
+ * Returns a {@link StatusSubscription}; await `ready` before writing commands
+ * that expect a Status reply. `remove()` reverses this subscriber only (web
+ * Status CCCD is shared/refcounted across session + WifiSetup).
+ */
+export function subscribeWifiProvisioning(
+  deviceId: string,
+  handlers: WifiProvisioningHandlers,
+): StatusSubscription {
+  const networksPrefix = `${BLE_PAYLOAD_TOKENS.NETWORKS}:`;
+  const wifiReadyPrefix = `${BLE_PAYLOAD_TOKENS.WIFI_READY}:`;
+  return subscribeStatus(deviceId, (payload) => {
+    if (payload.startsWith(networksPrefix)) {
+      const tail = payload.slice(networksPrefix.length);
+      const ssids = tail.split(',').filter(Boolean);
+      handlers.onNetworks(ssids);
+      return;
+    }
+    if (payload.startsWith(wifiReadyPrefix)) {
+      // `indexOf` (not `split`) — a single first-`:` strip leaves any `:` in
+      // an IPv6 lease intact, mirroring `subscribeLogStartRefused`. The 9-byte
+      // `WIFI_READY:` device prefix is already gone via `startsWith` above;
+      // `slice(i + 1)` defends against a future token rename that adds a
+      // second `:` to the prefix.
+      const i = payload.indexOf(':');
+      const ip = payload.slice(i + 1);
+      handlers.onReady(ip);
+      return;
+    }
+    if (payload === BLE_PAYLOAD_TOKENS.WIFI_FAILED) {
+      handlers.onFailed();
     }
   });
 }
@@ -273,7 +406,7 @@ export function subscribeStatusTokens(
 export function subscribeLogStartRefused(
   deviceId: string,
   onRefused: (negotiatedMtu: number) => void,
-): Subscription {
+): StatusSubscription {
   const prefix = `${BLE_PAYLOAD_TOKENS.LOG_REFUSED_MTU}:`;
   return subscribeStatus(deviceId, (payload) => {
     if (payload.startsWith(prefix)) {
@@ -479,6 +612,12 @@ async function resolveWebEntry(deviceId: string): Promise<WebDeviceEntry> {
  * handing back dead objects, so the next call surfaced as
  * "getPrimaryService ... GATT Server is disconnected". The native transport has
  * no equivalent hole: ble-plx tracks connection state itself.
+ *
+ * The shared Status CCCD fanout must be invalidated here too: its
+ * `characteristic` object dies with the link, but the Map entry (and an
+ * already-resolved `ready`) used to survive. Re-pair then awaited that stale
+ * `ready`, wrote SCAN_WIFI, and never heard NETWORKS: — WifiSetup stuck on
+ * "Scanning…" while firmware still logged the notify.
  */
 function hookDisconnect(entry: WebDeviceEntry): void {
   if (entry.disconnectHooked) {
@@ -496,6 +635,7 @@ function hookDisconnect(entry: WebDeviceEntry): void {
     }
     entry.server = undefined;
     entry.chars.clear();
+    invalidateStatusFanout(entry.device.id);
     // Our own teardown is not the device going away: swallow one event.
     if (entry.suppressDisconnectFanout) {
       entry.suppressDisconnectFanout = false;
@@ -741,6 +881,10 @@ function releaseWebGatt(deviceId: string): WebDeviceEntry | undefined {
   entry.server?.disconnect();
   entry.server = undefined;
   entry.chars.clear();
+  // Detach Status CCCD immediately (don't wait for the async
+  // `gattserverdisconnected` task) so a fast Disconnect → Connect cannot
+  // reuse a fanout whose `ready` already resolved against the dead link.
+  invalidateStatusFanout(deviceId);
   return entry;
 }
 
@@ -826,8 +970,8 @@ async function writePingWeb(deviceId: string): Promise<void> {
 // Shared Web Bluetooth notify-subscriber. Resolves the characteristic on the
 // *live* link only (never reconnects), starts notifications, decodes each
 // `DataView` via `decode`, and returns a handle whose `remove()` reverses the
-// subscription. Used by `subscribeStatusWeb` (Status char) and
-// `subscribeLogStreamWeb` (Log Stream char).
+// subscription. Used by `subscribeLogStreamWeb` (Log Stream char). Status uses
+// the refcounted fanout below — multiple Status listeners must share one CCCD.
 function subscribeNotificationWeb(
   deviceId: string,
   service: string,
@@ -890,17 +1034,153 @@ function subscribeNotificationWeb(
   };
 }
 
+/**
+ * Per-device Status CCCD fanout. `useDeviceBleSession` and `WifiSetup` both
+ * subscribe to Status; a naive per-subscriber `stopNotifications()` would
+ * mute NETWORKS:/WIFI_READY: for the other listener (firmware logs showed
+ * subscribe→notify→unsubscribe while the UI stayed on "Scanning…").
+ *
+ * The fanout is keyed by deviceId and MUST be dropped when the GATT link
+ * dies (`invalidateStatusFanout`) — Web Bluetooth characteristics are
+ * bound to one connection. Reusing a fanout whose `ready` already resolved
+ * against a dead char is what broke Wi-Fi scan after unpair → re-pair.
+ */
+type StatusFanout = {
+  callbacks: Set<(payload: string) => void>;
+  char: BluetoothRemoteGATTCharacteristic | null;
+  handler: ((event: Event) => void) | null;
+  ready: Promise<void>;
+  resolveReady: () => void;
+};
+
+const statusFanouts = new Map<string, StatusFanout>();
+
+function detachStatusFanoutChar(fanout: StatusFanout): void {
+  if (fanout.char && fanout.handler) {
+    fanout.char.removeEventListener('characteristicvaluechanged', fanout.handler);
+    fanout.char.stopNotifications().catch(() => {});
+  }
+  fanout.char = null;
+  fanout.handler = null;
+}
+
+/**
+ * Drop the shared Status CCCD for `deviceId` so the next subscribe re-arms
+ * notifications on a fresh characteristic. Safe to call when no fanout exists.
+ */
+function invalidateStatusFanout(deviceId: string): void {
+  const fanout = statusFanouts.get(deviceId);
+  if (!fanout) {
+    return;
+  }
+  statusFanouts.delete(deviceId);
+  detachStatusFanoutChar(fanout);
+  // Unblock any caller awaiting `ready` on the discarded generation.
+  fanout.resolveReady();
+}
+
+function getOrCreateStatusFanout(deviceId: string): StatusFanout {
+  let fanout = statusFanouts.get(deviceId);
+  if (fanout) {
+    return fanout;
+  }
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  fanout = {
+    callbacks: new Set(),
+    char: null,
+    handler: null,
+    ready,
+    resolveReady,
+  };
+  statusFanouts.set(deviceId, fanout);
+
+  void (async () => {
+    try {
+      const entry = await resolveWebEntry(deviceId);
+      // Fanout may have been emptied+deleted while we awaited resolve.
+      if (statusFanouts.get(deviceId) !== fanout || !isWebGattLive(entry)) {
+        // Do not leave a zombie Map entry (ready resolved, char null) —
+        // the next subscribe must create a new fanout and re-arm CCCD.
+        if (statusFanouts.get(deviceId) === fanout) {
+          statusFanouts.delete(deviceId);
+        }
+        return;
+      }
+      const char = await getCharacteristicLive(
+        entry,
+        BLE_UUIDS.BABY_CONTROL_SERVICE,
+        BLE_UUIDS.STATUS_CHARACTERISTIC,
+      );
+      if (!char || statusFanouts.get(deviceId) !== fanout || !isWebGattLive(entry)) {
+        if (statusFanouts.get(deviceId) === fanout) {
+          statusFanouts.delete(deviceId);
+        }
+        return;
+      }
+      const handler = (event: Event) => {
+        const target = event.target as BluetoothRemoteGATTCharacteristic | null;
+        if (!target?.value) {
+          return;
+        }
+        const payload = decoder.decode(target.value);
+        for (const cb of fanout!.callbacks) {
+          cb(payload);
+        }
+      };
+      fanout!.char = char;
+      fanout!.handler = handler;
+      char.addEventListener('characteristicvaluechanged', handler);
+      await char.startNotifications();
+      if (statusFanouts.get(deviceId) !== fanout || !isWebGattLive(entry)) {
+        char.removeEventListener('characteristicvaluechanged', handler);
+        char.stopNotifications().catch(() => {});
+        fanout!.char = null;
+        fanout!.handler = null;
+        if (statusFanouts.get(deviceId) === fanout) {
+          statusFanouts.delete(deviceId);
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (/GATT Server is disconnected/i.test(message)) {
+        console.warn('Web Bluetooth Status fanout skipped — link already down');
+      } else {
+        console.error('Web Bluetooth Status fanout error:', err);
+      }
+      if (statusFanouts.get(deviceId) === fanout) {
+        statusFanouts.delete(deviceId);
+      }
+    } finally {
+      fanout!.resolveReady();
+    }
+  })();
+
+  return fanout;
+}
+
 export function subscribeStatusWeb(
   deviceId: string,
   callback: (payload: string) => void,
-): { remove: () => void } {
-  return subscribeNotificationWeb(
-    deviceId,
-    BLE_UUIDS.BABY_CONTROL_SERVICE,
-    BLE_UUIDS.STATUS_CHARACTERISTIC,
-    (value) => callback(decoder.decode(value)),
-    'startNotifications',
-  );
+): StatusSubscription {
+  const fanout = getOrCreateStatusFanout(deviceId);
+  fanout.callbacks.add(callback);
+  return {
+    ready: fanout.ready,
+    remove: () => {
+      fanout.callbacks.delete(callback);
+      if (fanout.callbacks.size > 0) {
+        return;
+      }
+      // Last subscriber — tear down the shared CCCD.
+      if (statusFanouts.get(deviceId) === fanout) {
+        statusFanouts.delete(deviceId);
+      }
+      detachStatusFanoutChar(fanout);
+    },
+  };
 }
 
 // Shared helper for the two Log Control opcode writes. The characteristic

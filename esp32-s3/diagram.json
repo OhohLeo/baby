@@ -21,6 +21,13 @@
       "attrs": {
         "color": "green"
       }
+    },
+    {
+      "type": "wokwi-rgb-led",
+      "id": "rgb1",
+      "attrs": {
+        "common": "anode"
+      }
     }
   ],
   "connections": [
@@ -33,6 +40,10 @@
     ["sd1:VCC", "esp:3V3.1", "red"],
     ["sd1:GND", "esp:GND.1", "black"],
     ["btn1:1.l", "esp:GND.2", "black"],
-    ["btn1:2.l", "esp:0", "green"]
+    ["btn1:2.l", "esp:0", "green"],
+    ["rgb1:R", "esp:48", "red"],
+    ["rgb1:G", "esp:47", "green"],
+    ["rgb1:B", "esp:21", "blue"],
+    ["rgb1:COM", "esp:3V3.1", "red"]
   ]
 }

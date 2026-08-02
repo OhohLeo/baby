@@ -9,19 +9,37 @@ import M3Card from '@/components/M3Card';
 import InfoRow from '@/components/InfoRow';
 import PermissionBanner from '@/components/PermissionBanner';
 import LogsSection from '@/components/LogsSection';
+import WifiSetup from '@/components/WifiSetup';
+import ProvisioningStrategyPicker from '@/components/ProvisioningStrategyPicker';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { usePermissions } from '@/hooks/use-permissions';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
+import { useNotificationsStore } from '@/stores/notifications-store';
 import { mapIcon } from '@/constants/icons';
+import type { NotifyPayload } from '@/types/notification';
+import { deviceNeedsWifiProvisioning } from '@/utils/wifi-provisioning';
 
 const SettingsScreen = () => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const { devices, selectedDevice, openDevices } = useDevicesPanel();
   const { hasPermissions, requestPermissions } = usePermissions();
+  const push = useNotificationsStore((state) => state.push);
 
   const device = selectedDevice ?? devices[0] ?? null;
+
+  // Device-side TRANSPORT: gates provisioning; SoftAP vs Station is chosen
+  // inside WifiSetup.
+  const needsWifiSetup = device != null && deviceNeedsWifiProvisioning(device);
+
+  const showProvisioningStrategy =
+    device != null &&
+    ((device.ip != null && device.wifiState === 'connected') || device.btState === 'connected');
+
+  const handleNotify = ({ kind, message }: NotifyPayload) => {
+    push(kind, message);
+  };
 
   const openAppSettings = () => {
     if (Platform.OS === 'ios') {
@@ -78,6 +96,23 @@ const SettingsScreen = () => {
           </View>
         </M3Card>
       )}
+
+      {needsWifiSetup && device ? (
+        <>
+          <SectionLabel>{translate('wifi.setUp')}</SectionLabel>
+          <Text style={[styles.wifiHint, { color: t.onSurfaceVar }]}>
+            {translate('wifi.setUpHint')}
+          </Text>
+          <WifiSetup device={device} onNotify={handleNotify} />
+        </>
+      ) : null}
+
+      {showProvisioningStrategy && device ? (
+        <>
+          <SectionLabel>{translate('wifi.provisioningStrategy')}</SectionLabel>
+          <ProvisioningStrategyPicker device={device} />
+        </>
+      ) : null}
 
       {device?.paired ? (
         <>
@@ -145,6 +180,12 @@ const styles = StyleSheet.create({
   },
   sectionCard: {
     marginBottom: 16,
+  },
+  wifiHint: {
+    marginTop: -4,
+    marginBottom: 12,
+    fontSize: 14,
+    lineHeight: 20,
   },
 });
 

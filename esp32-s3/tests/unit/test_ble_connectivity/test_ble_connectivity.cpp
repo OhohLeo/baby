@@ -9,23 +9,59 @@
 #include "BleLogStreaming.h"
 #include "Config.h"
 
-void testParseProvCommand() {
-    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("PROV:MyWiFi,password123");
-    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::PROV, cmd.type);
+void testParseConnectCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CONNECT:MyWiFi:password123");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CONNECT, cmd.type);
     TEST_ASSERT_EQUAL_STRING("MyWiFi", cmd.ssid.c_str());
     TEST_ASSERT_EQUAL_STRING("password123", cmd.password.c_str());
 }
 
-void testParseProvCommandWithSpecialChars() {
-    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("PROV:Network-5G,p@ss!word");
-    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::PROV, cmd.type);
+void testParseConnectCommandWithSpecialChars() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CONNECT:Network-5G:p@ss!word");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CONNECT, cmd.type);
     TEST_ASSERT_EQUAL_STRING("Network-5G", cmd.ssid.c_str());
     TEST_ASSERT_EQUAL_STRING("p@ss!word", cmd.password.c_str());
 }
 
-void testParseStartSoftAPCommand() {
-    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("START_SOFTAP");
-    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::START_SOFTAP, cmd.type);
+void testParseConnectSplitsOnFirstColon() {
+    // NORMATIVE (gatt-profile.yaml lines 43-49): split on the FIRST ":" only.
+    // Passwords may contain ":"; SSIDs may not.
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CONNECT:home:pa:ss");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CONNECT, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("home", cmd.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING("pa:ss", cmd.password.c_str());
+}
+
+void testParseConnectNoPayload() {
+    // `CONNECT:` (no payload) → CONNECT type, empty ssid, empty password.
+    // Parser leaves the empty SSID intact; main.cpp rejects it before
+    // touching the Wi-Fi radio (esp32_spec.md §4.5 / commit 6).
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CONNECT:");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CONNECT, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
+}
+
+void testParseConnectLeadingColon() {
+    // `CONNECT::pw` (idx == 0) → empty ssid, password="pw". Parser keeps
+    // ssid empty; main.cpp's empty-SSID guard rejects it (the empty SSID is
+    // NOT rejected here — the parser only parses).
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CONNECT::pw");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CONNECT, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING("pw", cmd.password.c_str());
+}
+
+void testParseStartApCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("START_AP");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::START_AP, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
+}
+
+void testParseScanWifiCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SCAN_WIFI");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SCAN_WIFI, cmd.type);
     TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
     TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
 }
@@ -51,6 +87,22 @@ void testParseSleepCommand() {
     TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
 }
 
+void testParseStatusCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("STATUS");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::STATUS, cmd.type);
+}
+
+void testParseGetPrefCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("GET_PREF");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::GET_PREF, cmd.type);
+}
+
+void testParseSetPrefCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SET_PREF:scan_first");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SET_PREF, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("scan_first", cmd.value.c_str());
+}
+
 void testParseSleepExactOnly() {
     // The parser uses an exact `input == "SLEEP"` match, mirroring
     // TRANSFER_COMPLETE. Mixed case, trailing whitespace, a trailing
@@ -70,9 +122,9 @@ void testParseUnknownCommand() {
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
 }
 
-void testParseMalformedProvCommand() {
-    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("PROV:");
-    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::PROV, cmd.type);
+void testParseMalformedConnectCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CONNECT:");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CONNECT, cmd.type);
     TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
     TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
 }
@@ -275,15 +327,22 @@ void setup() {
     delay(2000);
 
     UNITY_BEGIN();
-    RUN_TEST(testParseProvCommand);
-    RUN_TEST(testParseProvCommandWithSpecialChars);
-    RUN_TEST(testParseStartSoftAPCommand);
+    RUN_TEST(testParseConnectCommand);
+    RUN_TEST(testParseConnectCommandWithSpecialChars);
+    RUN_TEST(testParseConnectSplitsOnFirstColon);
+    RUN_TEST(testParseConnectNoPayload);
+    RUN_TEST(testParseConnectLeadingColon);
+    RUN_TEST(testParseStartApCommand);
+    RUN_TEST(testParseScanWifiCommand);
     RUN_TEST(testParseHotspotCommand);
     RUN_TEST(testParseTransferCompleteCommand);
     RUN_TEST(testParseSleepCommand);
+    RUN_TEST(testParseStatusCommand);
+    RUN_TEST(testParseGetPrefCommand);
+    RUN_TEST(testParseSetPrefCommand);
     RUN_TEST(testParseSleepExactOnly);
     RUN_TEST(testParseUnknownCommand);
-    RUN_TEST(testParseMalformedProvCommand);
+    RUN_TEST(testParseMalformedConnectCommand);
     RUN_TEST(testParseEmptyString);
     RUN_TEST(testPingMatchesExactCase);
     RUN_TEST(testPingLowercaseIgnored);

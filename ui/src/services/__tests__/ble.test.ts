@@ -132,6 +132,163 @@ describe('ble service: writeSleep', () => {
   });
 });
 
+describe('ble service: wifi provisioning writers', () => {
+  function decodeCall(): string {
+    expect(mocks.__mocks.mockWrite).toHaveBeenCalledTimes(1);
+    expect(mocks.__mocks.mockWrite.mock.calls[0][0]).toBe('device-1');
+    expect(mocks.__mocks.mockWrite.mock.calls[0][1]).toBe(BLE_UUIDS.BABY_CONTROL_SERVICE);
+    expect(mocks.__mocks.mockWrite.mock.calls[0][2]).toBe(BLE_UUIDS.COMMAND_CHARACTERISTIC);
+    return atob(mocks.__mocks.mockWrite.mock.calls[0][3]);
+  }
+
+  beforeEach(() => {
+    mocks.__mocks.mockWrite.mockResolvedValue({});
+  });
+
+  it('scanWifi writes exactly the ASCII SCAN_WIFI opcode', async () => {
+    await ble.scanWifi('device-1');
+    expect(decodeCall()).toBe(BLE_COMMANDS.SCAN_WIFI);
+  });
+
+  it('startAccessPoint writes exactly the 8-byte ASCII START_AP', async () => {
+    await ble.startAccessPoint('device-1');
+    expect(decodeCall()).toBe(BLE_COMMANDS.START_AP);
+  });
+
+  it('connectWifi writes CONNECT:<ssid>:<password> with NO colon escaping', async () => {
+    // The device splits on the first ':' only (gatt-profile.yaml), so a
+    // password containing ':' survives intact and the writer must not escape.
+    await ble.connectWifi('device-1', 'HomeNet', 'pa:ss');
+    expect(decodeCall()).toBe('CONNECT:HomeNet:pa:ss');
+  });
+
+  it('connectWifi with an empty ssid still emits a malformed CONNECT:', async () => {
+    // The device rejects this with WIFI_FAILED before touching the radio
+    // (main.cpp empty-SSID guard). The writer does NOT pre-validate.
+    await ble.connectWifi('device-1', '', 'pw');
+    expect(decodeCall()).toBe('CONNECT::pw');
+  });
+
+  it('queryStatus writes exactly the ASCII STATUS opcode', async () => {
+    await ble.queryStatus('device-1');
+    expect(decodeCall()).toBe(BLE_COMMANDS.STATUS);
+  });
+
+  it('getPref writes exactly the ASCII GET_PREF opcode', async () => {
+    await ble.getPref('device-1');
+    expect(decodeCall()).toBe(BLE_COMMANDS.GET_PREF);
+  });
+
+  it('setPref writes SET_PREF:<value>', async () => {
+    await ble.setPref('device-1', 'scan_first');
+    expect(decodeCall()).toBe('SET_PREF:scan_first');
+  });
+});
+
+describe('ble service: subscribeWifiProvisioning', () => {
+  function emit(base64Value: string) {
+    const callback = mocks.__mocks.mockMonitor.mock.calls[0][3] as (
+      error: unknown,
+      characteristic: { value?: string | null } | null,
+    ) => void;
+    callback(null, { value: base64Value });
+  }
+
+  beforeEach(() => {
+    mocks.__mocks.mockMonitor.mockReturnValue({ remove: jest.fn() });
+  });
+
+  it('decodes a NETWORKS:<csv> payload into the SSID list (split on ",")', () => {
+    const onNetworks = jest.fn();
+    const onReady = jest.fn();
+    const onFailed = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', { onNetworks, onReady, onFailed });
+    emit(btoa('NETWORKS:HomeNet,GuestNet,Baby_APT'));
+    expect(onNetworks).toHaveBeenCalledTimes(1);
+    expect(onNetworks).toHaveBeenCalledWith(['HomeNet', 'GuestNet', 'Baby_APT']);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it('tolerates a truncated NETWORKS tail (no chunk reassembly)', () => {
+    // gatt-profile.yaml: the device emits exactly ONE NETWORKS: notify,
+    // truncated to fit one MTU; the app MUST render the list as-is.
+    const onNetworks = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', {
+      onNetworks,
+      onReady: jest.fn(),
+      onFailed: jest.fn(),
+    });
+    emit(btoa('NETWORKS:OneOnly'));
+    expect(onNetworks).toHaveBeenCalledWith(['OneOnly']);
+  });
+
+  it('decodes an empty NETWORKS: tail to [] (zero networks found)', () => {
+    const onNetworks = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', {
+      onNetworks,
+      onReady: jest.fn(),
+      onFailed: jest.fn(),
+    });
+    emit(btoa('NETWORKS:'));
+    expect(onNetworks).toHaveBeenCalledWith([]);
+  });
+
+  it('forwards WIFI_READY:<ip> slicing on the first ":" so an IPv6 lease survives', () => {
+    const onReady = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', {
+      onNetworks: jest.fn(),
+      onReady,
+      onFailed: jest.fn(),
+    });
+    emit(btoa('WIFI_READY:192.168.4.1'));
+    expect(onReady).toHaveBeenCalledWith('192.168.4.1');
+    emit(btoa('WIFI_READY:fe80::1'));
+    expect(onReady).toHaveBeenLastCalledWith('fe80::1');
+  });
+
+  it('forwards WIFI_FAILED (exact equality) to onFailed', () => {
+    const onFailed = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', {
+      onNetworks: jest.fn(),
+      onReady: jest.fn(),
+      onFailed,
+    });
+    emit(btoa('WIFI_FAILED'));
+    expect(onFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores unrelated Status tokens (PONG, LOG_REFUSED_MTU:200, LINK_READY)', () => {
+    const onNetworks = jest.fn();
+    const onReady = jest.fn();
+    const onFailed = jest.fn();
+    ble.subscribeWifiProvisioning('device-1', { onNetworks, onReady, onFailed });
+    emit(btoa('PONG'));
+    emit(btoa('LOG_REFUSED_MTU:200'));
+    emit(btoa('LINK_READY'));
+    // `CONNECTED:<mode>` is NOT a provisioning token — it stays ignored here
+    // (the success double-notify's first notify is forwarded separately by
+    // `subscribeStatusTokens`).
+    emit(btoa('CONNECTED:STA'));
+    expect(onNetworks).not.toHaveBeenCalled();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it('returns the monitor Subscription whose remove() reverses the subscription', () => {
+    const sub = ble.subscribeWifiProvisioning('device-1', {
+      onNetworks: jest.fn(),
+      onReady: jest.fn(),
+      onFailed: jest.fn(),
+    });
+    expect(sub).toBeDefined();
+    expect(typeof sub.remove).toBe('function');
+    expect(sub.ready).toBeInstanceOf(Promise);
+    sub.remove();
+    expect(mocks.__mocks.mockMonitor.mock.results[0].value.remove).toHaveBeenCalled();
+  });
+});
+
 describe('ble service: subscribeStatusTokens', () => {
   function emit(monitor: jest.Mock, base64Value: string) {
     const callback = monitor.mock.calls[0][3] as (
@@ -153,19 +310,34 @@ describe('ble service: subscribeStatusTokens', () => {
       expect.any(Function),
     );
 
-    // Emit LINK_READY, PONG, GOING_TO_SLEEP, then a non-token CONNECTED:wifi
-    // payload that must stay ignored (feature.md §2 — recognise exactly the
-    // forward set, drop everything else).
+    // Emit LINK_READY, PONG, GOING_TO_SLEEP, then `CONNECTED:STA` (now
+    // forwarded per feature.md §2 double-notify success path — provisioning
+    // traffic counts as proof-of-life for useDeviceBleSession), TRANSPORT: and
+    // PREF: (v2), and a non-token `LOG_REFUSED_MTU:200` that must stay ignored
+    // (feature.md §2 — recognise exactly the forward set, drop everything else).
     emit(mocks.__mocks.mockMonitor, btoa(BLE_PAYLOAD_TOKENS.LINK_READY));
     emit(mocks.__mocks.mockMonitor, btoa(BLE_PAYLOAD_TOKENS.PONG));
     emit(mocks.__mocks.mockMonitor, btoa(BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP));
-    emit(mocks.__mocks.mockMonitor, btoa('CONNECTED:wifi'));
+    emit(mocks.__mocks.mockMonitor, btoa('CONNECTED:STA'));
+    emit(mocks.__mocks.mockMonitor, btoa('TRANSPORT:idle'));
+    emit(mocks.__mocks.mockMonitor, btoa('PREF:rejoin_first'));
+    emit(mocks.__mocks.mockMonitor, btoa('LOG_REFUSED_MTU:200'));
 
-    expect(onToken).toHaveBeenCalledTimes(3);
+    expect(onToken).toHaveBeenCalledTimes(6);
     expect(onToken).toHaveBeenNthCalledWith(1, BLE_PAYLOAD_TOKENS.LINK_READY);
     expect(onToken).toHaveBeenNthCalledWith(2, BLE_PAYLOAD_TOKENS.PONG);
     expect(onToken).toHaveBeenNthCalledWith(3, BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP);
-    expect(onToken).not.toHaveBeenCalledWith('CONNECTED:wifi');
+    expect(onToken).toHaveBeenNthCalledWith(4, 'CONNECTED:STA');
+    expect(onToken).toHaveBeenNthCalledWith(5, 'TRANSPORT:idle');
+    expect(onToken).toHaveBeenNthCalledWith(6, 'PREF:rejoin_first');
+    expect(onToken).not.toHaveBeenCalledWith('LOG_REFUSED_MTU:200');
+  });
+
+  it('returns a StatusSubscription with ready that resolves (native path)', async () => {
+    mocks.__mocks.mockMonitor.mockReturnValue({ remove: jest.fn() });
+    const sub = ble.subscribeStatusTokens('device-1', jest.fn());
+    expect(sub.remove).toBeDefined();
+    await expect(sub.ready).resolves.toBeUndefined();
   });
 
   it('does not forward when monitor reports an error', () => {
@@ -551,6 +723,172 @@ describe('ble service: Web Bluetooth link recovery', () => {
       expect(b).toHaveBeenCalledTimes(1);
       subB.remove();
       expect(fake.device.addEventListener).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Status fanout (web) across unpair → re-pair', () => {
+    useWebPlatform();
+
+    function makeStatusFake() {
+      const disconnectListeners: (() => void)[] = [];
+      const statusListeners: ((ev: Event) => void)[] = [];
+      let dataview: DataView | undefined;
+
+      type StatusCharFake = {
+        uuid: string;
+        readonly value: DataView | undefined;
+        startNotifications: jest.Mock;
+        stopNotifications: jest.Mock;
+        addEventListener: jest.Mock;
+        removeEventListener: jest.Mock;
+        emit: (payload: string) => void;
+      };
+
+      // Explicit type breaks the circular self-reference in start/stopNotifications.
+      const statusChar: StatusCharFake = {
+        uuid: BLE_UUIDS.STATUS_CHARACTERISTIC,
+        get value() {
+          return dataview;
+        },
+        startNotifications: jest.fn(async () => statusChar),
+        stopNotifications: jest.fn(async () => statusChar),
+        addEventListener: jest.fn((_t: string, l: (ev: Event) => void) => {
+          statusListeners.push(l);
+        }),
+        removeEventListener: jest.fn((_t: string, l: (ev: Event) => void) => {
+          const i = statusListeners.indexOf(l);
+          if (i >= 0) {
+            statusListeners.splice(i, 1);
+          }
+        }),
+        emit: (payload: string) => {
+          const bytes = new TextEncoder().encode(payload);
+          dataview = new DataView(bytes.buffer);
+          for (const l of [...statusListeners]) {
+            l({ target: statusChar } as unknown as Event);
+          }
+        },
+      };
+
+      const commandChar = {
+        uuid: BLE_UUIDS.COMMAND_CHARACTERISTIC,
+        writeValueWithResponse: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const babyService = {
+        getCharacteristic: jest.fn(async (uuid: string) => {
+          if (uuid === BLE_UUIDS.STATUS_CHARACTERISTIC) {
+            return statusChar;
+          }
+          if (uuid === BLE_UUIDS.COMMAND_CHARACTERISTIC) {
+            return commandChar;
+          }
+          throw new Error('unknown char ' + uuid);
+        }),
+      };
+
+      const gatt: {
+        connected: boolean;
+        getPrimaryService: jest.Mock;
+        connect: jest.Mock;
+        disconnect: jest.Mock;
+      } = {
+        connected: false,
+        getPrimaryService: jest.fn(async (uuid: string) => {
+          if (!gatt.connected) {
+            throw new Error("Failed to execute 'getPrimaryService': GATT Server is disconnected.");
+          }
+          if (uuid === BLE_UUIDS.BABY_CONTROL_SERVICE) {
+            return babyService;
+          }
+          throw new Error('unknown service ' + uuid);
+        }),
+        connect: jest.fn(async () => {
+          gatt.connected = true;
+          return gatt;
+        }),
+        disconnect: jest.fn(() => {
+          gatt.connected = false;
+          disconnectListeners.forEach((l) => l());
+        }),
+      };
+
+      const device = {
+        id: 'web-device-1',
+        name: 'baby',
+        gatt,
+        addEventListener: jest.fn((_type: string, listener: () => void) => {
+          disconnectListeners.push(listener);
+        }),
+      };
+
+      return { device, gatt, statusChar, commandChar };
+    }
+
+    async function pickStatusDevice(fake: ReturnType<typeof makeStatusFake>) {
+      (globalThis as unknown as { navigator: unknown }).navigator = {
+        bluetooth: { requestDevice: jest.fn().mockResolvedValue(fake.device) },
+      };
+      await ble.startScanWeb(jest.fn());
+    }
+
+    it('re-arms Status CCCD after disconnect so NETWORKS: reaches WifiSetup again', async () => {
+      // Regression: unpair left the Status fanout Map entry with an
+      // already-resolved `ready` bound to a dead characteristic. Re-pair
+      // awaited that stale ready, wrote SCAN_WIFI, and never received
+      // NETWORKS: (firmware still logged the notify).
+      const fake = makeStatusFake();
+      await pickStatusDevice(fake);
+      await ble.connectWeb('web-device-1');
+
+      const first = jest.fn();
+      const sub1 = ble.subscribeStatusWeb('web-device-1', first);
+      await sub1.ready;
+      expect(fake.statusChar.startNotifications).toHaveBeenCalledTimes(1);
+
+      fake.statusChar.emit('NETWORKS:HomeNet,GuestNet');
+      expect(first).toHaveBeenCalledWith('NETWORKS:HomeNet,GuestNet');
+
+      // User Disconnect — tears GATT and must invalidate the Status fanout.
+      await ble.disconnectWeb('web-device-1');
+      sub1.remove();
+
+      // Re-pair and subscribe again (WifiSetup remount after btState connected).
+      await ble.connectWeb('web-device-1');
+      const second = jest.fn();
+      const sub2 = ble.subscribeStatusWeb('web-device-1', second);
+      await sub2.ready;
+
+      expect(fake.statusChar.startNotifications).toHaveBeenCalledTimes(2);
+      fake.statusChar.emit('NETWORKS:AfterRePair');
+      expect(second).toHaveBeenCalledWith('NETWORKS:AfterRePair');
+      expect(first).toHaveBeenCalledTimes(1);
+
+      sub2.remove();
+    });
+
+    it('does not reuse a zombie fanout when CCCD arm raced a dead link', async () => {
+      // If the first arm attempt ran while GATT was down, ready used to resolve
+      // with char=null while the Map entry stayed — every later subscribe
+      // reused that dead fanout and never called startNotifications.
+      const fake = makeStatusFake();
+      await pickStatusDevice(fake);
+      // Do NOT connect — subscribe while the link is down.
+      const dead = jest.fn();
+      const subDead = ble.subscribeStatusWeb('web-device-1', dead);
+      await subDead.ready;
+      expect(fake.statusChar.startNotifications).not.toHaveBeenCalled();
+      subDead.remove();
+
+      await ble.connectWeb('web-device-1');
+      const live = jest.fn();
+      const subLive = ble.subscribeStatusWeb('web-device-1', live);
+      await subLive.ready;
+
+      expect(fake.statusChar.startNotifications).toHaveBeenCalledTimes(1);
+      fake.statusChar.emit('NETWORKS:Recovered');
+      expect(live).toHaveBeenCalledWith('NETWORKS:Recovered');
+      subLive.remove();
     });
   });
 });

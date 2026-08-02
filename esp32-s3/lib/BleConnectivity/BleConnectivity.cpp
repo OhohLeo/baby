@@ -2,6 +2,7 @@
 #include "BleLogStreaming.h"
 #include "Config.h"
 #include "Logger.h"
+#include "RgbLed.h"
 
 #include <NimBLEDevice.h>
 
@@ -12,6 +13,7 @@ static NimBLECharacteristic* pLogControlChar = nullptr;
 static NimBLECharacteristic* pLogStreamChar = nullptr;
 static bleConnectivity::CommandCallback commandCallback = nullptr;
 static bleConnectivity::ActivityCallback activityCallback = nullptr;
+static bleConnectivity::DisconnectCallback disconnectCallback = nullptr;
 
 volatile bool linkReadyEmitted = false;
 
@@ -31,6 +33,12 @@ class CommandCallbackHandler : public NimBLECharacteristicCallbacks {
             // but it must NOT reach commandCallback, whose app-level handling
             // promotes LongPressWindow → PhotoWake. Hence a dedicated hook
             // rather than falling through to the command path.
+            //
+            // PING also short-circuits before handleBleCommand, so its LED
+            // flash is emitted here (non-PING commands flash once via
+            // handleBleCommand's entry hook). One flash per write — matches
+            // esp32_spec.md §6 ("rgb: command flash exactly once per write").
+            rgbLed::flashCommand();
             if (activityCallback) {
                 activityCallback();
             }
@@ -70,6 +78,7 @@ static LogControlCallbackHandler logControlHandler;
 
 class ServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo) override {
+        rgbLed::onBleConnected();  // LED → solid blue (esp32_spec.md §4.5.5)
         linkReadyEmitted = false;
         // Capture the post-connect peer MTU. The MTU exchange that finalizes the
         // negotiated value arrives later (onMTUChange below); caching here too
@@ -118,10 +127,18 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         // aggressive; logging the code makes that diagnosable on-serial.
         LOG_INFO(TAG_BLE, "Central disconnected, reason=0x%04x, resuming advertising",
                  static_cast<unsigned int>(reason));
+        // Ask main to drop Wi-Fi / HTTP / mDNS on the loop task — do not call
+        // wifiManager from the NimBLE host (stack + re-entrancy). Advertising
+        // resumes so the app can reconnect; only the departed session's LAN
+        // path is torn down.
+        if (disconnectCallback) {
+            disconnectCallback();
+        }
         NimBLEDevice::getAdvertising()->start();
         // Keep isAdvertising() honest: this path restarts the advertiser
         // without going through bleConnectivity::startAdvertising().
         advertising = true;
+        rgbLed::onBleDisconnected();  // LED → back to advertising blink (§4.5.5)
     }
 };
 
@@ -270,8 +287,11 @@ void startAdvertising() {
         // Android phones but causes Chrome on Linux to complete gatt.connect()
         // and then drop the link within ~30 ms — before getPrimaryService —
         // which surfaces in the app as "GATT Server is disconnected".
-        // 0x18–0x28 = 30–50 ms (1.25 ms units).
-        pAdvertising->setPreferredParams(0x18, 0x28);
+        // 0x18–0x28 (30–50 ms) fixed Chrome, but left so little RF for Wi-Fi
+        // that STA could DHCP yet fail ARP/HTTP while BLE stayed up. Values
+        // come from cfg::BLE_CONN_INTERVAL_* (80–160 ms).
+        pAdvertising->setPreferredParams(cfg::BLE_CONN_INTERVAL_MIN,
+                                         cfg::BLE_CONN_INTERVAL_MAX);
         // NimBLE 2.x no longer advertises the device name by default; set it
         // explicitly so the app still sees "baby" in scan results (mirrors
         // Bluedroid, which auto-advertised the init() name).
@@ -303,12 +323,63 @@ void notifyConnected(const String& mode) {
     notifyStatus("CONNECTED:" + mode);
 }
 
-void notifyErrorWifi() {
-    notifyStatus("ERROR_WIFI");
+void notifyWifiFailed() {
+    notifyStatus(cfg::BLE_PAYLOAD_WIFI_FAILED);
 }
 
-void notifyIpReady(const String& ip) {
-    notifyStatus("IP_READY:" + ip);
+void notifyWifiReady(const String& ip) {
+    notifyStatus(String(cfg::BLE_PAYLOAD_WIFI_READY) + ":" + ip);
+}
+
+void notifyNetworks(const String& csv) {
+    // An empty `csv` produces the literal `"NETWORKS:"` (zero-networks
+    // sentinel per gatt-profile.yaml lines 87-88 / feature.md §2) — no
+    // special-case branch needed; the concatenation already yields it.
+    notifyStatus(String(cfg::BLE_PAYLOAD_NETWORKS) + ":" + csv);
+}
+
+void notifyTransport(const String& kind) {
+    notifyStatus(String(cfg::BLE_PAYLOAD_TRANSPORT) + ":" + kind);
+}
+
+void notifyPref(const String& value) {
+    notifyStatus(String(cfg::BLE_PAYLOAD_PREF) + ":" + value);
+}
+
+void onWifiUp() {
+    if (pServer == nullptr) {
+        return;
+    }
+    const uint8_t n = pServer->getConnectedCount();
+    if (n == 0) {
+        return;
+    }
+    for (uint8_t i = 0; i < n; ++i) {
+        NimBLEConnInfo info = pServer->getPeerInfo(i);
+        const uint16_t handle = info.getConnHandle();
+        pServer->updateConnParams(handle,
+                                  cfg::BLE_CONN_INTERVAL_MIN,
+                                  cfg::BLE_CONN_INTERVAL_MAX,
+                                  0 /*latency*/,
+                                  cfg::BLE_CONN_SUPERVISION_TIMEOUT);
+        LOG_INFO(TAG_BLE,
+                 "Renegotiated BLE conn_handle=%u for Wi-Fi coex (%u-%u)",
+                 static_cast<unsigned int>(handle),
+                 static_cast<unsigned int>(cfg::BLE_CONN_INTERVAL_MIN),
+                 static_cast<unsigned int>(cfg::BLE_CONN_INTERVAL_MAX));
+    }
+}
+
+size_t maxNotifyPayload() {
+    // `min(negotiatedMTU, 512) - 3` with the 23-BLE-ATT-default floor. The
+    // cached MTU is maintained by `bleLogStreaming::onNegotiatedMtu`
+    // (fed from onConnect / onMTUChange). Returns `size_t` so budget
+    // arithmetic in `main.cpp`'s `SCAN_WIFI` case stays unsigned.
+    uint16_t mtu = bleLogStreaming::getNegotiatedMtu();
+    uint16_t clamped = (mtu < 23u) ? 23u : (mtu > cfg::BLE_MTU_TARGET
+                                                ? cfg::BLE_MTU_TARGET
+                                                : mtu);
+    return static_cast<size_t>(clamped) - 3u;
 }
 
 NimBLECharacteristic* getCommandCharacteristic() {
@@ -317,6 +388,14 @@ NimBLECharacteristic* getCommandCharacteristic() {
 
 void setActivityCallback(ActivityCallback callback) {
     activityCallback = callback;
+}
+
+void setDisconnectCallback(DisconnectCallback callback) {
+    disconnectCallback = callback;
+}
+
+bool isCentralConnected() {
+    return pServer != nullptr && pServer->getConnectedCount() > 0;
 }
 
 void setCommandCallback(CommandCallback callback) {

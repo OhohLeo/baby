@@ -1,0 +1,27 @@
+# The app asks for Bluetooth before it can discover anything.
+#
+# On Android, `usePermissions` checks BLUETOOTH_SCAN + ACCESS_FINE_LOCATION on
+# mount; until both are granted, SettingsScreen renders the PermissionBanner
+# with "Grant" and "Open Settings" actions. app.json declares the three runtime
+# permissions so "Grant" reaches the real system dialog — without them
+# requestMultiple() would resolve denied and the banner would never clear.
+#
+# The flow deliberately stops before tapping "Grant": the system permission
+# dialog's button labels are OEM- and locale-dependent, which would make the
+# assertion non-deterministic across devices. What we cover here is that the
+# app asks, and offers both ways to answer.
+#
+# Runs after a fresh install (permissions still ungranted). If the app has
+# already been granted Bluetooth on this device, revoke it first:
+#   adb shell pm revoke com.anonymous.ui android.permission.BLUETOOTH_SCAN
+#   adb shell pm revoke com.anonymous.ui android.permission.ACCESS_FINE_LOCATION
+# Do NOT use clearState — it wipes the per-app locale pin set by tests.sh.
+appId: com.anonymous.ui
+---
+- launchApp
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 15000
+- assertVisible: 'Bluetooth and location permissions are required to discover and connect to devices.'
+- assertVisible: 'Grant'
+- assertVisible: 'Open Settings'

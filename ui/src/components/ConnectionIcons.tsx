@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, StyleSheet, Animated } from 'react-native';
+import { View, StyleSheet, Animated, ActivityIndicator } from 'react-native';
 import { Icon } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
@@ -8,27 +8,68 @@ import { ConnectionState } from '@/types/device';
 
 type ConnectionIconsProps = {
   btState: ConnectionState;
-  /** @deprecated Wi-Fi icon is hidden for now; kept so callers compile unchanged. */
+  /** `'connected'` (green) or `'error'` (red) shows a Wi-Fi glyph beside BT. */
   wifiState?: ConnectionState;
-  /** @deprecated Icon colour is driven by `btState` only. */
-  paired?: boolean;
+  /** Green spinner to the right of Wi-Fi while HTTP timeout retries are in flight. */
+  httpRetrying?: boolean;
   size?: number;
   gap?: number;
 };
 
 const BLINK_HALF_MS = 500;
 
+function WifiGlyphs({
+  showWifi,
+  wifiColor,
+  wifiLabel,
+  httpRetrying,
+  retryLabel,
+  size,
+  gap,
+  primary,
+}: {
+  showWifi: boolean;
+  wifiColor: string;
+  wifiLabel: string;
+  httpRetrying: boolean;
+  retryLabel: string;
+  size: number;
+  gap: number;
+  primary: string;
+}) {
+  if (!showWifi && !httpRetrying) {
+    return null;
+  }
+  return (
+    <View style={[styles.row, { gap }]}>
+      {showWifi ? (
+        <View accessibilityLabel={wifiLabel} style={styles.iconWrap}>
+          <Icon source={mapIcon('wifi')} size={size} color={wifiColor} />
+        </View>
+      ) : null}
+      {httpRetrying ? (
+        <View accessibilityLabel={retryLabel} style={styles.iconWrap}>
+          <ActivityIndicator size={Math.max(12, size - 4)} color={primary} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /**
- * Bluetooth connection iconography:
- *  - connecting — theme bluetooth blue, 1 s opacity blink;
- *  - connected  — solid bluetooth blue;
- *  - error      — theme error red;
- *  - sleeping   — `sleep` (moon) glyph, muted surface colour, "Sleeping (deep
- *    sleep)" a11y label (feature: BLE heartbeat & deep-sleep status);
- *  - disconnected — empty slot of the same size (no layout shift).
- * Wi-Fi icon is intentionally not rendered for now.
+ * Connection iconography:
+ *  - Bluetooth: connecting (blink) / connected / error / sleeping / disconnected;
+ *  - Wi-Fi: shown when the device has associated (`WIFI_READY` → green
+ *    `connected`) or host HTTP is failing while still associated (red `error`);
+ *  - HTTP retry: green spinner to the right of Wi-Fi during timeout retries.
  */
-const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ btState, size = 20 }) => {
+const ConnectionIcons: React.FC<ConnectionIconsProps> = ({
+  btState,
+  wifiState,
+  httpRetrying = false,
+  size = 20,
+  gap = 4,
+}) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const [opacity] = useState(() => new Animated.Value(1));
@@ -62,22 +103,47 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ btState, size = 20 })
     };
   }, [btState, opacity]);
 
-  if (btState === 'disconnected') {
+  const showWifi = wifiState === 'connected' || wifiState === 'error';
+  const wifiColor = wifiState === 'error' ? t.error : t.primary;
+  const wifiStateLabel =
+    wifiState === 'error' ? translate('common.error') : translate('common.connected');
+  const wifiLabel = `${translate('common.wifi')} ${wifiStateLabel}`;
+  const retryLabel = translate('common.retrying');
+
+  const wifiBlock = (
+    <WifiGlyphs
+      showWifi={showWifi}
+      wifiColor={wifiColor}
+      wifiLabel={wifiLabel}
+      httpRetrying={httpRetrying}
+      retryLabel={retryLabel}
+      size={size}
+      gap={gap}
+      primary={t.primary}
+    />
+  );
+
+  if (btState === 'disconnected' && !showWifi && !httpRetrying) {
     return <View style={{ width: size, height: size }} />;
   }
 
   if (btState === 'sleeping') {
-    // §4 (Device-tile icon) — replace the Bluetooth glyph with the `sleep`
-    // (moon) glyph when the device entered Deep Sleep. Same size×size slot as
-    // the connected icon so no layout shift; same `styles.row` + `styles.iconWrap`
-    // accelerators the connected branch uses, so the a11y label has the same
-    // surface area as the connecting/connected/error images.
     const sleepLabel = translate('common.sleeping');
     return (
-      <View style={styles.row}>
+      <View style={[styles.row, { gap }]}>
         <View accessibilityLabel={sleepLabel} style={styles.iconWrap}>
           <Icon source={mapIcon('sleep')} size={size} color={t.onSurfaceVar} />
         </View>
+        {wifiBlock}
+      </View>
+    );
+  }
+
+  if (btState === 'disconnected' && (showWifi || httpRetrying)) {
+    return (
+      <View style={[styles.row, { gap }]}>
+        <View style={{ width: size, height: size }} />
+        {wifiBlock}
       </View>
     );
   }
@@ -93,10 +159,11 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ btState, size = 20 })
   const btLabel = `${translate('common.bluetooth')} ${stateLabel}`;
 
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, { gap }]}>
       <Animated.View accessibilityLabel={btLabel} style={[styles.iconWrap, { opacity }]}>
         <Icon source={mapIcon('bluetooth')} size={size} color={color} />
       </Animated.View>
+      {wifiBlock}
     </View>
   );
 };

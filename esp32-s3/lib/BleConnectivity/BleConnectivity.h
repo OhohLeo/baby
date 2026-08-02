@@ -18,8 +18,26 @@ void stopAdvertising();
 bool isAdvertising();
 void notifyStatus(const String& payload);
 void notifyConnected(const String& mode);
-void notifyErrorWifi();
-void notifyIpReady(const String& ip);
+void notifyWifiFailed();
+void notifyWifiReady(const String& ip);
+// Wi-Fi scan result — emits `NETWORKS:<csv>` on the Status characteristic.
+// An empty `csv` produces the literal `"NETWORKS:"` (zero-networks sentinel
+// per gatt-profile.yaml lines 87-88 / feature.md §2).
+void notifyNetworks(const String& csv);
+// TRANSPORT:<kind> — reply to STATUS (non-mutating).
+void notifyTransport(const String& kind);
+// PREF:<value> — reply to GET_PREF / echo for SET_PREF.
+void notifyPref(const String& value);
+// After Wi-Fi STA/AP is up: renegotiate any live BLE connection toward the
+// longer interval range in Config.h so ARP/HTTP get RF time alongside GATT.
+void onWifiUp();
+// Byte budget for ONE notification: `clamp(negotiatedMTU, 23u, 512u) - 3`.
+// The negotiated MTU is the cached value maintained by
+// `bleLogStreaming::onNegotiatedMtu` (fed from onConnect / onMTUChange). The
+// 23 floor is the BLE ATT default MTU; the 512 cap mirrors
+// `cfg::BLE_MTU_TARGET`. The `-3` accounts for the ATT header (signed by the
+// contract — gatt-profile.yaml line 17).
+size_t maxNotifyPayload();
 NimBLECharacteristic* getCommandCharacteristic();
 
 using CommandCallback = void (*)(const String& command);
@@ -31,6 +49,15 @@ void setCommandCallback(CommandCallback callback);
 // of a real command (see the PING branch in CommandCallbackHandler::onWrite).
 using ActivityCallback = void (*)();
 void setActivityCallback(ActivityCallback callback);
+
+// Invoked from ServerCallbacks::onDisconnect after log-stream teardown and
+// before advertising resumes. Owner should only set a flag — heavy Wi-Fi /
+// HTTP / mDNS teardown runs on loop() (same rule as ShutdownRequest).
+using DisconnectCallback = void (*)();
+void setDisconnectCallback(DisconnectCallback callback);
+
+// True while at least one GATT central is connected (NimBLE peer count > 0).
+bool isCentralConnected();
 
 void emitLinkReady();
 bool isLinkReadyEmitted();

@@ -17,6 +17,7 @@ const fr: TranslationDictionary = {
     connected: 'Connecté',
     disconnected: 'Déconnecté',
     connecting: 'Connexion',
+    retrying: 'Nouvelle tentative',
     error: 'Erreur',
     paired: 'Appairé',
     present: 'Présent',
@@ -71,11 +72,34 @@ const fr: TranslationDictionary = {
     viewLabel: 'Vue des journaux pour {{name}}',
   },
   wifi: {
+    setUp: 'Configurer le Wi-Fi',
+    setUpHint:
+      'Choisissez un réseau pour cet appareil, ou utilisez le point d’accès de l’appareil en secours.',
     connected: 'Connecté',
+    connectedWithIp: 'Connecté · {{name}} · {{ip}}',
+    reachabilityFailed: 'Wi-Fi actif mais injoignable · {{name}} · {{ip}}',
     ipAddress: 'Adresse IP',
     credentials: 'Identifiants Wi-Fi',
     network: 'Réseau (SSID)',
     password: 'Mot de passe',
+    showPassword: 'Afficher le mot de passe',
+    hidePassword: 'Masquer le mot de passe',
+    scanning: 'Recherche des réseaux à proximité…',
+    selectNetwork: 'Sélectionner un réseau',
+    noNetworks: 'Aucun réseau trouvé',
+    connecting: 'Connexion…',
+    failed: 'Échec de la connexion Wi-Fi',
+    startingHotspot: 'Démarrage du point d’accès…',
+    useHotspot: 'Utiliser le point d’accès',
+    hotspotInstructions:
+      'Rejoignez le point d’accès de l’appareil sur votre téléphone, puis revenez ici. SSID et mot de passe ci-dessous.',
+    hotspotReachabilityHint:
+      'L’adresse IP (192.168.4.1) n’est joignable qu’après avoir rejoint le hotspot baby — un ping depuis un autre réseau échouera.',
+    provisioningStrategy: 'Politique Wi-Fi au démarrage',
+    provisioningStrategyHint:
+      'Choisissez le comportement au démarrage : rejoindre le dernier réseau, ou scanner d’abord.',
+    rejoinFirst: 'Rejoindre',
+    scanFirst: 'Scanner',
   },
   devicesSheet: {
     title: 'Appareils',

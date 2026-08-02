@@ -17,8 +17,10 @@ import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { createShadow } from '@/utils/shadow';
+import { deviceNeedsWifiProvisioning } from '@/utils/wifi-provisioning';
 import DevicesList from './DevicesList';
 import DevicesAdd from './DevicesAdd';
+import WifiSetup from './WifiSetup';
 
 type DevicesSheetProps = {
   visible: boolean;
@@ -58,6 +60,9 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     handleClose();
   };
 
+  // First BLE device that still needs Wi-Fi provisioning.
+  const provisioningDevice = devices.find(deviceNeedsWifiProvisioning);
+
   if (!visible) {
     return null;
   }
@@ -73,7 +78,13 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
       onRequestClose={handleClose}
     >
       <View style={styles.overlay}>
-        <Pressable style={[styles.scrim, { backgroundColor: t.scrim }]} onPress={handleClose} />
+        {/* The scrim is the only way to dismiss the sheet — label it so the tap
+            target is reachable by assistive tech (and by E2E selectors). */}
+        <Pressable
+          style={[styles.scrim, { backgroundColor: t.scrim }]}
+          onPress={handleClose}
+          accessibilityLabel={translate('nav.closeDevices')}
+        />
         <View
           style={[
             styles.sheet,
@@ -111,7 +122,12 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
             keyboardShouldPersistTaps="handled"
           >
             {effectiveView === 'list' && (
-              <DevicesList onSelect={handleSelect} onNotify={handleNotify} />
+              <>
+                {provisioningDevice && (
+                  <WifiSetup device={provisioningDevice} onNotify={handleNotify} />
+                )}
+                <DevicesList onSelect={handleSelect} onNotify={handleNotify} />
+              </>
             )}
             {effectiveView === 'add' && <DevicesAdd onDone={handleBack} onNotify={handleNotify} />}
           </ScrollView>

@@ -1,29 +1,5 @@
-import { test, expect, Page } from '@playwright/test';
-
-// Opens the Devices sheet and waits until it is actually mounted. The sheet is a
-// react-native Modal rendered over the Settings screen; asserting on a
-// sheet-only control ("Add device" — the + button in the header) avoids false
-// positives from text that also exists on the screen behind the modal.
-//
-// The click is retried: the Expo web dev bundle can finish painting (so the
-// button is visible) a moment before it finishes hydrating (so onPress is
-// wired), which drops the first tap under load. Re-tapping until the sheet
-// appears makes the open deterministic.
-async function openDevicesSheet(page: Page) {
-  await expect(async () => {
-    await page.getByLabel('Open devices').click();
-    await expect(page.getByLabel('Add device')).toBeVisible({ timeout: 2000 });
-  }).toPass({ timeout: 15000 });
-}
-
-// The sheet opens in "Your devices" (list) view. The Wi-Fi/Bluetooth segments
-// and manual entry live in the "Add new devices" view, revealed by tapping the
-// header "+" button (labelled "Add device").
-async function openAddView(page: Page) {
-  await openDevicesSheet(page);
-  await page.getByLabel('Add device').click();
-  await expect(page.getByLabel('Wi-Fi')).toBeVisible({ timeout: 5000 });
-}
+import { test, expect } from '@playwright/test';
+import { openAddView, openNotifications, wifiTab } from './helpers/devices-sheet';
 
 test.describe('Device Connectivity E2E', () => {
   test.beforeEach(async ({ page }) => {
@@ -31,44 +7,55 @@ test.describe('Device Connectivity E2E', () => {
     await expect(page.getByLabel('Settings').getByText('Settings')).toBeVisible({ timeout: 15000 });
   });
 
-  test('Devices sheet opens in list view with add button', async ({ page }) => {
-    await openDevicesSheet(page);
-    await expect(page.getByLabel('Add device')).toBeVisible();
+  test('sheet opens straight into the add view when no device is remembered', async ({ page }) => {
+    await openAddView(page);
+    await expect(page.getByText('Add new devices')).toBeVisible();
+    await expect(
+      page.getByText('Select Wi-Fi or Bluetooth to discover nearby devices.'),
+    ).toBeVisible();
+    // An empty list has no list view to go back to, so the header carries
+    // neither the "+" nor the "Back" button.
+    await expect(page.getByLabel('Add device')).toHaveCount(0);
+    await expect(page.getByLabel('Back')).toHaveCount(0);
   });
 
   test('Wi-Fi tab shows HTTP target address input', async ({ page }) => {
     await openAddView(page);
-    await page.getByLabel('Wi-Fi').click();
+    await wifiTab(page).click();
     await expect(page.getByLabel('HTTP target address')).toBeVisible();
+    // The manual-entry submit is now the only "Add device" control on screen.
     await expect(page.getByLabel('Add device')).toBeVisible();
   });
 
   test('Add button is disabled when input is empty', async ({ page }) => {
     await openAddView(page);
-    await page.getByLabel('Wi-Fi').click();
+    await wifiTab(page).click();
     await expect(page.getByLabel('Add device')).toHaveCSS('opacity', '0.5');
   });
 
   test('entering unreachable address shows connection failed', async ({ page }) => {
     await openAddView(page);
-    await page.getByLabel('Wi-Fi').click();
+    await wifiTab(page).click();
     await page.getByLabel('HTTP target address').fill('192.168.1.100');
     await expect(page.getByLabel('Add device')).toHaveCSS('opacity', '1');
     await page.getByLabel('Add device').click();
-    await expect(page.getByText(/Connection failed/)).toBeVisible({ timeout: 10000 });
+    // A failed add keeps the sheet open on the add view; the failure is reported
+    // through the notification center, which sits behind the sheet.
+    await openNotifications(page);
+    await expect(page.getByText(/Connection failed/).first()).toBeVisible({ timeout: 10000 });
   });
 
   test('connects to ESP32 device via Wi-Fi HTTP', async ({ page }) => {
     await openAddView(page);
-    await page.getByLabel('Wi-Fi').click();
+    await wifiTab(page).click();
     await page.getByLabel('HTTP target address').fill('http://prism:4010');
     await expect(page.getByLabel('Add device')).toHaveCSS('opacity', '1');
     await page.getByLabel('Add device').click();
-    // After adding the device, the sheet closes and the Settings device card
-    // shows the remembered device. Wi-Fi status icons are hidden for now;
-    // assert the device identity appears on the selected-device card.
-    await expect(page.getByText('prism:4010').or(page.getByText('prism'))).toBeVisible({
-      timeout: 10000,
-    });
+    // The sheet stays open and flips back to the list view now that a device is
+    // remembered, so the header regains its "+" and "Back" affordances.
+    await expect(page.getByText('Your devices')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByLabel('Add device')).toBeVisible();
+    // The host also renders on the Settings device card behind the sheet.
+    await expect(page.getByText('prism:4010').first()).toBeVisible();
   });
 });

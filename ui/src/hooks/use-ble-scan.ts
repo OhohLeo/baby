@@ -24,7 +24,7 @@ export function useBleScan() {
       return;
     }
 
-    ble.startScan((device) => {
+    const found = ble.startScan((device) => {
       setDevices((prev) => {
         if (prev.find((d) => d.id === device.id)) {
           return prev;
@@ -32,6 +32,15 @@ export function useBleScan() {
         return [...prev, device];
       });
     });
+
+    // Web Bluetooth has no continuous scan: `requestDevice` resolves once the
+    // user picks (or cancels) in the chooser, and that is the whole scan. Leave
+    // `scanning` true there and the "{{count}} found" header and the Rescan
+    // affordance — the only way to reopen the chooser — never appear. Native
+    // scans really do run until `stopScan`, so only settle on web.
+    if (Platform.OS === 'web') {
+      void found.finally(() => setScanning(false));
+    }
   };
 
   const stopScan = () => {

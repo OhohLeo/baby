@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import { bluetoothTab, closeSheet, openAddView, wifiTab } from './helpers/devices-sheet';
 
 /**
  * E2E tests for i18n language switching (LocaleToggle).
@@ -151,13 +152,13 @@ test.describe('i18n Locale Switching E2E', () => {
     await expect(page.getByText('Selected device', { exact: true })).not.toBeVisible();
     await expect(page.getByText('About', { exact: true })).not.toBeVisible();
     await expect(page.getByText('App version', { exact: true })).not.toBeVisible();
-    await expect(page.getByText('BLE discovery · Wi-Fi link')).not.toBeVisible();
+    await expect(page.getByText('No device selected', { exact: true })).not.toBeVisible();
 
     // Every French replacement should be present.
     await expect(page.getByText('Appareil sélectionné', { exact: true })).toBeVisible();
     await expect(page.getByText('À propos', { exact: true })).toBeVisible();
     await expect(page.getByText("Version de l'application", { exact: true })).toBeVisible();
-    await expect(page.getByText('Découverte BLE · Liaison Wi-Fi')).toBeVisible();
+    await expect(page.getByText('Aucun appareil sélectionné', { exact: true })).toBeVisible();
   });
 
   // ─── 4. Translation content validation ─────────────────────────────────────
@@ -206,25 +207,43 @@ test.describe('i18n Locale Switching E2E', () => {
     await expect(page.getByText('Selected device', { exact: true })).not.toBeVisible();
   });
 
-  test('translation: transport value changes locale', async ({ page }) => {
-    await expect(page.getByText('BLE discovery · Wi-Fi link')).toBeVisible();
+  // A full sentence, so it catches interpolation/wrapping regressions that the
+  // one-word labels above would not. (It replaced the "Transport" InfoRow, which
+  // the Settings screen no longer renders.)
+  test('translation: empty-state hint changes locale', async ({ page }) => {
+    await expect(
+      page.getByText('Open Devices from the sidebar to add or select equipment.'),
+    ).toBeVisible();
 
     await switchLocale(page, 'en');
 
-    await expect(page.getByText('Découverte BLE · Liaison Wi-Fi')).toBeVisible({
-      timeout: 5000,
-    });
-    await expect(page.getByText('BLE discovery · Wi-Fi link')).not.toBeVisible();
+    await expect(
+      page.getByText(
+        'Ouvrez Appareils depuis la barre latérale pour ajouter ou sélectionner un équipement.',
+      ),
+    ).toBeVisible({ timeout: 5000 });
+    await expect(
+      page.getByText('Open Devices from the sidebar to add or select equipment.'),
+    ).not.toBeVisible();
   });
 
   test('translation: strings identical in both locales remain stable', async ({ page }) => {
-    // "Transport" is the same in en and fr.
-    // It should be visible before AND after the locale switch.
-    await expect(page.getByText('Transport', { exact: true })).toBeVisible();
+    // "Wi-Fi" and "Bluetooth" are spelled the same in en and fr, so the segment
+    // tabs must survive the switch untouched. They live in the Devices sheet,
+    // and the LocaleToggle sits behind that modal — so close it before toggling.
+    await openAddView(page, 'en');
+    await expect(wifiTab(page)).toBeVisible();
+    await expect(bluetoothTab(page)).toBeVisible();
+    await closeSheet(page, 'en');
 
     await switchLocale(page, 'en');
+    await expect(page.getByText('Paramètres', { exact: true }).first()).toBeVisible({
+      timeout: 5000,
+    });
 
-    await expect(page.getByText('Transport', { exact: true })).toBeVisible({ timeout: 5000 });
+    await openAddView(page, 'fr');
+    await expect(wifiTab(page)).toBeVisible();
+    await expect(bluetoothTab(page)).toBeVisible();
   });
 
   // ─── 5. NavRail accessibility labels update with locale ────────────────────

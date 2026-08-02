@@ -1,14 +1,17 @@
-# Open the Devices sheet (list view), switch to the Add new devices view,
-# pick the Wi-Fi tab, and confirm the manual HTTP entry (address field + add
-# button) is shown.
+# Open the Devices sheet, pick the Wi-Fi tab, and confirm the manual HTTP entry
+# (address field + add button) is shown.
+#
+# On a fresh install nothing is remembered, and the sheet skips its list view to
+# mount straight in "Add new devices" (DevicesSheet: `effectiveView =
+# devices.length === 0 ? 'add' : view`). There is therefore no "Your devices"
+# title and no header "+" to tap on the way in.
+#
 # Selectors match accessibilityLabels (Android contentDescription):
-#   "Devices"            - NavRail button that opens the sheet (list view)
-#   "Your devices"       - sheet title in list view (open sentinel)
-#   "Add device" (#1)    - header "+" button that switches to the add view
-#   "Add new devices"    - sheet title in add view (switch sentinel)
+#   "Devices"            - NavRail button that opens the sheet
+#   "Add new devices"    - sheet title in the add view (open sentinel)
 #   "Wi-Fi"              - Wi-Fi/network segment tab
 #   "HTTP target address"- manual-entry text field
-#   "Add device" (#2)    - manual-entry add button (header is now "Back")
+#   "Add device"         - manual-entry add button
 # Do NOT use clearState — it wipes the per-app locale pin (set by tests.sh)
 # which makes subsequent flows render in the device's system locale.
 appId: com.anonymous.ui
@@ -18,11 +21,6 @@ appId: com.anonymous.ui
     visible: 'Settings'
     timeout: 15000
 - tapOn: 'Devices'
-- extendedWaitUntil:
-    visible: 'Your devices'
-    timeout: 10000
-- waitForAnimationToEnd
-- tapOn: 'Add device'
 - extendedWaitUntil:
     visible: 'Add new devices'
     timeout: 10000

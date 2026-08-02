@@ -1,12 +1,12 @@
 # App launches and renders the Settings screen (no device connected).
-# The "Bluetooth" and "Wi-Fi" sections only render once a device is connected
-# (SettingsScreen renders them conditionally), so on a fresh device-less
-# install we assert the sections that are always present.
+# The "Bluetooth" and "Wi-Fi" detail rows live inside the DeviceCard, which only
+# renders once a device is remembered, so on a fresh device-less install we
+# assert the empty-state card and the sections that are always present.
 appId: com.anonymous.ui
 ---
 - launchApp
 - assertVisible: 'Settings'
 - assertVisible: 'Selected device'
+- assertVisible: 'No device selected'
 - assertVisible: 'About'
 - assertVisible: 'App version'
-- assertVisible: 'Transport'

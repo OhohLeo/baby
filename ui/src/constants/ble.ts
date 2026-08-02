@@ -27,12 +27,24 @@ export const SOFTAP_SSID = 'baby';
 export const SOFTAP_PASSWORD = 'babypassword';
 
 export const BLE_COMMANDS = {
-  PROV: (ssid: string, password: string) => `PROV:${ssid},${password}`,
-  START_SOFTAP: 'START_SOFTAP',
+  SCAN_WIFI: 'SCAN_WIFI',
+  /**
+   * `CONNECT:<ssid>:<password>` — the device splits on the FIRST `:` only
+   * (gatt-profile.yaml lines 43-49), so the password MAY contain `:` and the
+   * writer does NOT escape it. SSIDs may not contain `:`.
+   */
+  CONNECT: (ssid: string, password: string) => `CONNECT:${ssid}:${password}`,
+  START_AP: 'START_AP',
   HOTSPOT: (ssid: string, password: string) => `HOTSPOT:${ssid},${password}`,
   TRANSFER_COMPLETE: 'TRANSFER_COMPLETE',
   // Manual sleep request — feature.md §2: device emits GOING_TO_SLEEP then deep-sleeps.
   SLEEP: 'SLEEP',
+  /** Non-mutating transport query → `TRANSPORT:<kind>` notify (v2). */
+  STATUS: 'STATUS',
+  /** Read NVS provisioning_strategy → `PREF:<value>` (v2). */
+  GET_PREF: 'GET_PREF',
+  /** Write provisioning_strategy → `PREF:<value>` echo (v2). */
+  SET_PREF: (value: string) => `SET_PREF:${value}`,
 };
 
 export const BLE_PAYLOAD_TOKENS = {
@@ -53,7 +65,47 @@ export const BLE_PAYLOAD_TOKENS = {
    * disconnect) and transition to `btState: 'sleeping'`.
    */
   GOING_TO_SLEEP: 'GOING_TO_SLEEP',
+  /**
+   * `NETWORKS:<csv>` — one-shot Wi-Fi scan result. The body is a single
+   * comma-joined SSID list, TRUNCATED to fit one notification; the app MUST
+   * tolerate a truncated tail and treats an empty tail as zero networks
+   * (gatt-profile.yaml lines 77-92).
+   */
+  NETWORKS: 'NETWORKS',
+  /**
+   * `WIFI_READY:<ip>` — success-path second notify (after `CONNECTED:<mode>`).
+   * The app slices on the first `:` only so an IPv6 lease (multiple `:`)
+   * survives intact.
+   */
+  WIFI_READY: 'WIFI_READY',
+  /** Single-notify failure token (gatt-profile.yaml lines 94-99). */
+  WIFI_FAILED: 'WIFI_FAILED',
+  /**
+   * `CONNECTED:<mode>` — success-path first notify (mode = STA | AP). The
+   * argument is forwarded to `linkProven` and discarded; the IP arrives on the
+   * follow-up `WIFI_READY:` notify.
+   */
+  CONNECTED: 'CONNECTED',
+  /**
+   * `TRANSPORT:<kind>` — reply to STATUS (v2). kind ∈ wifi_sta | wifi_ap |
+   * wifi_hotspot | idle. Distinct from reactive CONNECTED:<mode>.
+   */
+  TRANSPORT: 'TRANSPORT',
+  /**
+   * `PREF:<value>` — reply to GET_PREF / echo for SET_PREF (v2).
+   * value ∈ rejoin_first | scan_first.
+   */
+  PREF: 'PREF',
 } as const;
+
+/**
+ * Client-side Wi-Fi connect timeout. Must exceed the firmware's
+ * `cfg::WIFI_CONNECT_TIMEOUT_MS` (60 s — Arduino-ESP32
+ * `waitForConnectResult` default) plus BLE notify slack; a `setTimeout` on
+ * this value is treated as failure if no `WIFI_READY:` / `WIFI_FAILED`
+ * arrives. See `WifiSetup.tsx`.
+ */
+export const WIFI_CONNECT_TIMEOUT_MS = 70_000;
 
 /**
  * Heartbeat target cadence (feature.md §2: 30 s). The app writes `PING` to the

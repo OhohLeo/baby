@@ -22,6 +22,36 @@ enum ButtonPins : uint8_t {
     BUTTON = 0,
 };
 
+// ---------------------------------------------------------------------------
+// RGB status indicator LED (feature: 2026-07-27-2325-8efb87e0-rgb-status-led)
+// ---------------------------------------------------------------------------
+// Three discrete GPIO pins driven by the Arduino-ESP32 v3 LEDC peripheral.
+// Pins were chosen off every existing bus (camera, SD_MMC, button, strapping,
+// SPI flash/PSRAM) — see esp32_spec.md §3.1 / §3.2 for the conflict audit.
+enum RgbPins : uint8_t {
+    RGB_R = 48,
+    RGB_G = 47,
+    RGB_B = 21,
+};
+
+// LEDC channel assignment. DO NOT "fix" these back to 0/1/2: channels 0 and 1
+// share timer 0 (channel N binds to timer N/2 in Arduino-ESP32 v3), and timer 0
+// is already consumed by `esp_camera` for the 20 MHz XCLK on GPIO 15
+// (CameraReal.cpp:54-55). Re-programming channel 0 or 1 to 5 kHz / 8-bit would
+// silently overwrite timer 0 and break the camera. Channels 4/5 use timer 2
+// (same freq/res, harmless share) and channel 6 uses timer 3 — all isolated
+// from the camera's timer 0. See esp32_spec.md §3.3.
+enum RgbLedcChannels : uint8_t {
+    CH_RED = 4,    // timer 2 — off the camera's LEDC_CHANNEL_0 / TIMER_0
+    CH_GREEN = 5,  // timer 2 — same freq, harmless share
+    CH_BLUE = 6,   // timer 3 — independent
+};
+
+constexpr uint32_t RGB_PWM_FREQ_HZ = 5000;  // 5 kHz
+constexpr uint8_t RGB_PWM_RES_BITS = 8;     // 0–255 duty
+constexpr uint16_t RGB_DUTY_MAX = 255;      // (1 << RGB_PWM_RES_BITS) - 1
+// ---------------------------------------------------------------------------
+
 constexpr uint32_t SD_INIT_RETRY_COUNT = 3;
 constexpr uint32_t SD_INIT_RETRY_DELAY_MS = 200;
 
@@ -41,7 +71,26 @@ constexpr char PHOTO_DIR[] = "/photos";
 
 constexpr char UPLOAD_DIR[] = "/uploads";
 
-constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 10000;
+// STA/HOTSPOT association + DHCP budget. Matches Arduino-ESP32's default
+// `WiFiSTAClass::waitForConnectResult(timeoutLength = 60000)`
+// (framework-arduinoespressif32 libraries/WiFi/src/WiFiSTA.h). Under a live
+// BLE GATT session the arbiter often completes STA_CONNECTED in ~1–2 s but
+// starves DHCP; 10–25 s was too short and produced ASSOC_LEAVE after a false
+// timeout. Prefer=WIFI + sleep=NONE at beginConnect still apply during wait.
+constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 60000;
+
+// Wi-Fi provisioning scan tuning (feature: smart-wifi-provisioning).
+// `WIFI_SCAN_MAX_NETWORKS` caps the SSID harvest buffer. 20 is generous for
+// 2.4 GHz and keeps the array <= ~640 B.
+//
+// Arduino-ESP32's async `scanComplete()` times out at `max_ms_per_chan * 20`
+// and clears WIFI_SCANNING_BIT — with 150 ms that is only 3 s, which is too
+// short under BLE coexistence (SCAN_DONE arrives later → empty NETWORKS:).
+// Pass `WIFI_SCAN_ASYNC_MS_PER_CHANNEL` (500 → 10 s timeout) to async
+// `WiFi.scanNetworks`; active dwell max rises to 500 ms/channel as a side
+// effect of the Arduino API bundling timeout with dwell.
+constexpr uint8_t WIFI_SCAN_MAX_NETWORKS = 20;
+constexpr uint16_t WIFI_SCAN_ASYNC_MS_PER_CHANNEL = 500;
 
 // Inactivity window (device-side autonomous sleep). feature.md §2 pins the
 // target at 120 s. Was 300000 (5 min) before the heartbeat feature; lowered
@@ -68,6 +117,11 @@ constexpr char BLE_DEVICE_NAME[] = "baby";
 constexpr char NVS_WIFI_NAMESPACE[] = "wifi_creds";
 constexpr char NVS_WIFI_SSID_KEY[] = "ssid";
 constexpr char NVS_WIFI_PASS_KEY[] = "password";
+// Boot Wi-Fi provisioning policy (feature v2). Values: "rejoin_first" (default)
+// or "scan_first". Stored in the same NVS namespace as the credentials.
+constexpr char NVS_WIFI_STRATEGY_KEY[] = "prov_strat";
+constexpr char WIFI_STRATEGY_REJOIN_FIRST[] = "rejoin_first";
+constexpr char WIFI_STRATEGY_SCAN_FIRST[] = "scan_first";
 
 constexpr char SOFTAP_SSID[] = "baby";
 constexpr char SOFTAP_PASSWORD[] = "babypassword";
@@ -93,6 +147,15 @@ constexpr uint16_t BLE_MTU_TARGET = 512;
 constexpr uint16_t BLE_MTU_MIN_STREAMING = 256;
 constexpr uint16_t BLE_LOG_APP_BUFFER_MAX = 512;
 
+// Preferred BLE connection interval range advertised to centrals, and applied
+// via updateConnParams when Wi-Fi comes up under an existing link. Units are
+// 1.25 ms. Floor stays above the Chrome/BlueZ ~30 ms disconnect threshold;
+// the span leaves RF time for STA ARP/HTTP under software coexistence.
+constexpr uint16_t BLE_CONN_INTERVAL_MIN = 0x40;  // 80 ms
+constexpr uint16_t BLE_CONN_INTERVAL_MAX = 0x80;  // 160 ms
+// Supervision timeout for renegotiated params (10 ms units) — 4 s.
+constexpr uint16_t BLE_CONN_SUPERVISION_TIMEOUT = 400;
+
 // BLE log ring buffer (device-side LOG stream staging). Drop-oldest on
 // overflow; bounded so the producer (logger::log) never blocks the BLE/HTTP
 // task. Sized in bytes.
@@ -110,6 +173,18 @@ constexpr char FIRMWARE_REVISION[] = "baby-fw-1.0.0";
 constexpr char BLE_PAYLOAD_LINK_READY[] = "LINK_READY";
 constexpr char BLE_PAYLOAD_PING[] = "PING";
 constexpr char BLE_PAYLOAD_PONG[] = "PONG";
+// Wi-Fi provisioning status tokens (feature: smart-wifi-provisioning /
+// contracts/ble/gatt-profile.yaml). `WIFI_READY:<ip>` is the double-notify
+// success tail following `CONNECTED:<mode>`; `WIFI_FAILED` is the single
+// failure path. `NETWORKS` carries no trailing `:` here — the colon is
+// concatenated in `bleConnectivity::notifyNetworks` so the payload-token
+// constant matches the colon-free style of `LINK_READY` / `PONG` / etc.
+constexpr char BLE_PAYLOAD_WIFI_READY[] = "WIFI_READY";
+constexpr char BLE_PAYLOAD_WIFI_FAILED[] = "WIFI_FAILED";
+constexpr char BLE_PAYLOAD_NETWORKS[] = "NETWORKS";
+// v2 transport / preference tokens (colon concatenated by notify helpers).
+constexpr char BLE_PAYLOAD_TRANSPORT[] = "TRANSPORT";
+constexpr char BLE_PAYLOAD_PREF[] = "PREF";
 // New heartbeat / sleep-vocabulary tokens (feature.md §2). Carried by the
 // existing Command (write) and Status (notify) characteristics — no new
 // characteristics. `SLEEP` is the app→device manual sleep request; the device

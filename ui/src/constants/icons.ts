@@ -34,6 +34,8 @@ export const ICON_MAP: Record<string, string> = {
   // feature: BLE heartbeat & deep-sleep — the "Zzz"/moon glyph (MaterialCommunityIcons
   // `sleep`) for the device-tile sleeping state. No new asset; same MaterialCommunityIcons
   // family already wired through `paperSettings.icon` in `app/_layout.tsx`.
+  eye: 'eye-outline',
+  eye_off: 'eye-off-outline',
   sleep: 'sleep',
 };
 
