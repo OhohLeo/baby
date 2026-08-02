@@ -198,6 +198,15 @@ bool transportSwitchPending() {
     return s_pendingSwitch != PendingSwitch::None;
 }
 
+// True iff a capture or an HTTP upload is in flight — feature.md §2.3.1
+// Lock/Busy. A SWITCH:<kind> arriving while this is true is REJECTED: the
+// in-flight op is NOT aborted, the active transport is unchanged, no
+// SWITCHING: is emitted. BLE emits SWITCH_FAILED:<kind>; HTTP responds 409
+// {"error":"CAPTURE_IN_PROGRESS"} / {"error":"UPLOAD_IN_PROGRESS"} (§5 #12).
+bool transportCaptureOrUploadInFlight() {
+    return s_captureInFlight || httpServer::isUploading();
+}
+
 // SET_PREF NVS write deferred off the NimBLE host task.
 static volatile bool s_pendingSetPref = false;
 static String s_pendingPrefValue;
@@ -798,17 +807,25 @@ void handleBleCommand(const String& command) {
 
         case bleCommandParser::CommandType::SWITCH: {
             // feature.md §2.1.1 / §2.3: SWITCH:<kind> switches the active
-            // transport; kind ∈ ble|wifi. This arm handles kind=="wifi" only
-            // (§5 commit #5); SWITCH:ble (bounded LINK_READY wait + revert)
-            // lands in §5 commit #6, the explicit re-entrancy guard in #7,
-            // the in-flight-work (capture/upload) rejection in #8, and the
-            // full inactive-radio teardown in #9.
+            // transport; kind ∈ ble|wifi. Order of rejections:
+            //   1. unknown kind → SWITCH_FAILED:<kind> (no state change)
+            //   2. no-op (target == active) → ack TRANSPORT:<active>
+            //   3. in-flight work (capture OR upload busy) → SWITCH_FAILED:<kind>
+            //      without aborting the op (feature.md §2.3.1 Lock/Busy, §5 #8)
+            //   4. re-entrant (switch already pending) → SWITCH_FAILED:<kind>
+            //      without aborting the in-flight switch (§2.3.1, §5 #7)
+            // Then queue the switch and emit SWITCHING:<kind>.
             const String& kind = cmd.value;
             if (kind == "ble") {
                 // §5 commit #6: SWITCH:ble bounded LINK_READY wait. If BLE is
                 // already the active transport, this is the §2.3 step-2 no-op.
                 if (s_activeTransport == ActiveTransport::BleActive) {
                     bleConnectivity::notifyTransport("ble");
+                    break;
+                }
+                // In-flight work — reject (Lock/Busy) without aborting the op.
+                if (transportCaptureOrUploadInFlight()) {
+                    bleConnectivity::notifySwitchFailed("ble");
                     break;
                 }
                 // Re-entrancy: another switch already pending — reject without
@@ -836,6 +853,11 @@ void handleBleCommand(const String& command) {
                 s_activeTransport == ActiveTransport::WifiAp ||
                 s_activeTransport == ActiveTransport::WifiHotspot) {
                 bleConnectivity::notifyTransport(activeTransportKind());
+                break;
+            }
+            // In-flight work — reject (Lock/Busy) without aborting the op.
+            if (transportCaptureOrUploadInFlight()) {
+                bleConnectivity::notifySwitchFailed("wifi");
                 break;
             }
             // Re-entrancy: another switch already pending — reject this request

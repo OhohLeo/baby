@@ -279,4 +279,11 @@ void setActivityCallback(ActivityCallback callback) {
     s_activityCallback = callback;
 }
 
+bool isUploading() {
+    // `s_uploadSdLocked` is held across the whole multi-chunk POST /upload
+    // (UPLOAD_FILE_START → END/ABORTED) and released only there, so it is a
+    // faithful "an upload is in flight" indicator — see handleUpload.
+    return s_uploadSdLocked;
+}
+
 }
