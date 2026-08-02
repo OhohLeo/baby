@@ -158,6 +158,22 @@ static PendingWifiOp s_activeWifiOp = PendingWifiOp::None;
 static bool s_saveCredsOnSuccess = false;
 static const char* s_bringUpLabel = "STA";
 
+// Pending transport switch (esp32_spec §4.3). Set in handleBleCommand's SWITCH
+// arm (NimBLE host task) and consumed by loop()'s Wi-Fi FSM success/fail paths:
+//   * Wifi — SWITCH:wifi over BLE reuses PendingWifiOp::BootRejoin (loads NVS
+//     STA creds); on success finalizeWifiBringUp→setActiveTransport(WifiSta)
+//     emits TRANSPORT:wifi_sta. On failure (no creds / connect failed)
+//     failActiveWifiOp emits SWITCH_FAILED:wifi and the device stays on BLE.
+//   * Ble — handled in §5 commit #6 (bounded LINK_READY wait); stored here so
+//     the SWITCH arm can reject a second SWITCH mid-flight (re-entrancy) before
+//     §5 commit #7 wires the explicit guard.
+enum class PendingSwitch : uint8_t {
+    None,
+    Wifi,
+    Ble,
+};
+static volatile PendingSwitch s_pendingSwitch = PendingSwitch::None;
+
 // SET_PREF NVS write deferred off the NimBLE host task.
 static volatile bool s_pendingSetPref = false;
 static String s_pendingPrefValue;
@@ -332,6 +348,21 @@ static void failActiveWifiOp() {
     // shorter advertising range when association/DHCP fails while GATT stays.
     bleConnectivity::onWifiDown();
     rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
+    const bool switchPendingWifi = (s_pendingSwitch == PendingSwitch::Wifi);
+    if (switchPendingWifi) {
+        // A SWITCH:wifi bring-up failed (no NVS creds, or STA connect failed).
+        // Per feature.md §2.3 step 5 / §2.3.1 emit SWITCH_FAILED:wifi, stay on
+        // the prior (BLE) transport, and DO NOT run the BootRejoin→BootScan
+        // fallback — provisioning fresh creds is the app's job via CONNECT:.
+        s_pendingSwitch = PendingSwitch::None;
+        clearActiveWifiOp();
+        bleConnectivity::notifySwitchFailed("wifi");
+        LOG_WARNING(TAG_SYS, "switch wifi failed (core=%d, reason=%s)",
+                    static_cast<int>(xPortGetCoreID()),
+                    "no NVS creds / connect failed");
+        bleConnectivity::notifyTransport(activeTransportKind());  // re-affirm BLE/Idle
+        return;
+    }
     // Boot rejoin has no central yet — still emit WIFI_FAILED for consistency
     // when a central is (or later becomes) subscribed.
     if (s_activeWifiOp != PendingWifiOp::BootScan) {
@@ -357,6 +388,12 @@ static void completeConnectSuccess() {
     finalizeWifiBringUp(s_bringUpLabel);
     if (s_activeWifiOp == PendingWifiOp::BootRejoin) {
         LOG_INFO(TAG_SYS, "Auto-reconnect successful");
+    }
+    // A SWITCH:wifi that reaches success is finalised by finalizeWifiBringUp's
+    // setActiveTransport(WifiSta) emitting TRANSPORT:wifi_sta; clear the
+    // pending-switch flag so the in-flight guard no longer rejects retries.
+    if (s_pendingSwitch == PendingSwitch::Wifi) {
+        s_pendingSwitch = PendingSwitch::None;
     }
     clearActiveWifiOp();
 }
@@ -635,6 +672,55 @@ void handleBleCommand(const String& command) {
             // timer-vs-teardown race.
             s_shutdownRequest = ShutdownRequest::SleepWithNotice;
             break;
+
+        case bleCommandParser::CommandType::SWITCH: {
+            // feature.md §2.1.1 / §2.3: SWITCH:<kind> switches the active
+            // transport; kind ∈ ble|wifi. This arm handles kind=="wifi" only
+            // (§5 commit #5); SWITCH:ble (bounded LINK_READY wait + revert)
+            // lands in §5 commit #6, the explicit re-entrancy guard in #7,
+            // the in-flight-work (capture/upload) rejection in #8, and the
+            // full inactive-radio teardown in #9.
+            const String& kind = cmd.value;
+            if (kind == "ble") {
+                // Placeholder until §5 #6 — emit SWITCH_FAILED and stay.
+                bleConnectivity::notifySwitchFailed("ble");
+                break;
+            }
+            if (kind != "wifi") {
+                bleConnectivity::notifySwitchFailed(kind);
+                break;
+            }
+            // No-op: switching to the already-active transport acks with
+            // TRANSPORT:<old_kind> directly (feature.md §2.3 step 2).
+            if (s_activeTransport == ActiveTransport::WifiSta ||
+                s_activeTransport == ActiveTransport::WifiAp ||
+                s_activeTransport == ActiveTransport::WifiHotspot) {
+                bleConnectivity::notifyTransport(activeTransportKind());
+                break;
+            }
+            // Re-entrancy: another SWITCH is already pending — reject this
+            // request without aborting the in-flight switch. The dedicated
+            // s_pendingSwitch guard lands in §5 #7; this guard is enough for
+            // the wifi→wifi race because queueWifiOp below would also refuse
+            // a second wifi bring-up.
+            if (s_pendingSwitch != PendingSwitch::None) {
+                bleConnectivity::notifySwitchFailed("wifi");
+                break;
+            }
+            if (!queueWifiOp(PendingWifiOp::BootRejoin)) {
+                // Wi-Fi queue busy (another op pending/active/async-busy). No
+                // SWITCHING emitted, active transport unchanged.
+                bleConnectivity::notifySwitchFailed("wifi");
+                break;
+            }
+            // Reuse the existing NVS-creds BootRejoin bring-up (wifiManager
+            // loads creds); on missing creds failActiveWifiOp emits
+            // SWITCH_FAILED:wifi (no BootScan fallback — that fallback is
+            // suppressed while a switch is pending).
+            bleConnectivity::notifySwitching("wifi");
+            s_pendingSwitch = PendingSwitch::Wifi;
+            break;
+        }
 
         default:
             LOG_WARNING(TAG_BLE, "Unknown command type");
