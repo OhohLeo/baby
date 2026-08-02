@@ -238,6 +238,13 @@ constexpr char BLE_PAYLOAD_PHOTO_FAILED[] = "PHOTO_FAILED";
 // Failed}, matching the NETWORKS / TRANSPORT / PREF style.
 constexpr char BLE_PAYLOAD_SWITCHING[] = "SWITCHING";
 constexpr char BLE_PAYLOAD_SWITCH_FAILED[] = "SWITCH_FAILED";
+// SWITCH:ble bounded wait for a BLE central to (re-)subscribe after the
+// device re-advertises (esp32_spec §4.3 / feature.md §2.3.1 R1 #2). Kept at
+// the contract's ≤ 30 s cap so the app's client-side switch timeout can
+// match (≥ this value). On timeout the device emits SWITCH_FAILED:ble and
+// reverts to Wi-Fi; if the STA revert itself also fails, after 3 attempts
+// the device falls back to SoftAP (esp32_spec §4.3).
+constexpr uint32_t BLE_SWITCH_WAIT_LINK_READY_MS = 30000;
 
 // Photo capture FreeRTOS task (Core 1). Camera + SD write must not share the
 // Arduino loopTask with WiFi/BLE/HTTP (those stay on Core 0). Stack sized for
