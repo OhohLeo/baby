@@ -123,6 +123,18 @@ constexpr char NVS_WIFI_STRATEGY_KEY[] = "prov_strat";
 constexpr char WIFI_STRATEGY_REJOIN_FIRST[] = "rejoin_first";
 constexpr char WIFI_STRATEGY_SCAN_FIRST[] = "scan_first";
 
+// Durable per-photo identifier counter (feature.md §2 Uniqueness/Durability).
+// Its own NVS namespace so an erase of the Wi-Fi credentials never resets the
+// photo counter (and vice versa). Key length is within the 15-char NVS limit.
+constexpr char NVS_PHOTO_NAMESPACE[] = "photos";
+constexpr char NVS_PHOTO_NEXT_ID_KEY[] = "next_id";
+
+// Ceiling from feature.md §2 / openapi `^[0-9]{1,6}$`. Saturates, never wraps.
+constexpr uint32_t PHOTO_ID_MAX = 999999;
+constexpr size_t PHOTO_ID_MAX_DIGITS = 6;
+
+constexpr char HTTP_CONTENT_TYPE_JPEG[] = "image/jpeg";
+
 constexpr char SOFTAP_SSID[] = "baby";
 constexpr char SOFTAP_PASSWORD[] = "babypassword";
 constexpr uint8_t SOFTAP_CHANNEL = 1;
@@ -199,6 +211,12 @@ constexpr char BLE_PAYLOAD_GOING_TO_SLEEP[] = "GOING_TO_SLEEP";
 // Control cannot NACK, so this is the only way the app learns the stream never
 // started.
 constexpr char BLE_PAYLOAD_LOG_REFUSED_MTU[] = "LOG_REFUSED_MTU";
+// Status tokens (colon concatenated by the notify helpers, matching the
+// NETWORKS / TRANSPORT / PREF style). PHOTO:<id> / PHOTO_FAILED — remote
+// photo capture (feature.md §2). Command-side CAPTURE is matched by string
+// literal in the parser (only Status-side tokens live in cfg::).
+constexpr char BLE_PAYLOAD_PHOTO[] = "PHOTO";
+constexpr char BLE_PAYLOAD_PHOTO_FAILED[] = "PHOTO_FAILED";
 
 // Bounded pre-sleep flush window (feature.md §2). NimBLE notify() is async:
 // the controller ships the GOING_TO_SLEEP PDU on the next BLE connection
