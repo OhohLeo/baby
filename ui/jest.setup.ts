@@ -31,6 +31,9 @@ jest.mock('react-native', () => ({
   ScrollView: 'ScrollView',
   StyleSheet: { create: <T>(s: T): T => s, flatten: <T>(s: T): T => s },
   Pressable: 'Pressable',
+  Text: 'Text',
+  Image: 'Image',
+  ActivityIndicator: 'ActivityIndicator',
   Linking: { openSettings: jest.fn(), openURL: jest.fn() },
   AppState: {
     currentState: 'active',

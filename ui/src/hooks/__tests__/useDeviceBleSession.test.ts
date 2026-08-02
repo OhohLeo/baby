@@ -56,6 +56,12 @@ jest.mock('@/stores/notifications-store', () => ({
     selector({ push: mockPush }),
 }));
 
+const mockSetLatestPhotoId = jest.fn();
+jest.mock('@/stores/photos-store', () => ({
+  usePhotosStore: (selector: (state: { setLatestPhotoId: jest.Mock }) => unknown) =>
+    selector({ setLatestPhotoId: mockSetLatestPhotoId }),
+}));
+
 type BleMock = {
   BleLinkDeadError: new (message?: string) => Error;
   writePing: jest.Mock;
@@ -192,6 +198,7 @@ beforeEach(() => {
   bleMock.disconnect.mockResolvedValue(undefined);
   bleMock.queryStatus.mockResolvedValue(undefined);
   bleMock.getPref.mockResolvedValue(undefined);
+  mockSetLatestPhotoId.mockClear();
 });
 
 afterEach(() => {
@@ -522,5 +529,56 @@ describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
       provisioningStrategy: 'scan_first',
     });
+  });
+});
+
+describe('useDeviceBleSession — photo tokens', () => {
+  beforeEach(() => {
+    mockPush.mockClear();
+    mockSetLatestPhotoId.mockClear();
+  });
+
+  it('PHOTO:42 pushes a photo notification and persists the latest id', () => {
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+
+    act(() => {
+      emitStatusToken('PHOTO:42')();
+    });
+
+    expect(mockSetLatestPhotoId).toHaveBeenCalledWith('device-1', 42);
+    expect(mockPush).toHaveBeenCalledWith('photo', 'photos.notification');
+    expect(mockPush).toHaveBeenCalledTimes(1);
+  });
+
+  it('PHOTO_FAILED pushes nothing and leaves the store untouched', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+
+    act(() => {
+      emitStatusToken('PHOTO_FAILED')();
+    });
+
+    expect(mockSetLatestPhotoId).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('PHOTO:42 proves the link so a later drop yields sleeping', async () => {
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+
+    act(() => {
+      emitStatusToken('PHOTO:42')();
+    });
+
+    const onDisconnect = captureCallback(bleMock.subscribeDisconnect, 'subscribeDisconnect');
+    await fireAndFlush(() => {
+      onDisconnect();
+    });
+
+    expect(updateDevice).toHaveBeenCalledWith('device-1', SLEEPING_UPDATE);
   });
 });

@@ -179,9 +179,40 @@ describe('ble service: wifi provisioning writers', () => {
     expect(decodeCall()).toBe(BLE_COMMANDS.GET_PREF);
   });
 
+  it('capturePhoto writes exactly the ASCII CAPTURE opcode', async () => {
+    await ble.capturePhoto('device-1');
+    expect(decodeCall()).toBe(BLE_COMMANDS.CAPTURE);
+  });
+
   it('setPref writes SET_PREF:<value>', async () => {
     await ble.setPref('device-1', 'scan_first');
     expect(decodeCall()).toBe('SET_PREF:scan_first');
+  });
+});
+
+describe('ble service: subscribePhotoEvents', () => {
+  function emit(base64Value: string) {
+    const callback = mocks.__mocks.mockMonitor.mock.calls[0][3] as (
+      error: unknown,
+      characteristic: { value?: string | null } | null,
+    ) => void;
+    callback(null, { value: base64Value });
+  }
+
+  beforeEach(() => {
+    mocks.__mocks.mockMonitor.mockReturnValue({ remove: jest.fn() });
+  });
+
+  it('forwards onPhoto(42) for PHOTO:42 and onFailed for PHOTO_FAILED', () => {
+    const onPhoto = jest.fn();
+    const onFailed = jest.fn();
+    ble.subscribePhotoEvents('device-1', { onPhoto, onFailed });
+    emit(btoa('PHOTO:42'));
+    emit(btoa('PHOTO_FAILED'));
+    emit(btoa('PONG'));
+    expect(onPhoto).toHaveBeenCalledTimes(1);
+    expect(onPhoto).toHaveBeenCalledWith(42);
+    expect(onFailed).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -321,15 +352,19 @@ describe('ble service: subscribeStatusTokens', () => {
     emit(mocks.__mocks.mockMonitor, btoa('CONNECTED:STA'));
     emit(mocks.__mocks.mockMonitor, btoa('TRANSPORT:idle'));
     emit(mocks.__mocks.mockMonitor, btoa('PREF:rejoin_first'));
+    emit(mocks.__mocks.mockMonitor, btoa('PHOTO:42'));
+    emit(mocks.__mocks.mockMonitor, btoa('PHOTO_FAILED'));
     emit(mocks.__mocks.mockMonitor, btoa('LOG_REFUSED_MTU:200'));
 
-    expect(onToken).toHaveBeenCalledTimes(6);
+    expect(onToken).toHaveBeenCalledTimes(8);
     expect(onToken).toHaveBeenNthCalledWith(1, BLE_PAYLOAD_TOKENS.LINK_READY);
     expect(onToken).toHaveBeenNthCalledWith(2, BLE_PAYLOAD_TOKENS.PONG);
     expect(onToken).toHaveBeenNthCalledWith(3, BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP);
     expect(onToken).toHaveBeenNthCalledWith(4, 'CONNECTED:STA');
     expect(onToken).toHaveBeenNthCalledWith(5, 'TRANSPORT:idle');
     expect(onToken).toHaveBeenNthCalledWith(6, 'PREF:rejoin_first');
+    expect(onToken).toHaveBeenNthCalledWith(7, 'PHOTO:42');
+    expect(onToken).toHaveBeenNthCalledWith(8, 'PHOTO_FAILED');
     expect(onToken).not.toHaveBeenCalledWith('LOG_REFUSED_MTU:200');
   });
 
