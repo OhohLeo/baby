@@ -20,6 +20,23 @@ bool ensureMounted();
 // True when the SD card is currently considered mounted (no side effect).
 bool isMounted();
 
+// Cross-core SD_MMC lock. Capture (Core 1), HTTP handlers, and logger flush
+// (Core 0) must not touch the card concurrently — SD_MMC is not thread-safe.
+// Call initSdLock() once from setup() (single-threaded stage) before any
+// other task can contend; lazy creation from two cores would race.
+void initSdLock();
+void lockSd();
+void unlockSd();
+
+// RAII guard for lockSd()/unlockSd().
+class SdLock {
+public:
+    SdLock() { lockSd(); }
+    ~SdLock() { unlockSd(); }
+    SdLock(const SdLock&) = delete;
+    SdLock& operator=(const SdLock&) = delete;
+};
+
 }
 
 #endif

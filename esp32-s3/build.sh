@@ -48,7 +48,8 @@ while [[ $# -gt 0 ]]; do
         --deploy)  DEPLOY=1; shift ;;
         -p|--port)   PORT="$2";   shift 2 ;;
         -c|--camera) CAMERA="$2"; shift 2 ;;
-        build|wokwi|realhw|realhw_ov3660|realhw_ov2640)
+        build)     ENV=""; shift ;;  # explicit "build only" — use default_envs
+        wokwi|realhw|realhw_ov3660|realhw_ov2640)
                    ENV="$1"; shift ;;
         *)         error "Unknown option: $1"; usage 1 ;;
     esac

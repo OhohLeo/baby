@@ -124,6 +124,11 @@ void onDisconnect() {
     }
 }
 
+void clearStreamCharacteristic() {
+    onDisconnect();
+    s_pLogStreamChar = nullptr;
+}
+
 // Dequeue exactly one newline-terminated log line from the ring, applying
 // the contract-pinned fragment cap (`min(MTU,512)-3`) and the truncate+`\n`
 // rule (lossy, never corrupt). Caller-allocated `outBuf` must hold at least

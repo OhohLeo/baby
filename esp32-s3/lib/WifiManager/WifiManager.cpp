@@ -31,6 +31,40 @@ static void preferWifiCoex() {
     LOG_INFO(TAG_WIFI, "RF coexistence prefer=WIFI sleep=MIN_MODEM (BLE+STA)");
 }
 
+void preferBleCoex() {
+    const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_BT);
+    if (err != ESP_OK) {
+        LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BT) failed: %d",
+                    static_cast<int>(err));
+        return;
+    }
+    LOG_INFO(TAG_WIFI, "RF coexistence prefer=BT (GATT notify window)");
+}
+
+bool isLinkUp() {
+    if (currentMode == WifiMode::AP) {
+        return true;
+    }
+    if (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) {
+        return WiFi.status() == WL_CONNECTED;
+    }
+    return false;
+}
+
+void restoreCoex() {
+    if (isLinkUp()) {
+        preferWifiCoex();
+        return;
+    }
+    const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
+    if (err != ESP_OK) {
+        LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BALANCE) failed: %d",
+                    static_cast<int>(err));
+        return;
+    }
+    LOG_INFO(TAG_WIFI, "RF coexistence prefer=BALANCE");
+}
+
 // ---------------------------------------------------------------------------
 // Async connect / scan state
 // ---------------------------------------------------------------------------

@@ -54,6 +54,14 @@ String getIPAddress();
 int getRSSI();
 String getSSID();
 
+// RF arbiter helpers for BLE Status notifies that must land right after a
+// Wi-Fi scan (single radio). preferBleCoex → ESP_COEX_PREFER_BT; restoreCoex
+// → WIFI if STA/AP/HOTSPOT is up, else BALANCE.
+void preferBleCoex();
+void restoreCoex();
+// True while our mode says associated/AP and the driver agrees (STA/HOTSPOT).
+bool isLinkUp();
+
 // BLE TRANSPORT:<kind> / HTTP current_transport string for the current mode.
 // Never returns "ethernet" (reserved; no PHY). Does not mutate state.
 const char* transportKind();

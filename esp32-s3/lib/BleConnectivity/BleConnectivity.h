@@ -34,9 +34,11 @@ void notifyPhoto(uint32_t id);
 void notifyPhotoFailed();
 // True while a central has the Status CCCD enabled (notifications/indications).
 bool isStatusSubscribed();
-// After Wi-Fi STA/AP is up: renegotiate any live BLE connection toward the
-// longer interval range in Config.h so ARP/HTTP get RF time alongside GATT.
+// After Wi-Fi STA/AP is connecting or up: renegotiate toward
+// BLE_WIFI_COEX_* (100–200 ms, latency 4) so ARP/HTTP get RF time alongside GATT.
 void onWifiUp();
+// When Wi-Fi drops while a central remains: same intervals, latency 0 (snappier).
+void onWifiDown();
 // Byte budget for ONE notification: `clamp(negotiatedMTU, 23u, 512u) - 3`.
 // The negotiated MTU is the cached value maintained by
 // `bleLogStreaming::onNegotiatedMtu` (fed from onConnect / onMTUChange). The

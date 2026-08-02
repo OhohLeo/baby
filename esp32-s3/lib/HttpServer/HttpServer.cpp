@@ -14,12 +14,33 @@
 
 static WebServer* pServer = nullptr;
 static bool serverRunning = false;
+// Held across multi-chunk POST /upload so capture/logger cannot touch SD_MMC
+// while an upload File is open. Acquired in UPLOAD_FILE_START, released only
+// in UPLOAD_FILE_END / UPLOAD_FILE_ABORTED (a leak here would starve Core-1
+// capture forever).
+static bool s_uploadSdLocked = false;
+static httpServer::ActivityCallback s_activityCallback = nullptr;
+
+static void noteActivity() {
+    if (s_activityCallback != nullptr) {
+        s_activityCallback();
+    }
+}
+
+static void releaseUploadSdLock() {
+    if (s_uploadSdLocked) {
+        storage::unlockSd();
+        s_uploadSdLocked = false;
+    }
+}
 
 void handleHealth() {
+    noteActivity();
     pServer->send(200, "application/json", "{\"status\":\"ok\"}");
 }
 
 void handleStatus() {
+    noteActivity();
     JsonDocument doc;
     doc["mode"] = wifiManager::getMode() == wifiManager::WifiMode::STA ? "STA" :
                   wifiManager::getMode() == wifiManager::WifiMode::AP ? "AP" :
@@ -29,7 +50,10 @@ void handleStatus() {
     doc["ip"] = wifiManager::getIPAddress();
     doc["ssid"] = wifiManager::getSSID();
     doc["rssi"] = wifiManager::getRSSI();
-    doc["storage_free"] = SD_MMC.totalBytes() - SD_MMC.usedBytes();
+    {
+        storage::SdLock guard;
+        doc["storage_free"] = SD_MMC.totalBytes() - SD_MMC.usedBytes();
+    }
     
     String response;
     serializeJson(doc, response);
@@ -37,6 +61,7 @@ void handleStatus() {
 }
 
 void handlePutPrefs() {
+    noteActivity();
     if (!pServer->hasArg("plain")) {
         pServer->send(400, "application/json", "{\"error\":\"missing body\"}");
         return;
@@ -60,6 +85,7 @@ void handlePutPrefs() {
 }
 
 void handleUpload() {
+    noteActivity();
     HTTPUpload& upload = pServer->upload();
     static File uploadFile;
     static String uploadPath;
@@ -68,6 +94,14 @@ void handleUpload() {
     if (upload.status == UPLOAD_FILE_START) {
         uploadFailed = false;
         uploadPath = "";
+
+        // Lock once for the whole multi-chunk upload — released only in the
+        // END/ABORTED phases below, even when this START phase fails, so the
+        // failure cleanup there still runs under the lock.
+        if (!s_uploadSdLocked) {
+            storage::lockSd();
+            s_uploadSdLocked = true;
+        }
 
         // Create the upload directory if missing — SD_MMC.open(FILE_WRITE) does not
         // create parent directories, so a write to a non-existent dir silently fails.
@@ -113,10 +147,11 @@ void handleUpload() {
         if (uploadFile) {
             uploadFile.close();
         }
+        if (uploadFailed && uploadPath.length() > 0 && SD_MMC.exists(uploadPath)) {
+            SD_MMC.remove(uploadPath);
+        }
+        releaseUploadSdLock();
         if (uploadFailed) {
-            if (uploadPath.length() > 0 && SD_MMC.exists(uploadPath)) {
-                SD_MMC.remove(uploadPath);
-            }
             pServer->send(507, "application/json", "{\"error\":\"storage full\"}");
             return;
         }
@@ -128,14 +163,24 @@ void handleUpload() {
         serializeJson(doc, response);
         pServer->send(200, "application/json", response);
         LOG_INFO(TAG_HTTP, "Upload complete: %s (%zu bytes)", uploadPath.c_str(), upload.totalSize);
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        if (uploadFile) {
+            uploadFile.close();
+        }
+        if (uploadPath.length() > 0 && SD_MMC.exists(uploadPath)) {
+            SD_MMC.remove(uploadPath);
+        }
+        releaseUploadSdLock();
     }
 }
 
 void handleGetPhotoNoId() {
+    noteActivity();
     pServer->send(400, "application/json", "{\"error\":\"invalid photo id\"}");
 }
 
 void handleGetPhoto() {
+    noteActivity();
     const String raw = pServer->pathArg(0);
     uint32_t id = 0;
     if (!photoStore::parseId(raw.c_str(), id)) {
@@ -151,6 +196,7 @@ void handleGetPhoto() {
     std::array<char, cfg::FILENAME_BUF_SIZE> path{};
     deepsleep::generateFilename(path.data(), path.size(), static_cast<int32_t>(id));
 
+    storage::SdLock guard;
     if (!SD_MMC.exists(path.data())) {
         pServer->send(404, "application/json", "{\"error\":\"photo not found\"}");
         return;
@@ -172,6 +218,7 @@ void handleGetPhoto() {
 }
 
 void handleNotFound() {
+    noteActivity();
     pServer->send(404, "application/json", "{\"error\":\"not found\"}");
 }
 
@@ -221,6 +268,10 @@ void handleClient() {
     if (pServer && serverRunning) {
         pServer->handleClient();
     }
+}
+
+void setActivityCallback(ActivityCallback callback) {
+    s_activityCallback = callback;
 }
 
 }

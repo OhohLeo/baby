@@ -66,6 +66,12 @@ namespace logger {
     // with the same `json_line` payload Serial/SD emit.
     using BleLogSinkFn = void (*)(const char* data, size_t len);
     void setBleLogSink(BleLogSinkFn sink);
+
+    // Optional SD bus lock for flush(). Storage registers lock/unlock hooks so
+    // Logger stays Storage-agnostic while serialising SD_MMC access against
+    // Core-1 capture and HTTP handlers.
+    using SdLockFn = void (*)();
+    void setSdLockHooks(SdLockFn lockFn, SdLockFn unlockFn);
 }
 
 // ============================================================================

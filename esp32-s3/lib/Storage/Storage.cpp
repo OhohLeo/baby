@@ -4,17 +4,46 @@
 
 #include <Arduino.h>
 #include <SD_MMC.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <array>
 #include <cstring>
 
 namespace {
 bool s_mounted = false;
+SemaphoreHandle_t s_sdMutex = nullptr;
 }  // namespace
+
+// Must run from setup() before the Core-1 capture task starts: creating the
+// mutex lazily from two cores would race. Recursive because the capture path
+// takes the lock and then re-enters via ensureMounted/saveFile.
+void storage::initSdLock() {
+    if (s_sdMutex != nullptr) {
+        return;
+    }
+    s_sdMutex = xSemaphoreCreateRecursiveMutex();
+    if (s_sdMutex == nullptr) {
+        Serial.println("{\"level\":60,\"tag\":\"STRG\",\"msg\":\"SD mutex alloc failed\"}");
+    }
+}
+
+void storage::lockSd() {
+    if (s_sdMutex != nullptr) {
+        xSemaphoreTakeRecursive(s_sdMutex, portMAX_DELAY);
+    }
+}
+
+void storage::unlockSd() {
+    if (s_sdMutex != nullptr) {
+        xSemaphoreGiveRecursive(s_sdMutex);
+    }
+}
 
 // cppcheck-suppress unusedFunction
 auto storage::initStorage() -> bool {
     // 1-bit SD_MMC on the board's dedicated SD pins. setPins() must precede
     // begin(); the 4th arg (1-bit mode) keeps us off pins the camera uses.
+    SdLock guard;
     SD_MMC.setPins(cfg::SdMmcPins::SD_MMC_CLK, cfg::SdMmcPins::SD_MMC_CMD, cfg::SdMmcPins::SD_MMC_D0);
     for (uint8_t attempt = 1; attempt <= cfg::SD_INIT_RETRY_COUNT; ++attempt) {
         LOG_INFO(TAG_STRG, "SD init attempt %u/%u", attempt, cfg::SD_INIT_RETRY_COUNT);
@@ -51,6 +80,7 @@ auto storage::ensureDir(const char* dir) -> bool {
     if (!dir || dir[0] == '\0') {
         return false;
     }
+    SdLock guard;
     if (SD_MMC.exists(dir)) {
         return true;
     }
@@ -91,6 +121,7 @@ auto storage::saveFile(const char* path, const uint8_t* buf, size_t len) -> bool
         return false;
     }
 
+    SdLock guard;
     ensureParentDir(path);
 
     File file = SD_MMC.open(path, FILE_WRITE);

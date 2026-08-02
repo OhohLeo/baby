@@ -159,14 +159,28 @@ constexpr uint16_t BLE_MTU_TARGET = 512;
 constexpr uint16_t BLE_MTU_MIN_STREAMING = 256;
 constexpr uint16_t BLE_LOG_APP_BUFFER_MAX = 512;
 
-// Preferred BLE connection interval range advertised to centrals, and applied
-// via updateConnParams when Wi-Fi comes up under an existing link. Units are
-// 1.25 ms. Floor stays above the Chrome/BlueZ ~30 ms disconnect threshold;
-// the span leaves RF time for STA ARP/HTTP under software coexistence.
-constexpr uint16_t BLE_CONN_INTERVAL_MIN = 0x40;  // 80 ms
-constexpr uint16_t BLE_CONN_INTERVAL_MAX = 0x80;  // 160 ms
-// Supervision timeout for renegotiated params (10 ms units) — 4 s.
-constexpr uint16_t BLE_CONN_SUPERVISION_TIMEOUT = 400;
+// Preferred BLE connection interval range (units are 1.25 ms).
+// 80–160 → 100–200 ms: above Chrome/BlueZ ~30 ms drop threshold, and leaves
+// RF time for STA under software coexistence when paired with slave latency.
+constexpr uint16_t BLE_ADV_CONN_INTERVAL_MIN = 80;   // 100 ms
+constexpr uint16_t BLE_ADV_CONN_INTERVAL_MAX = 160;  // 200 ms
+
+// Applied on connect and again when Wi-Fi is connecting / up. Same interval
+// window as advertising preferred params; slave latency lets the peripheral
+// skip connection events so Wi-Fi gets ARP/DHCP/HTTP airtime without tearing
+// BLE down. Supervision timeout is 10 ms units (400 → 4000 ms).
+constexpr uint16_t BLE_WIFI_COEX_CONN_INTERVAL_MIN = 80;   // 100 ms
+constexpr uint16_t BLE_WIFI_COEX_CONN_INTERVAL_MAX = 160;  // 200 ms
+constexpr uint16_t BLE_WIFI_COEX_LATENCY = 4;
+// Must exceed (1 + latency) * intervalMax * 2 = (1+4)*200ms*2 = 2000 ms.
+constexpr uint16_t BLE_CONN_SUPERVISION_TIMEOUT = 400;  // 4000 ms
+
+// After Wi-Fi SCAN_DONE the radio is still Wi-Fi-biased; a single Status
+// notify is often dropped before the next BLE connection event (firmware
+// logs NETWORKS: while the app never sees it; short PONG later still works).
+// Prefer BT, wait ≥ one adv-max connection event, then notify this many times.
+constexpr uint32_t BLE_NETWORKS_NOTIFY_GAP_MS = 250;
+constexpr uint8_t BLE_NETWORKS_NOTIFY_ATTEMPTS = 3;
 
 // BLE log ring buffer (device-side LOG stream staging). Drop-oldest on
 // overflow; bounded so the producer (logger::log) never blocks the BLE/HTTP
@@ -217,6 +231,13 @@ constexpr char BLE_PAYLOAD_LOG_REFUSED_MTU[] = "LOG_REFUSED_MTU";
 // literal in the parser (only Status-side tokens live in cfg::).
 constexpr char BLE_PAYLOAD_PHOTO[] = "PHOTO";
 constexpr char BLE_PAYLOAD_PHOTO_FAILED[] = "PHOTO_FAILED";
+
+// Photo capture FreeRTOS task (Core 1). Camera + SD write must not share the
+// Arduino loopTask with WiFi/BLE/HTTP (those stay on Core 0). Stack sized for
+// capturePhotoToStorage + ~1 KB logger frames on the same call chain.
+constexpr uint32_t PHOTO_CAPTURE_TASK_STACK = 12288;
+constexpr uint32_t PHOTO_CAPTURE_TASK_PRIORITY = 2;
+constexpr int PHOTO_CAPTURE_TASK_CORE = 1;
 
 // Bounded pre-sleep flush window (feature.md §2). NimBLE notify() is async:
 // the controller ships the GOING_TO_SLEEP PDU on the next BLE connection

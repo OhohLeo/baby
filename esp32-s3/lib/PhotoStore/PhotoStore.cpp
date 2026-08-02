@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "Logger.h"
+#include "Storage.h"
 
 #include <Preferences.h>
 #include <SD_MMC.h>
@@ -99,6 +100,10 @@ bool reconcileWithStorage() {
     s_reconciled = true;
     ensureLoaded();
 
+    // Directory scan touches SD_MMC — hold the cross-core SD lock so a Core-0
+    // HTTP/logger access cannot interleave (recursive: capture path may
+    // already hold it).
+    storage::SdLock sdGuard;
     File dir = SD_MMC.open(cfg::PHOTO_DIR);
     if (!dir || !dir.isDirectory()) {
         LOG_WARNING(TAG_CAM, "Photo reconcile: cannot open %s", cfg::PHOTO_DIR);

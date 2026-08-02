@@ -11,6 +11,10 @@
 // headers) into the Logger library compile path, which PlatformIO's library
 // dependency finder would not otherwise propagate to Logger.
 static void (*s_bleSinkOrNull)(const char*, size_t) = nullptr;
+// Optional SD lock hooks (Storage registers storage::lockSd/unlockSd) so
+// flush() serialises against Core-1 capture and HTTP without a Storage dep.
+static void (*s_sdLockOrNull)() = nullptr;
+static void (*s_sdUnlockOrNull)() = nullptr;
 
 #if LOG_ENABLE_FILE
 #include <SD_MMC.h>
@@ -151,6 +155,14 @@ void flush() {
         return;
     }
     
+    // Take the SD lock BEFORE raising s_is_flushing: log() drops file entries
+    // while the flag is up, so blocking on a Core-1 capture holding the SD bus
+    // with the flag already set would silently discard every log line written
+    // during the capture. With this ordering the ring keeps filling while we
+    // wait for the bus.
+    if (s_sdLockOrNull != nullptr) {
+        s_sdLockOrNull();
+    }
     s_is_flushing = true;
     
     std::array<char, 1024> buffer{};
@@ -188,7 +200,10 @@ void flush() {
                          LOG_FILE_PATH, millis());
         }
     }
-    
+
+    if (s_sdUnlockOrNull != nullptr) {
+        s_sdUnlockOrNull();
+    }
     s_is_flushing = false;
 }
 
@@ -302,6 +317,11 @@ void setBleLogSink(BleLogSinkFn sink) {
     // and calls the latest registered sink. Passing nullptr unregisters a
     // sink — `log()` then skips the BLE branch.
     s_bleSinkOrNull = sink;
+}
+
+void setSdLockHooks(SdLockFn lockFn, SdLockFn unlockFn) {
+    s_sdLockOrNull = lockFn;
+    s_sdUnlockOrNull = unlockFn;
 }
 
 }  // namespace logger

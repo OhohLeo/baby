@@ -52,6 +52,10 @@ void onStreamCccdEnabled(bool enabled);
 // central once a fresh link is established.
 void onDisconnect();
 
+// Wi-Fi handoff / deep-sleep: drop the cached Log Stream characteristic so the
+// stream task cannot notify() a pointer that NimBLEDevice::deinit() frees.
+void clearStreamCharacteristic();
+
 // Decode a single Log Control opcode byte. Implements the idempotency +
 // unknown-opcode semantics pinned in feature.md §2 / gatt-profile.yaml.
 // Idempotent START-while-streaming and STOP-while-idle are INFO no-ops; an

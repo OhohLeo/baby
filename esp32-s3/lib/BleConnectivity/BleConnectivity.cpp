@@ -17,6 +17,7 @@ static bleConnectivity::DisconnectCallback disconnectCallback = nullptr;
 
 volatile bool linkReadyEmitted = false;
 static bool s_statusSubscribed = false;
+static bool s_initialized = false;
 
 // Advertiser state. `advertising` backs isAdvertising(); `advertisingConfigured`
 // makes the one-shot payload setup in startAdvertising() idempotent.
@@ -95,9 +96,21 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         uint16_t connHandle = connInfo.getConnHandle();
         uint16_t mtu = pServer->getPeerMTU(connHandle);
         bleLogStreaming::onNegotiatedMtu(mtu);
-        LOG_INFO(TAG_BLE, "Central connected, MTU=%u (conn_handle=%u)",
+        // Wi-Fi-friendly link params from the first connection event: 100–200 ms
+        // interval, slave latency 4 (skip up to 4 events), 4 s supervision.
+        // Units match NimBLE updateConnParams (interval = 1.25 ms, timeout = 10 ms).
+        pServer->updateConnParams(connHandle,
+                                  cfg::BLE_WIFI_COEX_CONN_INTERVAL_MIN,
+                                  cfg::BLE_WIFI_COEX_CONN_INTERVAL_MAX,
+                                  cfg::BLE_WIFI_COEX_LATENCY,
+                                  cfg::BLE_CONN_SUPERVISION_TIMEOUT);
+        LOG_INFO(TAG_BLE,
+                 "Central connected, MTU=%u (conn_handle=%u) coex params %u-%u lat=%u",
                  static_cast<unsigned int>(mtu),
-                 static_cast<unsigned int>(connHandle));
+                 static_cast<unsigned int>(connHandle),
+                 static_cast<unsigned int>(cfg::BLE_WIFI_COEX_CONN_INTERVAL_MIN),
+                 static_cast<unsigned int>(cfg::BLE_WIFI_COEX_CONN_INTERVAL_MAX),
+                 static_cast<unsigned int>(cfg::BLE_WIFI_COEX_LATENCY));
     }
 
     void onMTUChange(uint16_t mtu, NimBLEConnInfo& connInfo) override {
@@ -163,6 +176,18 @@ class StatusCharCallbacks : public NimBLECharacteristicCallbacks {
             bleConnectivity::emitLinkReady();
         }
     }
+
+    void onStatus(NimBLECharacteristic* pCharacteristic,
+                  int code) override {
+        // NimBLE calls this after a notify/indicate attempt. Non-zero usually
+        // means the PDU never left (CCCD off, link busy, length > MTU-3) —
+        // the LOG_DEBUG in notifyStatus alone cannot see that failure.
+        if (code != 0) {
+            LOG_WARNING(TAG_BLE, "Status notify failed status=%d len=%u",
+                        code,
+                        static_cast<unsigned int>(pCharacteristic->getValue().size()));
+        }
+    }
 };
 
 static StatusCharCallbacks statusCharCallbacks;
@@ -187,6 +212,9 @@ static LogStreamCharCallbacks logStreamCharCallbacks;
 namespace bleConnectivity {
 
 void init() {
+    if (s_initialized) {
+        return;
+    }
     NimBLEDevice::init(cfg::BLE_DEVICE_NAME);
     // Bump the negotiated MTU to the contract-pinned target (512) before
     // createServer(). NimBLE supports up to 512; the device later REFUSES to
@@ -274,6 +302,7 @@ void init() {
     // headers into the Logger library compile path).
     logger::setBleLogSink(&bleLogStreaming::logStreamingEnqueue);
 
+    s_initialized = true;
     LOG_INFO(TAG_BLE, "BLE GATT server initialized");
 }
 
@@ -286,15 +315,11 @@ void startAdvertising() {
         pAdvertising->addServiceUUID(cfg::BLE_SERVICE_BABY_CONTROL);
         pAdvertising->enableScanResponse(true);
         // Prefer connection intervals that desktop BlueZ / Chrome Web Bluetooth
-        // will accept. The previous 0x06–0x12 (7.5–22.5 ms) range is fine for
-        // Android phones but causes Chrome on Linux to complete gatt.connect()
-        // and then drop the link within ~30 ms — before getPrimaryService —
-        // which surfaces in the app as "GATT Server is disconnected".
-        // 0x18–0x28 (30–50 ms) fixed Chrome, but left so little RF for Wi-Fi
-        // that STA could DHCP yet fail ARP/HTTP while BLE stayed up. Values
-        // come from cfg::BLE_CONN_INTERVAL_* (80–160 ms).
-        pAdvertising->setPreferredParams(cfg::BLE_CONN_INTERVAL_MIN,
-                                         cfg::BLE_CONN_INTERVAL_MAX);
+        // will accept, while leaving RF for Wi-Fi (100–200 ms). Slave latency
+        // is applied after connect via updateConnParams — advertising only
+        // carries the interval range.
+        pAdvertising->setPreferredParams(cfg::BLE_ADV_CONN_INTERVAL_MIN,
+                                         cfg::BLE_ADV_CONN_INTERVAL_MAX);
         // NimBLE 2.x no longer advertises the device name by default; set it
         // explicitly so the app still sees "baby" in scan results (mirrors
         // Bluedroid, which auto-advertised the init() name).
@@ -362,7 +387,8 @@ bool isStatusSubscribed() {
     return s_statusSubscribed;
 }
 
-void onWifiUp() {
+static void renegotiateConnParams(uint16_t intervalMin, uint16_t intervalMax,
+                                  uint16_t latency, const char* reason) {
     if (pServer == nullptr) {
         return;
     }
@@ -374,16 +400,35 @@ void onWifiUp() {
         NimBLEConnInfo info = pServer->getPeerInfo(i);
         const uint16_t handle = info.getConnHandle();
         pServer->updateConnParams(handle,
-                                  cfg::BLE_CONN_INTERVAL_MIN,
-                                  cfg::BLE_CONN_INTERVAL_MAX,
-                                  0 /*latency*/,
+                                  intervalMin,
+                                  intervalMax,
+                                  latency,
                                   cfg::BLE_CONN_SUPERVISION_TIMEOUT);
         LOG_INFO(TAG_BLE,
-                 "Renegotiated BLE conn_handle=%u for Wi-Fi coex (%u-%u)",
+                 "Renegotiated BLE conn_handle=%u for %s (%u-%u lat=%u)",
                  static_cast<unsigned int>(handle),
-                 static_cast<unsigned int>(cfg::BLE_CONN_INTERVAL_MIN),
-                 static_cast<unsigned int>(cfg::BLE_CONN_INTERVAL_MAX));
+                 reason,
+                 static_cast<unsigned int>(intervalMin),
+                 static_cast<unsigned int>(intervalMax),
+                 static_cast<unsigned int>(latency));
     }
+}
+
+void onWifiUp() {
+    // 100–200 ms + latency 4: peripheral may skip up to 4 connection events,
+    // freeing RF for STA DHCP/ARP/HTTP while keeping the GATT link.
+    renegotiateConnParams(cfg::BLE_WIFI_COEX_CONN_INTERVAL_MIN,
+                          cfg::BLE_WIFI_COEX_CONN_INTERVAL_MAX,
+                          cfg::BLE_WIFI_COEX_LATENCY,
+                          "Wi-Fi coex");
+}
+
+void onWifiDown() {
+    // Wi-Fi gone — drop latency so Status/PING stay responsive.
+    renegotiateConnParams(cfg::BLE_ADV_CONN_INTERVAL_MIN,
+                          cfg::BLE_ADV_CONN_INTERVAL_MAX,
+                          0 /*latency*/,
+                          "Wi-Fi down");
 }
 
 size_t maxNotifyPayload() {

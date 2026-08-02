@@ -1,6 +1,9 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <SD_MMC.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 
 #include <array>
 
@@ -66,13 +69,15 @@ static uint32_t s_modeStartMs = 0;
 static bool s_buttonArmed = false;
 static bool s_awaitButtonRelease = false;
 
-// Set from the NimBLE host task (GATT write callback), consumed on loop().
-// Camera + SD work must NOT run on the host task — its stack is 8 KB
-// (CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE) and already carries ~1 KB of logger
-// frames. Funnelling every capture through loop() also makes "capture attempts
-// are serialised" structural rather than mutex-based.
+// Set from the NimBLE host task (GATT write callback), consumed on loop()
+// which posts to the Core-1 photo_capture task. Camera + SD work must NOT run
+// on the host task — its stack is 8 KB (CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE)
+// and already carries ~1 KB of logger frames. Funneling every capture through
+// the dedicated task also makes "capture attempts are serialised" structural.
 static volatile bool s_captureRequested = false;
 static volatile bool s_captureInFlight = false;
+static TaskHandle_t s_captureTaskHandle = nullptr;
+static SemaphoreHandle_t s_captureDoneSem = nullptr;
 #if LOG_ENABLE_FILE
 static bool s_loggerFileStarted = false;
 #endif
@@ -116,6 +121,10 @@ static volatile bool s_bleCentralGone = false;
 // was deep-slept out from under after cfg::IDLE_TIMEOUT_MS, which is exactly
 // what the heartbeat exists to prevent (feature.md §2).
 void noteBleActivity() { lastActivityMs = millis(); }
+
+// Same role as noteBleActivity for the LAN path — HTTP traffic also counts as
+// liveness so an actively-used device is not deep-slept while BLE is quiet.
+void noteHttpActivity() { lastActivityMs = millis(); }
 
 // Flag Wi-Fi teardown for loop(). Must not touch WiFi/HTTP/mDNS here.
 void noteBleCentralDisconnected() { s_bleCentralGone = true; }
@@ -169,8 +178,28 @@ static void finishScanNotify(size_t n) {
     size_t budget = bleConnectivity::maxNotifyPayload()
                   - strlen(cfg::BLE_PAYLOAD_NETWORKS)
                   - 1;
-    bleConnectivity::notifyNetworks(
-        wifiManager::buildNetworksCsv(s_scanSsids, n, budget));
+    const String csv =
+        wifiManager::buildNetworksCsv(s_scanSsids, n, budget);
+    const bool wifiWasUp = wifiManager::isLinkUp();
+
+    // SCAN_DONE leaves the single radio Wi-Fi-biased. A one-shot Status notify
+    // here is often dropped (serial still logs NETWORKS:; app never sees it;
+    // later PING/PONG works). Snap BLE back to the short adv interval in case a
+    // prior CONNECT left the 1000 ms coex params, prefer BT, then notify across
+    // several connection events.
+    bleConnectivity::onWifiDown();
+    wifiManager::preferBleCoex();
+    for (uint8_t i = 0; i < cfg::BLE_NETWORKS_NOTIFY_ATTEMPTS; ++i) {
+        delay(cfg::BLE_NETWORKS_NOTIFY_GAP_MS);
+        bleConnectivity::notifyNetworks(csv);
+    }
+    if (wifiWasUp) {
+        wifiManager::restoreCoex();
+        bleConnectivity::onWifiUp();
+    } else {
+        wifiManager::restoreCoex();
+    }
+
     if (wifiManager::getMode() == wifiManager::WifiMode::STA ||
         wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ||
         wifiManager::getMode() == wifiManager::WifiMode::AP) {
@@ -215,6 +244,9 @@ static void finalizeWifiBringUp(const char* connectedModeLabel) {
 }
 
 static void failActiveWifiOp() {
+    // CONNECT stretched BLE to coex intervals before WiFi.begin; restore the
+    // shorter advertising range when association/DHCP fails while GATT stays.
+    bleConnectivity::onWifiDown();
     rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
     // Boot rejoin has no central yet — still emit WIFI_FAILED for consistency
     // when a central is (or later becomes) subscribed.
@@ -524,6 +556,14 @@ void handleBleCommand(const String& command) {
     }
 }
 
+// Bring the NimBLE stack up and wire its callbacks (setup path).
+static void startBleStack() {
+    bleConnectivity::init();
+    bleConnectivity::setCommandCallback(handleBleCommand);
+    bleConnectivity::setActivityCallback(noteBleActivity);
+    bleConnectivity::setDisconnectCallback(noteBleCentralDisconnected);
+}
+
 void initLogger() {
     Serial.begin(115200);
     unsigned long start = millis();
@@ -606,14 +646,35 @@ void configureExt1Wakeup() {
 
 // cppcheck-suppress unusedFunction
 void deinitWatchdogIfActive() {
-    esp_err_t err = esp_task_wdt_deinit();
+    // TWDT watches IDLE0 by default. With loopTask pinned to Core 0, a tight
+    // loop starves IDLE0 and the TWDT panics ("IDLE0 … CPU 0: loopTask").
+    // Unsubscribe idle tasks first — deinit fails with ESP_ERR_INVALID_STATE
+    // while any subscriber remains.
+#if !CONFIG_FREERTOS_UNICORE
+    (void)esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(0));
+    (void)esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(1));
+#else
+    (void)esp_task_wdt_delete(xTaskGetIdleTaskHandle());
+#endif
+    (void)esp_task_wdt_delete(nullptr);  // loopTask, if it was subscribed
+
+    const esp_err_t err = esp_task_wdt_deinit();
     if (err == ESP_OK) {
         LOG_INFO(TAG_SYS, "Watchdog de-initialized");
+    } else if (err == ESP_ERR_NOT_FOUND) {
+        LOG_INFO(TAG_SYS, "Watchdog already de-initialized");
+    } else {
+        LOG_WARNING(TAG_SYS, "Watchdog deinit failed (%d) — loop must yield",
+                    static_cast<int>(err));
     }
 }
 
 // Reserve -> capture -> store -> commit. Returns true and sets `outId` only
-// when the JPEG is durably on the card.
+// when the JPEG is durably on the card. Runs on the Core-1 photo_capture task.
+// The SD mutex is taken only around actual SD_MMC work (each storage:: helper
+// locks internally; the exists/reconcile block below locks here) — holding it
+// across camera::capture() or the NVS commit would stall Core-0 HTTP/logger
+// for the whole frame-grab duration for no reason.
 static bool capturePhotoToStorage(uint32_t& outId) {
     if (!storage::ensureMounted()) {
         LOG_ERROR(TAG_STRG, "SD init failed");
@@ -636,20 +697,23 @@ static bool capturePhotoToStorage(uint32_t& outId) {
     deepsleep::generateFilename(filename.data(), filename.size(),
                                 static_cast<int32_t>(id));
 
-    if (SD_MMC.exists(filename.data())) {
-        LOG_WARNING(TAG_CAM,
-                    "Photo id %u collides with an existing file — reconciling",
-                    static_cast<unsigned int>(id));
-        (void)photoStore::reconcileWithStorage();
-        if (!photoStore::reserveId(id)) {
-            return false;
-        }
-        deepsleep::generateFilename(filename.data(), filename.size(),
-                                    static_cast<int32_t>(id));
+    {
+        storage::SdLock sdGuard;
         if (SD_MMC.exists(filename.data())) {
-            LOG_ERROR(TAG_CAM, "Photo id %u still collides after reconcile",
-                      static_cast<unsigned int>(id));
-            return false;
+            LOG_WARNING(TAG_CAM,
+                        "Photo id %u collides with an existing file — reconciling",
+                        static_cast<unsigned int>(id));
+            (void)photoStore::reconcileWithStorage();
+            if (!photoStore::reserveId(id)) {
+                return false;
+            }
+            deepsleep::generateFilename(filename.data(), filename.size(),
+                                        static_cast<int32_t>(id));
+            if (SD_MMC.exists(filename.data())) {
+                LOG_ERROR(TAG_CAM, "Photo id %u still collides after reconcile",
+                          static_cast<unsigned int>(id));
+                return false;
+            }
         }
     }
 
@@ -676,10 +740,9 @@ static bool capturePhotoToStorage(uint32_t& outId) {
     return true;
 }
 
-// The single entry point for both triggers: performs the attempt and emits
-// EXACTLY ONE Status notification, and only when a central is subscribed.
+// The single entry point on the photo_capture task: performs the attempt and
+// emits EXACTLY ONE Status notification, and only when a central is subscribed.
 static void runCaptureAttempt() {
-    s_captureInFlight = true;
     uint32_t id = 0;
     const bool ok = capturePhotoToStorage(id);
     if (bleConnectivity::isCentralConnected() && bleConnectivity::isStatusSubscribed()) {
@@ -689,7 +752,66 @@ static void runCaptureAttempt() {
             bleConnectivity::notifyPhotoFailed();
         }
     }
-    s_captureInFlight = false;
+}
+
+// Core-1 photo worker. Blocks on a task notification; each notify runs one
+// capture attempt. Ordering matters: the done semaphore is given BEFORE
+// s_captureInFlight clears, so a new requester that observes inFlight==false
+// is guaranteed the previous give already happened — its drain-then-wait in
+// requestCapture() cannot consume a stale give and return early.
+// s_captureDoneSem is never null here: startPhotoCaptureTask() creates it
+// before the task, and bails out without a task if the alloc fails.
+static void photoCaptureTask(void* /*param*/) {
+    LOG_INFO(TAG_CAM, "photo_capture task running on core %d",
+             static_cast<int>(xPortGetCoreID()));
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        runCaptureAttempt();
+        xSemaphoreGive(s_captureDoneSem);
+        s_captureInFlight = false;
+    }
+}
+
+// Post one capture to the Core-1 task. When waitForDone is true, block until
+// the attempt finishes (wake-path / Wokwi ordering). Returns false if the
+// task is missing or a capture is already in flight / queued.
+static bool requestCapture(bool waitForDone) {
+    if (s_captureTaskHandle == nullptr) {
+        LOG_ERROR(TAG_CAM, "photo_capture task not started");
+        return false;
+    }
+    if (s_captureInFlight) {
+        LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture already in flight");
+        return false;
+    }
+    // Claim before notify so a concurrent BLE CAPTURE / button press sees busy.
+    s_captureInFlight = true;
+    // Drain the previous attempt's give (safe: inFlight==false above means the
+    // worker already gave it) so the wait below is for *this* attempt.
+    (void)xSemaphoreTake(s_captureDoneSem, 0);
+    xTaskNotifyGive(s_captureTaskHandle);
+    if (waitForDone) {
+        (void)xSemaphoreTake(s_captureDoneSem, portMAX_DELAY);
+    }
+    return true;
+}
+
+// Bounded wait for an in-flight Core-1 capture before deep sleep, so power is
+// never yanked mid SD write (torn photo file / FAT corruption).
+static void waitForCaptureIdle() {
+    if (!s_captureInFlight) {
+        return;
+    }
+    LOG_INFO(TAG_SYS, "Waiting for in-flight capture before sleep");
+    constexpr uint32_t MAX_WAIT_MS = 15000;
+    const uint32_t start = millis();
+    while (s_captureInFlight && (millis() - start) < MAX_WAIT_MS) {
+        delay(10);
+    }
+    if (s_captureInFlight) {
+        LOG_WARNING(TAG_SYS, "Capture still in flight after %lu ms — sleeping anyway",
+                    static_cast<unsigned long>(MAX_WAIT_MS));
+    }
 }
 
 static void processPendingCapture() {
@@ -697,11 +819,31 @@ static void processPendingCapture() {
         return;
     }
     s_captureRequested = false;
-    runCaptureAttempt();
+    (void)requestCapture(/*waitForDone=*/false);
 }
 
 void capturePhoto() {
-    runCaptureAttempt();
+    (void)requestCapture(/*waitForDone=*/true);
+}
+
+static void startPhotoCaptureTask() {
+    s_captureDoneSem = xSemaphoreCreateBinary();
+    if (s_captureDoneSem == nullptr) {
+        LOG_ERROR(TAG_CAM, "photo_capture done semaphore alloc failed");
+        return;
+    }
+    const BaseType_t ok = xTaskCreatePinnedToCore(
+        photoCaptureTask,
+        "photo_capture",
+        cfg::PHOTO_CAPTURE_TASK_STACK,
+        nullptr,
+        static_cast<UBaseType_t>(cfg::PHOTO_CAPTURE_TASK_PRIORITY),
+        &s_captureTaskHandle,
+        cfg::PHOTO_CAPTURE_TASK_CORE);
+    if (ok != pdPASS) {
+        s_captureTaskHandle = nullptr;
+        LOG_ERROR(TAG_CAM, "photo_capture task alloc failed");
+    }
 }
 
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION
@@ -760,11 +902,18 @@ void setup() {
     rgbLed::set(rgbLed::State::BootFlash);  // blocking 150 ms white flash
 
     initLogger();
+    // SD mutex must exist before the Core-1 capture task can contend for it.
+    storage::initSdLock();
+    // Serialise logger SD flush against Core-1 capture / HTTP (Logger stays
+    // Storage-agnostic via function-pointer hooks).
+    logger::setSdLockHooks(storage::lockSd, storage::unlockSd);
+    LOG_INFO(TAG_SYS, "Arduino loopTask on core %d (WiFi/BLE affinity)",
+             static_cast<int>(xPortGetCoreID()));
 
-    bleConnectivity::init();
-    bleConnectivity::setCommandCallback(handleBleCommand);
-    bleConnectivity::setActivityCallback(noteBleActivity);
-    bleConnectivity::setDisconnectCallback(noteBleCentralDisconnected);
+    startPhotoCaptureTask();
+
+    startBleStack();
+    httpServer::setActivityCallback(noteHttpActivity);
 
     // Advertise first so the app can connect over BLE while boot Wi-Fi
     // rejoin/scan runs non-blocking on loop() (was blocking setup for ≤10s).
@@ -845,7 +994,7 @@ void setup() {
             // Skip photo capture on long-press.
         } else {
             s_connectivityMode = ConnectivityMode::PhotoWake;
-            runCaptureAttempt();
+            (void)requestCapture(/*waitForDone=*/true);
         }
     } else {
         LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
@@ -915,7 +1064,7 @@ void handleButtonWhileAwake() {
         }
     } else {
         LOG_INFO(TAG_SYS, "Short press: capturing photo");
-        runCaptureAttempt();
+        (void)requestCapture(/*waitForDone=*/false);
         // Same activity promotion handleBleCommand() applies: a deliberate
         // capture is user activity, so it lifts the session out of the 2-min
         // advertising window and onto the full idle timeout.
@@ -938,6 +1087,7 @@ void handleButtonWhileAwake() {
 // advertising, deinit NimBLE, re-arm EXT1 wake, enter deep sleep. Called only
 // from loop() (single-threaded); never returns.
 static void shutdownRadiosAndDeepSleep() {
+    waitForCaptureIdle();  // never sleep mid SD write (Core-1 capture)
     httpServer::stop();
     mdnsManager::stop();
     wifiManager::disconnect();
@@ -1020,5 +1170,10 @@ void loop() {
             shutdownRadiosAndDeepSleep();
         }
     }
+
+    // loopTask shares Core 0 with WiFi/BLE. Without a tick delay IDLE0 never
+    // runs and the task WDT aborts ("IDLE0 … CPU 0: loopTask") under scan/coex
+    // load. Arduino only auto-yields on UNICORE builds.
+    delay(1);
 #endif
 }
