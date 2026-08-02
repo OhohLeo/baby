@@ -231,6 +231,13 @@ constexpr char BLE_PAYLOAD_LOG_REFUSED_MTU[] = "LOG_REFUSED_MTU";
 // literal in the parser (only Status-side tokens live in cfg::).
 constexpr char BLE_PAYLOAD_PHOTO[] = "PHOTO";
 constexpr char BLE_PAYLOAD_PHOTO_FAILED[] = "PHOTO_FAILED";
+// Switchable transport (feature: switchable-transport / contracts/ble
+// gatt-profile.yaml). SWITCHING:<kind> is emitted mid-switch (the target
+// kind); SWITCH_FAILED:<kind> is emitted on a switch that fails and reverts
+// (the requested kind). Colon concatenated by bleConnectivity::notifySwitch{,
+// Failed}, matching the NETWORKS / TRANSPORT / PREF style.
+constexpr char BLE_PAYLOAD_SWITCHING[] = "SWITCHING";
+constexpr char BLE_PAYLOAD_SWITCH_FAILED[] = "SWITCH_FAILED";
 
 // Photo capture FreeRTOS task (Core 1). Camera + SD write must not share the
 // Arduino loopTask with WiFi/BLE/HTTP (those stay on Core 0). Stack sized for

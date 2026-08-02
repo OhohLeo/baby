@@ -26,6 +26,15 @@ void notifyWifiReady(const String& ip);
 void notifyNetworks(const String& csv);
 // TRANSPORT:<kind> — reply to STATUS (non-mutating).
 void notifyTransport(const String& kind);
+// SWITCHING:<kind> — emitted on the Status characteristic when a
+// SWITCH:<kind> request is accepted and the new transport is being brought
+// up. Kind is the switch target ("ble" | "wifi"). feature.md §2.3 step 3.
+void notifySwitching(const String& kind);
+// SWITCH_FAILED:<kind> — emitted when a switch cannot complete (unknown kind,
+// LINK_READY timeout, NVS-creds-missing, in-flight work rejection, etc.); the
+// device reverts to the prior active transport and re-emits TRANSPORT:<old>.
+// feature.md §2.3 step 5 / §2.3.1.
+void notifySwitchFailed(const String& kind);
 // PREF:<value> — reply to GET_PREF / echo for SET_PREF.
 void notifyPref(const String& value);
 // PHOTO:<id> — unpadded decimal identifier after a durable capture.

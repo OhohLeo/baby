@@ -370,6 +370,14 @@ void notifyTransport(const String& kind) {
     notifyStatus(String(cfg::BLE_PAYLOAD_TRANSPORT) + ":" + kind);
 }
 
+void notifySwitching(const String& kind) {
+    notifyStatus(String(cfg::BLE_PAYLOAD_SWITCHING) + ":" + kind);
+}
+
+void notifySwitchFailed(const String& kind) {
+    notifyStatus(String(cfg::BLE_PAYLOAD_SWITCH_FAILED) + ":" + kind);
+}
+
 void notifyPref(const String& value) {
     notifyStatus(String(cfg::BLE_PAYLOAD_PREF) + ":" + value);
 }
