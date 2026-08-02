@@ -98,6 +98,14 @@ const char* activeTransportKind() {
     return activeKindOf(s_activeTransport);
 }
 
+// True iff a SWITCH is in flight (s_pendingSwitch != None). Defined after the
+// PendingSwitch enum (below). Used by the handleBleCommand SWITCH arm and the
+// HTTP `POST /transport` handler (§5 #12) to reject a second switch
+// mid-SWITCHING without aborting the in-flight switch (feature.md §2.3.1
+// re-entrancy — BLE emits SWITCH_FAILED:<2nd-kind>; HTTP 409
+// {"error":"SWITCH_IN_PROGRESS"}).
+bool transportSwitchPending();
+
 // Update s_activeTransport and, on change, emit TRANSPORT:<kind> on the Status
 // characteristic. Invoked from either the NimBLE host task (Command writes)
 // or loop() (Wi-Fi FSM / switch execution); bleConnectivity::notifyTransport
@@ -185,6 +193,10 @@ static volatile PendingSwitch s_pendingSwitch = PendingSwitch::None;
 // Sub-state for BleWaiting/BleReverting (read/written from loop() only — Core 0).
 static uint32_t s_switchBleWaitStartMs = 0;
 static uint8_t s_switchBleRevertAttempts = 0;
+
+bool transportSwitchPending() {
+    return s_pendingSwitch != PendingSwitch::None;
+}
 
 // SET_PREF NVS write deferred off the NimBLE host task.
 static volatile bool s_pendingSetPref = false;
@@ -800,8 +812,9 @@ void handleBleCommand(const String& command) {
                     break;
                 }
                 // Re-entrancy: another switch already pending — reject without
-                // aborting the in-flight switch (full surface in §5 #7).
-                if (s_pendingSwitch != PendingSwitch::None) {
+                // aborting the in-flight switch (feature.md §2.3.1). HTTP path
+                // surfaces this as 409 {"error":"SWITCH_IN_PROGRESS"} (§5 #12).
+                if (transportSwitchPending()) {
                     bleConnectivity::notifySwitchFailed("ble");
                     break;
                 }
@@ -825,12 +838,11 @@ void handleBleCommand(const String& command) {
                 bleConnectivity::notifyTransport(activeTransportKind());
                 break;
             }
-            // Re-entrancy: another SWITCH is already pending — reject this
-            // request without aborting the in-flight switch. The dedicated
-            // s_pendingSwitch guard lands in §5 #7; this guard is enough for
-            // the wifi→wifi race because queueWifiOp below would also refuse
-            // a second wifi bring-up.
-            if (s_pendingSwitch != PendingSwitch::None) {
+            // Re-entrancy: another switch already pending — reject this request
+            // without aborting the in-flight switch. queueWifiOp would also
+            // refuse a second wifi bring-up; this guard is the contract-level
+            // re-entrancy rejection that also covers the wifi→ble race.
+            if (transportSwitchPending()) {
                 bleConnectivity::notifySwitchFailed("wifi");
                 break;
             }
