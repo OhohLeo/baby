@@ -160,6 +160,20 @@ const en = {
     // NotificationCenter entry on GOING_TO_SLEEP — verbatim from feature.md §2.
     notification: 'ESP32 entering Deep Sleep mode',
   },
+  photos: {
+    title: 'Photos',
+    capture: 'Take a photo',
+    capturing: 'Capturing…',
+    captureFailed: 'Capture failed. Try again.',
+    loading: 'Loading photo…',
+    loadFailed: 'Could not load the photo.',
+    retry: 'Retry',
+    empty: 'No photo yet. Capture one to preview it here.',
+    needsWifi: 'Preview needs Wi-Fi. Capture still works over Bluetooth.',
+    needsBle: 'Connect over Bluetooth to capture.',
+    previewLabel: 'Latest photo from {{name}}',
+    notification: 'New photo on {{name}} (#{{id}})',
+  },
 };
 
 export default en;
@@ -315,6 +329,20 @@ export type TranslationDictionary = {
     removeLabel: string;
   };
   sleep: {
+    notification: string;
+  };
+  photos: {
+    title: string;
+    capture: string;
+    capturing: string;
+    captureFailed: string;
+    loading: string;
+    loadFailed: string;
+    retry: string;
+    empty: string;
+    needsWifi: string;
+    needsBle: string;
+    previewLabel: string;
     notification: string;
   };
 };

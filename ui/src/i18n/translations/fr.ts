@@ -161,6 +161,20 @@ const fr: TranslationDictionary = {
   sleep: {
     notification: "L'ESP32 entre en mode Deep Sleep",
   },
+  photos: {
+    title: 'Photos',
+    capture: 'Prendre une photo',
+    capturing: 'Capture…',
+    captureFailed: 'Échec de la capture. Réessayez.',
+    loading: 'Chargement de la photo…',
+    loadFailed: 'Impossible de charger la photo.',
+    retry: 'Réessayer',
+    empty: "Pas encore de photo. Capturez-en une pour l'afficher ici.",
+    needsWifi: 'L’aperçu nécessite le Wi-Fi. La capture fonctionne encore en Bluetooth.',
+    needsBle: 'Connectez-vous en Bluetooth pour capturer.',
+    previewLabel: 'Dernière photo de {{name}}',
+    notification: 'Nouvelle photo sur {{name}} (#{{id}})',
+  },
 };
 
 export default fr;
