@@ -1,12 +1,16 @@
 #include "HttpServer.h"
 #include "Config.h"
+#include "DeepSleep.h"
 #include "Logger.h"
+#include "PhotoStore.h"
 #include "Storage.h"
 #include "WifiManager.h"
 
 #include <WebServer.h>
 #include <SD_MMC.h>
 #include <ArduinoJson.h>
+#include <uri/UriBraces.h>
+#include <array>
 
 static WebServer* pServer = nullptr;
 static bool serverRunning = false;
@@ -127,6 +131,46 @@ void handleUpload() {
     }
 }
 
+void handleGetPhotoNoId() {
+    pServer->send(400, "application/json", "{\"error\":\"invalid photo id\"}");
+}
+
+void handleGetPhoto() {
+    const String raw = pServer->pathArg(0);
+    uint32_t id = 0;
+    if (!photoStore::parseId(raw.c_str(), id)) {
+        pServer->send(400, "application/json", "{\"error\":\"invalid photo id\"}");
+        return;
+    }
+
+    if (!storage::ensureMounted()) {
+        pServer->send(503, "application/json", "{\"error\":\"storage unavailable\"}");
+        return;
+    }
+
+    std::array<char, cfg::FILENAME_BUF_SIZE> path{};
+    deepsleep::generateFilename(path.data(), path.size(), static_cast<int32_t>(id));
+
+    if (!SD_MMC.exists(path.data())) {
+        pServer->send(404, "application/json", "{\"error\":\"photo not found\"}");
+        return;
+    }
+
+    File file = SD_MMC.open(path.data(), FILE_READ);
+    if (!file) {
+        pServer->send(503, "application/json", "{\"error\":\"storage unavailable\"}");
+        return;
+    }
+
+    const size_t expected = file.size();
+    const size_t sent = pServer->streamFile(file, cfg::HTTP_CONTENT_TYPE_JPEG);
+    file.close();
+    if (sent != expected) {
+        LOG_WARNING(TAG_HTTP, "Photo %u short send (%zu/%zu)",
+                    static_cast<unsigned int>(id), sent, expected);
+    }
+}
+
 void handleNotFound() {
     pServer->send(404, "application/json", "{\"error\":\"not found\"}");
 }
@@ -149,6 +193,9 @@ void start() {
     pServer->on("/status", HTTP_GET, handleStatus);
     pServer->on("/prefs", HTTP_PUT, handlePutPrefs);
     pServer->on("/upload", HTTP_POST, [](){}, handleUpload);
+    pServer->on(UriBraces("/photos/{}"), HTTP_GET, handleGetPhoto);
+    pServer->on("/photos", HTTP_GET, handleGetPhotoNoId);
+    pServer->on("/photos/", HTTP_GET, handleGetPhotoNoId);
     pServer->onNotFound(handleNotFound);
     
     pServer->begin();
