@@ -37,6 +37,7 @@ export const ICON_MAP: Record<string, string> = {
   eye: 'eye-outline',
   eye_off: 'eye-off-outline',
   sleep: 'sleep',
+  photo_camera: 'camera',
 };
 
 export function mapIcon(name: string): string {
