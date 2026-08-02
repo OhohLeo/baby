@@ -45,6 +45,11 @@ export const BLE_COMMANDS = {
   GET_PREF: 'GET_PREF',
   /** Write provisioning_strategy → `PREF:<value>` echo (v2). */
   SET_PREF: (value: string) => `SET_PREF:${value}`,
+  /**
+   * Bare capture opcode — no argument. A trailing argument is malformed and
+   * silently ignored by the device (feature.md §2).
+   */
+  CAPTURE: 'CAPTURE',
 };
 
 export const BLE_PAYLOAD_TOKENS = {
@@ -96,6 +101,13 @@ export const BLE_PAYLOAD_TOKENS = {
    * value ∈ rejoin_first | scan_first.
    */
   PREF: 'PREF',
+  /**
+   * `PHOTO:<id>` — a photo was captured and durably stored. Split on the
+   * first `:` only; the tail is the decimal identifier.
+   */
+  PHOTO: 'PHOTO',
+  /** Capture attempt failed; no identifier exists. */
+  PHOTO_FAILED: 'PHOTO_FAILED',
 } as const;
 
 /**
@@ -106,6 +118,14 @@ export const BLE_PAYLOAD_TOKENS = {
  * arrives. See `WifiSetup.tsx`.
  */
 export const WIFI_CONNECT_TIMEOUT_MS = 70_000;
+
+/**
+ * Client-side capture timeout (feature.md §2). Covers camera + JPEG encode +
+ * durable SD write + BLE notify latency. Much shorter than
+ * `WIFI_CONNECT_TIMEOUT_MS` — capture has no 60 s association window. Expiry
+ * is treated like `PHOTO_FAILED`.
+ */
+export const PHOTO_CAPTURE_TIMEOUT_MS = 15_000;
 
 /**
  * Heartbeat target cadence (feature.md §2: 30 s). The app writes `PING` to the
