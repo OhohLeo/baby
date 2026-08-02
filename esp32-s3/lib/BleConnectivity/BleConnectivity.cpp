@@ -18,6 +18,11 @@ static bleConnectivity::DisconnectCallback disconnectCallback = nullptr;
 volatile bool linkReadyEmitted = false;
 static bool s_statusSubscribed = false;
 static bool s_initialized = false;
+// True while teardown() is routing the stack down (R2 #1). ServerCallbacks::
+// onDisconnect checks this and suppresses the disconnectCallback() (so main
+// doesn't queue a Wi-Fi teardown for the radio we just brought up) and the
+// advertising resume (BLE is going down, not the central).
+static bool s_inTeardown = false;
 
 // Advertiser state. `advertising` backs isAdvertising(); `advertisingConfigured`
 // makes the one-shot payload setup in startAdvertising() idempotent.
@@ -136,6 +141,18 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         // clears central-subscribed, zeroes the cached MTU, and drops the
         // ring buffer.
         bleLogStreaming::onDisconnect();
+        // R2 #1 transport teardown: when teardown() routes the stack down it
+        // calls NimBLEDevice::deinit(true), which fires onDisconnect for any
+        // connected central. Suppress the legacy "central gone → tear Wi-Fi
+        // down + restart BLE advertising" side-effects (the device is going
+        // Wi-Fi-active on purpose); the central should observe a clean
+        // disconnect (analogous to GOING_TO_SLEEP).
+        if (s_inTeardown) {
+            LOG_INFO(TAG_BLE,
+                     "Central disconnected during transport teardown, reason=0x%04x",
+                     static_cast<unsigned int>(reason));
+            return;
+        }
         // reason is a NimBLE HCI status (often BLE_HS_HCI_ERR(hci_code)).
         // Desktop Web Bluetooth (BlueZ) has been observed to drop within tens
         // of ms after connect when advertising preferred intervals are too
@@ -304,6 +321,38 @@ void init() {
 
     s_initialized = true;
     LOG_INFO(TAG_BLE, "BLE GATT server initialized");
+}
+
+void teardown() {
+    // R2 #1 inactive-radio full teardown (esp32_spec §4.3). Called from
+    // finalizeWifiBringUp AFTER setActiveTransport(Wifi*) emits
+    // TRANSPORT:wifi_*. Idempotent — a no-op if BLE was never initialised.
+    if (!s_initialized) {
+        return;
+    }
+    s_inTeardown = true;  // suppress onDisconnect's Wi-Fi teardown + ad resume
+    stopAdvertising();
+    // Stop the BLE log stream (idempotent). Safe to invoke directly: the
+    // helper flips streaming off + clears central-subscribed + drops the ring;
+    // the log_ble_stream task is not deleted (per its own NOTE), only gated.
+    bleLogStreaming::onDisconnect();
+    linkReadyEmitted = false;
+    s_statusSubscribed = false;
+    // NimBLEDevice::deinit(true) releases the BLE controller + host task; it
+    // invokes onDisconnect for any connected central, which (because
+    // s_inTeardown is true) only logs without queueing a Wi-Fi teardown.
+    NimBLEDevice::deinit(true);
+    pServer = nullptr;
+    pCommandChar = nullptr;
+    pStatusChar = nullptr;
+    pLogControlChar = nullptr;
+    pLogStreamChar = nullptr;
+    advertising = false;
+    advertisingConfigured = false;
+    s_initialized = false;  // so a subsequent init() rebuilds the GATT server.
+    s_inTeardown = false;
+    LOG_INFO(TAG_BLE,
+             "BLE torn down after transport switch (central disconnected)");
 }
 
 void startAdvertising() {

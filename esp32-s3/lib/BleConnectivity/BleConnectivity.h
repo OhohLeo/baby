@@ -11,6 +11,13 @@ namespace bleConnectivity {
 void init();
 void startAdvertising();
 void stopAdvertising();
+// Full teardown for R2 #1 inactive-radio full teardown (esp32_spec §4.3):
+// after a successful ble→wifi switch, stop advertising, gracefully disconnect
+// any connected central, stop log streaming, release the NimBLE controller
+// + host, and flip s_initialized=false so a subsequent init() rebuilds the
+// GATT server on a wifi→ble switch. The caller has already emitted
+// TRANSPORT:wifi_* (no Status notify here). Safe to call from loop() only.
+void teardown();
 
 // True while the advertiser is running. Lets callers implement "start it if it
 // isn't already" without re-entering startAdvertising(), whose payload setup is

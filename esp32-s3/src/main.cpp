@@ -374,6 +374,19 @@ static void finalizeWifiBringUp(const char* connectedModeLabel) {
         default:
             break;
     }
+    // R2 #1 inactive-radio full teardown: now that Wi-Fi is the active control
+    // channel (TRANSPORT:wifi_* already emitted above), BLE is fully torn
+    // down so its command surface is unreachable while Wi-Fi is up. The
+    // connected central (if any) sees a clean disconnect analogous to
+    // GOING_TO_SLEEP — the onDisconnect side-effect that would tear Wi-Fi
+    // back down is suppressed inside teardown() (s_inTeardown flag). A later
+    // SWITCH:ble over HTTP will call bleConnectivity::init() (which rebuilds
+    // the GATT server since teardown reset s_initialized=false).
+    if (s_activeTransport == ActiveTransport::WifiSta ||
+        s_activeTransport == ActiveTransport::WifiAp ||
+        s_activeTransport == ActiveTransport::WifiHotspot) {
+        bleConnectivity::teardown();
+    }
 }
 
 static void failActiveWifiOp() {
@@ -567,6 +580,14 @@ static void processPendingSwitch() {
             if (s_switchBleWaitStartMs == 0) {
                 httpServer::stop();
                 mdnsManager::stop();
+                // Cancel any queued/in-flight Wi-Fi op (e.g. an in-progress
+                // CONNECT) before disconnecting — mirrors the established
+                // tearDownWifiAfterBleDisconnect sequence.
+                s_pendingWifiOp = PendingWifiOp::None;
+                s_activeWifiOp = PendingWifiOp::None;
+                s_pendingWifiSsid = "";
+                s_pendingWifiPassword = "";
+                wifiManager::cancelAsync();
                 if (wifiManager::getMode() != wifiManager::WifiMode::IDLE) {
                     wifiManager::disconnect();  // logs "Wi-Fi disconnected"
                 }
