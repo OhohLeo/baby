@@ -19,6 +19,11 @@ tags:
     description: File upload and data transfer endpoints
   - name: Photos
     description: JPEG photo retrieval by identifier
+  - name: Control
+    description: >-
+      Transport-parity control endpoints (Wi-Fi provisioning, sleep, capture,
+      transport switch, log streaming). Each mirrors a BLE Command opcode /
+      Status token of the Baby Control GATT service (see feature.md §2).
 servers:
   - url: http://baby.local
     description: ESP32-S3 device on the local network
@@ -117,6 +122,29 @@ paths:
                 $ref: '#/components/schemas/Error'
 
   /prefs:
+    get:
+      operationId: getDevicePrefs
+      summary: Read device preferences
+      description: >-
+        Read the NVS-backed provisioning_strategy. HTTP parity for the BLE
+        `GET_PREF` opcode (BLE → `PREF:<value>` Status token). Only reachable
+        once the device has an IP (use BLE `GET_PREF` while provisioning).
+      tags:
+        - Device
+      responses:
+        '200':
+          description: Current device preferences
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevicePrefs'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
     put:
       operationId: putDevicePrefs
       summary: Update device preferences
@@ -162,7 +190,9 @@ paths:
         announced over BLE as `PHOTO:<id>` (unpadded on the wire; zero-padded
         forms such as `000042` MUST be accepted as equivalent). The stored file
         name is `/photos/photo_<NNNNNN>.jpg` with a 6-digit zero-padded stem.
-        This endpoint only reads; capture remains BLE-only (`CAPTURE`).
+        This endpoint only reads; capture is triggered via the control endpoint
+        `POST /capture` (HTTP parity for the BLE `CAPTURE` opcode; see
+        feature.md §2.1).
       tags:
         - Photos
       parameters:
@@ -204,6 +234,353 @@ paths:
                 $ref: '#/components/schemas/Error'
         '503':
           description: Storage subsystem unavailable; existence cannot be determined
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  # ── Control (transport parity) ──────────────────────────────────────────
+  # The endpoints below mirror BLE Command opcodes / Status tokens of the
+  # Baby Control GATT service (see contracts/ble/gatt-profile.yaml), giving the
+  # app a transport-agnostic command layer (feature.md §2.1). They are only
+  # required to be reachable while Wi-Fi is the active transport (see §2.5).
+
+  /wifi/scan:
+    post:
+      operationId: scanWifi
+      summary: Trigger a one-shot Wi-Fi scan
+      description: >-
+        HTTP parity for the BLE `SCAN_WIFI` opcode. Triggers a one-shot Wi-Fi
+        scan and returns the discovered SSIDs strongest-RSSI-first, deduplicated,
+        hidden and empty SSIDs omitted — the same content as the BLE
+        `NETWORKS:<csv>` Status token but as a JSON array (no MTU truncation
+        over HTTP). An empty array means zero networks were found.
+      tags:
+        - Control
+      responses:
+        '200':
+          description: Scan results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiScanResult'
+        '503':
+          description: Wi-Fi subsystem unavailable; scan could not be performed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /wifi/connect:
+    post:
+      operationId: connectWifi
+      summary: Connect the device to a Wi-Fi network as a station
+      description: >-
+        HTTP parity for the BLE `CONNECT:<ssid>:<password>` opcode. Attempts a
+        STA connection. On success returns the mode and acquired IP, mirroring
+        the BLE success double-notify `CONNECTED:<STA>` then `WIFI_READY:<ip>`.
+        On failure returns 503 (parity with the BLE `WIFI_FAILED` token). An
+        empty SSID is rejected with 400 (parity with the BLE malformed-command
+        → `WIFI_FAILED` rule).
+      tags:
+        - Control
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WifiConnectRequest'
+      responses:
+        '200':
+          description: Wi-Fi connection established
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiConnectResult'
+        '400':
+          description: Malformed request (empty or missing SSID/password)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Wi-Fi connection failed (parity with BLE WIFI_FAILED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /wifi/ap:
+    post:
+      operationId: startSoftAp
+      summary: Start the Wi-Fi SoftAP
+      description: >-
+        HTTP parity for the BLE `START_AP` opcode. Brings up the SoftAP. On
+        success returns `{mode: "AP", ip}` (parity with the BLE
+        `CONNECTED:<AP>` then `WIFI_READY:<ip>` double-notify). On failure
+        returns 503 (parity with the BLE `WIFI_FAILED` token).
+      tags:
+        - Control
+      responses:
+        '200':
+          description: SoftAP started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiConnectResult'
+        '503':
+          description: SoftAP failed to start (parity with BLE WIFI_FAILED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /wifi/hotspot:
+    post:
+      operationId: startHotspot
+      summary: Start the Wi-Fi hotspot
+      description: >-
+        HTTP parity for the BLE `HOTSPOT:<ssid>,<password>` opcode (note the
+        BLE comma separator is preserved, NOT unified with `CONNECT:` — see
+        feature.md §7). Same request/response shape as `/wifi/connect` but the
+        resulting mode is `HOTSPOT`. On failure returns 503 (parity with the
+        BLE `WIFI_FAILED` token).
+      tags:
+        - Control
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WifiConnectRequest'
+      responses:
+        '200':
+          description: Hotspot started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiConnectResult'
+        '400':
+          description: Malformed request (empty or missing SSID/password)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Hotspot failed to start (parity with BLE WIFI_FAILED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /sleep:
+    post:
+      operationId: requestSleep
+      summary: Request the device enter deep sleep
+      description: >-
+        HTTP parity for the BLE `SLEEP` opcode. The device acknowledges with
+        `SleepResult` (parity with the BLE `GOING_TO_SLEEP` Status token) and
+        then tears down its radios and enters deep sleep. The HTTP connection
+        is closed by the server after the 200 is sent; the client MUST treat
+        the response (or a subsequent connection close) as the authoritative
+        end-of-session signal.
+      tags:
+        - Control
+      responses:
+        '200':
+          description: Sleep acknowledged; device is entering deep sleep
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SleepResult'
+        '500':
+          description: Internal server error before sleep could begin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /capture:
+    post:
+      operationId: capturePhoto
+      summary: Trigger a single JPEG capture
+      description: >-
+        HTTP parity for the BLE `CAPTURE` opcode. Triggers one JPEG capture on
+        the device camera and stores it under `/photos/photo_<NNNNNN>.jpg`
+        using the same durable per-photo counter as the BLE path. On success
+        returns `CaptureResult` with the photo id (parity with the BLE
+        `PHOTO:<id>` Status token — `<id>` is the same unpadded decimal). On
+        failure returns 503 (parity with the BLE `PHOTO_FAILED` token). A
+        capture arriving while another capture is in flight is rejected with
+        409 (the in-flight attempt's response is the only reply).
+      tags:
+        - Control
+      responses:
+        '200':
+          description: Capture succeeded; the stored photo identifier is returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureResult'
+        '409':
+          description: A capture is already in flight
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Capture failed (parity with BLE PHOTO_FAILED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /transport:
+    post:
+      operationId: switchTransport
+      summary: Request a switch of the active transport
+      description: >-
+        HTTP parity for the BLE `SWITCH:<kind>` opcode (new). Requests the
+        device designate `<transport>` (`ble` or `wifi`) as the active control
+        channel. On accepted returns `TransportSwitchResult` with
+        `state: "switching"` (parity with the BLE `SWITCHING:<kind>` Status
+        token). Switching to `ble` tears down Wi-Fi (the HTTP server goes away)
+        — the client MUST treat the connection close after the 200 as the
+        expected teardown; the device then awaits a BLE central connect and
+        reports `TRANSPORT:ble` over BLE. On failure returns 503 (parity with
+        the BLE `SWITCH_FAILED:<kind>` Status token) and the device reverts to
+        the prior active transport (verifiable via `GET /status`). Switching to
+        the already-active transport is a no-op that returns
+        `state: "active"` (parity with the BLE direct `TRANSPORT:<kind>` ack).
+        An unknown transport value is rejected with 400.
+
+        Switch semantics (resolved R1, see feature.md §2.3.1):
+        - `SWITCH:wifi` (`transport: "wifi"`) carries NO credentials; the device
+          reuses the stored NVS Wi-Fi STA credentials (last successfully
+          connected SSID/password). If none are stored, the response is 503 and
+          the device STAYS on BLE (parity with the BLE `SWITCH_FAILED:wifi`
+          token). To provision fresh credentials use `POST /wifi/connect` (which
+          is itself a switch to Wi-Fi once it succeeds). `POST /wifi/connect` is
+          the parity for the BLE `CONNECT:<ssid>:<password>` opcode, NOT a
+          `POST /transport` body extension.
+        - `SWITCH:ble` (`transport: "ble"`) re-advertises BLE and waits a bounded
+          time (≤ 30 s; the exact constant lives in `esp32_spec.md`) for a BLE
+          central to connect and report `LINK_READY`. On timeout the response is
+          503 and the device reverts to Wi-Fi (re-reports `TRANSPORT:wifi_*`).
+          The device does NOT tear Wi-Fi down until the new BLE link is
+          confirmed, so this request can still return. The app's client-side
+          switch timeout MUST be ≥ this bounded wait.
+        - A second `POST /transport` arriving while the device is mid-`SWITCHING:`
+          is REJECTED with 409 (the in-flight switch is NOT aborted); the 409
+          body is `{"error": "SWITCH_IN_PROGRESS"}`. The no-op case (target ==
+          currently active) is NOT a re-entrant case and is still answered with
+          200 `state: "active"`.
+      tags:
+        - Control
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransportSwitchRequest'
+      responses:
+        '200':
+          description: Switch request accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransportSwitchResult'
+        '400':
+          description: Unknown transport value (must be `ble` or `wifi`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: >-
+            Busy / Lock — reject without changing state. Two cases (parity with
+            the BLE `SWITCH_FAILED:<kind>` token, which the device emits in
+            lieu of an HTTP status): (1) a switch is already in progress
+            (re-entrant `POST /transport`) — `{"error":"SWITCH_IN_PROGRESS"}`;
+            (2) a capture or upload is in flight — `{"error":"CAPTURE_IN_PROGRESS"}`
+            or `{"error":"UPLOAD_IN_PROGRESS"}`. The in-flight
+            operation is NOT aborted and the active transport is unchanged;
+            the client MAY retry once it completes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: >-
+            Switch failed; the device reverted to the prior active transport
+            (parity with BLE SWITCH_FAILED:<kind>).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /logs:
+    get:
+      operationId: listLogs
+      summary: Poll device logs since a cursor
+      description: >-
+        HTTP access to device logs (parity surface with the BLE Log
+        Stream+Log Control push path, but PULLED). Returns a bounded JSON page
+        of `LogStreamEvent` entries whose `time` (device uptime ms) is
+        `>= since`, oldest-first, plus the cursor to fetch the next page. The
+        app polls this endpoint while on Wi-Fi using plain `fetch`
+        (consumable on every app platform — React-Native native via the built-in
+        `fetch`, and the web identically — no streaming and no new
+        dependency). Push-via-BLE (Log Control
+        `START`/`STOP` opcodes 0x01/0x00 and the Log Stream notify
+        characteristic) is unchanged and remains BLE-only on the control side;
+        there is no HTTP parity for Log Control. No MTU and no
+        `LOG_REFUSED_MTU:<mtu>` over HTTP — the poll starts unconditionally.
+        The endpoint snapshots the SAME BLE log ring buffer the BLE Log Stream
+        reads; a poll MAY run concurrently with an active BLE Log Stream
+        (synchronization and the drop/bounds policy are owned by the device
+        / `esp32_spec.md`).
+      tags:
+        - Control
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: >-
+            Device-uptime-ms cursor; return entries with `time >= since`.
+            Default 0 returns the current ring-buffer contents.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          description: >-
+            Maximum entries to return in this page. If the available window
+            exceeds `limit`, the OLDEST `limit` entries after the cursor are
+            returned and `truncated: true` is set (fetch with the returned
+            `next_since` to continue).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+      responses:
+        '200':
+          description: A bounded page of log entries matching the cursor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogsPage'
+        '500':
+          description: Internal server error
           content:
             application/json:
               schema:
@@ -264,10 +641,13 @@ components:
           example: STA
         current_transport:
           type: string
-          enum: [wifi_sta, wifi_ap, wifi_hotspot, idle, ethernet_reserved]
+          enum: [wifi_sta, wifi_ap, wifi_hotspot, ble, idle, ethernet_reserved]
           description: >-
             Device transport mirroring the BLE TRANSPORT:<kind> token.
-            ethernet_reserved is never produced by v2 firmware (no PHY).
+            `ble` is reported when the BLE Baby Control service is the active
+            control channel (a subscribed central is connected); `idle` means
+            no transport is currently established (initial/transient state).
+            `ethernet_reserved` is never produced by firmware (no PHY today).
           example: wifi_sta
         provisioning_strategy:
           type: string
@@ -304,12 +684,203 @@ components:
       required: [provisioning_strategy]
       additionalProperties: false
 
+    WifiScanResult:
+      type: object
+      description: >-
+        Wi-Fi scan results (parity for BLE `NETWORKS:<csv>`). SSIDs strongest
+        RSSI first, deduplicated, hidden and empty SSIDs omitted. An empty
+        array means zero networks were found.
+      properties:
+        networks:
+          type: array
+          description: Discovered SSIDs, strongest first
+          items:
+            type: string
+            description: A single SSID (no quoting, no escaping)
+          example:
+            - HomeWiFi
+            - GuestNet
+      required: [networks]
+      additionalProperties: false
+
+    WifiConnectRequest:
+      type: object
+      description: >-
+        Wi-Fi network credentials for `/wifi/connect` and `/wifi/hotspot`
+        (parity for BLE `CONNECT:<ssid>:<password>` / `HOTSPOT:<ssid>,
+        <password>`). The SSID MUST NOT be empty; the password may be empty
+        (open network). Over BLE the password may contain `:` (first-colon
+        split for `CONNECT:`); over HTTP the JSON string carries it verbatim.
+      properties:
+        ssid:
+          type: string
+          description: Network SSID (non-empty)
+          minLength: 1
+        password:
+          type: string
+          description: Network password (may be empty for open networks)
+      required: [ssid, password]
+      additionalProperties: false
+
+    WifiConnectResult:
+      type: object
+      description: >-
+        Wi-Fi link established (parity for the BLE success double-notify
+        `CONNECTED:<mode>` then `WIFI_READY:<ip>`). `mode` mirrors the BLE
+        `CONNECTED:<mode>` argument; `ip` mirrors the BLE `WIFI_READY:<ip>`
+        argument.
+      properties:
+        mode:
+          type: string
+          enum: [STA, AP, HOTSPOT]
+          description: Connection mode established
+          example: STA
+        ip:
+          type: string
+          description: Acquired device IP address
+          example: "192.168.1.100"
+      required: [mode, ip]
+      additionalProperties: false
+
+    SleepResult:
+      type: object
+      description: >-
+        Sleep acknowledged (parity for the BLE `GOING_TO_SLEEP` Status token).
+        The device is entering deep sleep; the HTTP connection is closed after
+        this response.
+      properties:
+        status:
+          type: string
+          enum: [sleeping]
+          description: Sleep sequence started
+          example: sleeping
+      required: [status]
+      additionalProperties: false
+
+    CaptureResult:
+      type: object
+      description: >-
+        Capture succeeded (parity for the BLE `PHOTO:<id>` Status token).
+        `<id>` is the unpadded decimal identifier matching the stored file
+        `/photos/photo_<NNNNNN>.jpg`.
+      properties:
+        id:
+          type: integer
+          description: Stored photo identifier in 0–999999 (no zero-padding)
+          minimum: 0
+          maximum: 999999
+          example: 42
+      required: [id]
+      additionalProperties: false
+
+    TransportSwitchRequest:
+      type: object
+      description: >-
+        Request the device switch its active transport (parity for the BLE
+        `SWITCH:<kind>` opcode). `<transport>` is the user-facing target
+        transport (a narrower vocabulary than the reported
+        `current_transport` kinds — see feature.md §2.2).
+      properties:
+        transport:
+          type: string
+          enum: [ble, wifi]
+          description: Target active transport
+          example: wifi
+      required: [transport]
+      additionalProperties: false
+
+    TransportSwitchResult:
+      type: object
+      description: >-
+        Switch request accepted (parity for the BLE `SWITCHING:<kind>` Status
+        token, or the direct `TRANSPORT:<kind>` ack for an already-active
+        target). `state` is `switching` while the new link is being
+        established, or `active` for a no-op switch to the current transport.
+      properties:
+        transport:
+          type: string
+          enum: [ble, wifi]
+          description: The requested target transport
+          example: wifi
+        state:
+          type: string
+          enum: [switching, active]
+          description: >-
+            `switching` = new link being established (BLE `SWITCHING:<kind>`);
+            `active` = no-op switch to the already-active transport
+      required: [transport, state]
+      additionalProperties: false
+
+    LogStreamEvent:
+      type: object
+      description: >-
+        One device log line, byte-for-byte the same JSON the BLE Log Stream
+        characteristic notifies (minus the BLE trailing `\n`). JSON-array
+        element of `LogsPage.entries` (HTTP) and the BLE Log Stream notify
+        payload (BLE). Emitted by the ESP32 Logger
+        (`{"level":<int>,"tag":"<string>","msg":"<string>","time":<uint>,
+        "v":0}`).
+      properties:
+        level:
+          type: integer
+          description: Bunyan log level (e.g. 30=INFO, 40=WARN, 50=ERROR, 60=FATAL)
+          example: 30
+        tag:
+          type: string
+          description: Logger tag / subsystem
+          example: "WIFI"
+        msg:
+          type: string
+          description: Log message (JSON-escaped)
+          example: "connected to HomeWiFi"
+        time:
+          type: integer
+          minimum: 0
+          description: Device uptime in milliseconds at emit time (millis())
+          example: 123456
+        v:
+          type: integer
+          enum: [0]
+          description: Bunyan log schema version
+          example: 0
+      required: [level, tag, msg, time, v]
+      additionalProperties: false
+
+    LogsPage:
+      type: object
+      description: >-
+        A polled page of device log entries (HTTP parity surface for the BLE
+        Log Stream push path). `entries` are oldest-first with
+        `time >= since`. `next_since` is the cursor for the next page (the
+        `time` of the last entry returned, or the unchanged `since` when
+        empty). `truncated` is `true` when more entries were available than
+        `limit` allowed.
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/LogStreamEvent'
+          description: Log entries matching the cursor, oldest-first
+        next_since:
+          type: integer
+          minimum: 0
+          description: Cursor for the next page (time of the last entry, or `since` if empty)
+        truncated:
+          type: boolean
+          description: true if more entries were available than `limit` returned
+      required: [entries, next_since, truncated]
+      additionalProperties: false
+
     Error:
       type: object
       properties:
         error:
           type: string
-          description: Error message
+          description: >-
+            Machine-readable error code. Busy / Lock 409 responses use
+            UPPER_SNAKE_CASE constants (`SWITCH_IN_PROGRESS`,
+            `CAPTURE_IN_PROGRESS`, `UPLOAD_IN_PROGRESS`) for typed client
+            parsing; other errors may use free-form strings.
       required:
         - error
       additionalProperties: false
