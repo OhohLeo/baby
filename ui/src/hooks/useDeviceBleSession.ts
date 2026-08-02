@@ -13,6 +13,8 @@ import {
 } from '@/utils/wifi-provisioning';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
+import { usePhotosStore } from '@/stores/photos-store';
+import { parsePhotoToken } from '@/utils/photos';
 
 type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
 
@@ -56,6 +58,7 @@ type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
 export function useDeviceBleSession(device: Device | null, updateDevice: UpdateDevice): void {
   const { t: translate } = useLocale();
   const pushNotification = useNotificationsStore((state) => state.push);
+  const setLatestPhotoId = usePhotosStore((state) => state.setLatestPhotoId);
 
   const deviceId = device?.id ?? null;
   const btState = device?.btState ?? 'disconnected';
@@ -183,6 +186,17 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       }
       linkProven = true;
 
+      const photoEvent = parsePhotoToken(token);
+      if (photoEvent?.kind === 'photo') {
+        setLatestPhotoId(deviceId, photoEvent.id);
+        pushNotification(
+          'photo',
+          translate('photos.notification', { name: device?.short ?? deviceId, id: photoEvent.id }),
+        );
+      } else if (photoEvent?.kind === 'failed') {
+        console.warn('useDeviceBleSession: PHOTO_FAILED', { deviceId });
+      }
+
       const mapped = applyBleV2StatusToken(token);
       if (mapped) {
         updateDevice(deviceId, mapped);
@@ -208,7 +222,15 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       statusSub.remove();
       disconnectSub.remove();
     };
-  }, [deviceId, btState, updateDevice, pushNotification, translate]);
+  }, [
+    deviceId,
+    btState,
+    updateDevice,
+    pushNotification,
+    translate,
+    setLatestPhotoId,
+    device?.short,
+  ]);
 
   // Once the device has an IP (wifi-transport path), sync transport + strategy
   // over HTTP so Settings gating stays accurate without another BLE STATUS.
