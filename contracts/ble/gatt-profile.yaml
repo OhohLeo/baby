@@ -30,7 +30,7 @@ services:
       # Command — app→device well-known opcodes (UTF-8 strings):
       # SCAN_WIFI, CONNECT:<ssid>:<password>, START_AP,
       # HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP,
-      # STATUS, GET_PREF, and SET_PREF:<value>.
+      # STATUS, GET_PREF, SET_PREF:<value>, and CAPTURE.
       #
       # Vocabulary vs. the prior feature:
       #  - RENAMED: PROV → CONNECT:<ssid>:<password>,
@@ -39,6 +39,8 @@ services:
       #  - NEW (v2): STATUS (non-mutating transport query → TRANSPORT: notify),
       #              GET_PREF (read provisioning_strategy → PREF: notify),
       #              SET_PREF:<value> (write strategy → PREF: echo).
+      #  - NEW (remote-photo): CAPTURE (trigger one JPEG capture → PHOTO:<id>
+      #              or PHOTO_FAILED notify).
       #  - UNCHANGED: HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP.
       # `HOTSPOT:` keeps its comma separator even though it has the same
       # <ssid>/<password> shape as `CONNECT:` — unifying them is tracked as
@@ -61,6 +63,18 @@ services:
       # GET_PREF → PREF:<value>. SET_PREF echoes PREF:<value> after persist;
       # an unknown value is rejected silently (no PREF: echo).
       #
+      # CAPTURE (NORMATIVE, remote-photo): bare UTF-8 string with no argument.
+      # Triggers one JPEG capture on the device camera and stores it under
+      # /photos/photo_<NNNNNN>.jpg using a durable per-photo counter (never
+      # reused; saturates at 999999 → PHOTO_FAILED, no wrap). Success →
+      # exactly one PHOTO:<id> Status notify (id is the unpadded decimal
+      # matching that file). Failure → exactly one PHOTO_FAILED. A CAPTURE
+      # with a trailing argument is malformed and MUST be ignored (logged, no
+      # notify). A CAPTURE arriving while a capture is already in flight is
+      # ignored (logged); the in-flight attempt's single notification is the
+      # only reply. CAPTURE is a valid command and resets the inactivity
+      # timer like every other opcode.
+      #
       # PING is the link-level heartbeat: the device resets its inactivity
       # timer on it (as on any valid command) and acks it with a PONG Status
       # notification.
@@ -78,7 +92,7 @@ services:
       # `:`-separated argument: LINK_READY, PONG, NETWORKS:<csv>,
       # CONNECTED:<mode>, WIFI_READY:<ip>, WIFI_FAILED,
       # LOG_REFUSED_MTU:<negotiated_mtu>, GOING_TO_SLEEP,
-      # TRANSPORT:<kind>, and PREF:<value>.
+      # TRANSPORT:<kind>, PREF:<value>, PHOTO:<id>, and PHOTO_FAILED.
       #
       # Vocabulary vs. the prior feature:
       #  - RENAMED: IP_READY:<ip> → WIFI_READY:<ip>,
@@ -86,9 +100,21 @@ services:
       #  - NEW (v1): NETWORKS:<csv> (one-shot Wi-Fi scan result).
       #  - NEW (v2): TRANSPORT:<kind> (reply to STATUS),
       #              PREF:<value> (reply/echo for GET_PREF / SET_PREF).
+      #  - NEW (remote-photo): PHOTO:<id> (successful capture),
+      #              PHOTO_FAILED (failed capture, no id).
       #  - UNCHANGED: LINK_READY, PONG, CONNECTED:<mode>, LOG_REFUSED_MTU:<mtu>,
       #               GOING_TO_SLEEP.
       # The app MUST ignore tokens it does not recognise.
+      #
+      # PHOTO:<id> (NORMATIVE, remote-photo): emitted exactly once per successful
+      # capture attempt (CAPTURE command or short button press), and ONLY after
+      # the JPEG is durably stored. <id> is a non-negative decimal integer in
+      # 0–999999 with NO zero-padding (e.g. PHOTO:42 ⇄ stored
+      # /photos/photo_000042.jpg). Parse by splitting on the FIRST ":" only.
+      # PHOTO_FAILED (NORMATIVE, remote-photo): emitted exactly once per failed
+      # capture attempt; bare token, no reason argument. Never emit both
+      # PHOTO:<id> and PHOTO_FAILED for the same attempt. When no central is
+      # subscribed to Status, notifications are fire-and-forget (not queued).
       #
       # TRANSPORT:<kind> (NORMATIVE, v2): reply to STATUS. <kind> ∈ wifi_sta,
       # wifi_ap, wifi_hotspot, idle. The value ethernet is RESERVED (no PHY

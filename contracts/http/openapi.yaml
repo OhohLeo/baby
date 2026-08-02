@@ -17,6 +17,8 @@ tags:
     description: Device information and status endpoints
   - name: Data Transfer
     description: File upload and data transfer endpoints
+  - name: Photos
+    description: JPEG photo retrieval by identifier
 servers:
   - url: http://baby.local
     description: ESP32-S3 device on the local network
@@ -145,6 +147,63 @@ paths:
                 $ref: '#/components/schemas/Error'
         '500':
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /photos/{id}:
+    get:
+      operationId: getPhotoById
+      summary: Fetch a stored JPEG photo by identifier
+      description: >-
+        Returns the JPEG bytes for a photo previously captured on the device.
+        The path parameter `{id}` is the same non-negative decimal identifier
+        announced over BLE as `PHOTO:<id>` (unpadded on the wire; zero-padded
+        forms such as `000042` MUST be accepted as equivalent). The stored file
+        name is `/photos/photo_<NNNNNN>.jpg` with a 6-digit zero-padded stem.
+        This endpoint only reads; capture remains BLE-only (`CAPTURE`).
+      tags:
+        - Photos
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: >-
+            Decimal photo identifier in 0–999999 (1–6 digits). Pattern
+            `^[0-9]{1,6}$`.
+          schema:
+            type: string
+            pattern: '^[0-9]{1,6}$'
+            example: "42"
+      responses:
+        '200':
+          description: JPEG photo bytes
+          headers:
+            Content-Length:
+              description: Exact payload length in bytes (MUST be advertised)
+              schema:
+                type: integer
+                minimum: 0
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Malformed identifier (non-numeric, empty, or more than 6 digits)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Well-formed identifier but no such photo exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Storage subsystem unavailable; existence cannot be determined
           content:
             application/json:
               schema:
