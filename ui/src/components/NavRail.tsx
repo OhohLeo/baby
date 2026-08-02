@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, StyleSheet, Pressable } from 'react-native';
 import { Text, Icon } from 'react-native-paper';
+import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
@@ -14,10 +15,24 @@ type NavRailProps = {
   onDevicesPress: () => void;
 };
 
+type NavItem = {
+  key: 'photos' | 'settings';
+  href: '/' | '/photos';
+  labelKey: 'photos.title' | 'common.settings';
+  icon: string;
+};
+
+const NAV_ITEMS: NavItem[] = [
+  { key: 'photos', href: '/photos', labelKey: 'photos.title', icon: 'photo_camera' },
+  { key: 'settings', href: '/', labelKey: 'common.settings', icon: 'settings' },
+];
+
 const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const pathname = usePathname();
 
   return (
     <View
@@ -31,14 +46,35 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
       ]}
     >
       <View style={styles.navItems}>
-        <Pressable style={styles.navItem} accessibilityLabel={translate('common.settings')}>
-          <View style={[styles.navIndicator, { backgroundColor: t.secCont }]}>
-            <Icon source={mapIcon('settings')} size={22} color={t.onSecCont} />
-          </View>
-          <Text style={[styles.navLabel, { color: t.onSurface }]}>
-            {translate('common.settings')}
-          </Text>
-        </Pressable>
+        {NAV_ITEMS.map((item) => {
+          const active = item.key === 'photos' ? pathname.startsWith('/photos') : pathname === '/';
+          return (
+            <Pressable
+              key={item.key}
+              style={styles.navItem}
+              onPress={() => {
+                router.push(item.href);
+              }}
+              accessibilityLabel={translate(item.labelKey)}
+            >
+              <View
+                style={[
+                  styles.navIndicator,
+                  { backgroundColor: active ? t.secCont : 'transparent' },
+                ]}
+              >
+                <Icon
+                  source={mapIcon(item.icon)}
+                  size={22}
+                  color={active ? t.onSecCont : t.onSurfaceVar}
+                />
+              </View>
+              <Text style={[styles.navLabel, { color: t.onSurface }]}>
+                {translate(item.labelKey)}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
       <LocaleToggle />
