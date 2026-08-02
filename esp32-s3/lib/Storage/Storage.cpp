@@ -7,6 +7,10 @@
 #include <array>
 #include <cstring>
 
+namespace {
+bool s_mounted = false;
+}  // namespace
+
 // cppcheck-suppress unusedFunction
 auto storage::initStorage() -> bool {
     // 1-bit SD_MMC on the board's dedicated SD pins. setPins() must precede
@@ -16,6 +20,7 @@ auto storage::initStorage() -> bool {
         LOG_INFO(TAG_STRG, "SD init attempt %u/%u", attempt, cfg::SD_INIT_RETRY_COUNT);
         if (SD_MMC.begin("/sdcard", true)) {
             LOG_INFO(TAG_STRG, "SD card initialized (SD_MMC 1-bit mode)");
+            s_mounted = true;
             return true;
         }
         LOG_WARNING(TAG_STRG, "SD init attempt %u failed", attempt);
@@ -24,7 +29,19 @@ auto storage::initStorage() -> bool {
         }
     }
     LOG_ERROR(TAG_STRG, "SD card initialization failed after %u attempts", cfg::SD_INIT_RETRY_COUNT);
+    s_mounted = false;
     return false;
+}
+
+auto storage::ensureMounted() -> bool {
+    if (s_mounted) {
+        return true;
+    }
+    return initStorage();
+}
+
+auto storage::isMounted() -> bool {
+    return s_mounted;
 }
 
 // Ensure a single-level directory exists. SD.open(..., FILE_WRITE) does not
