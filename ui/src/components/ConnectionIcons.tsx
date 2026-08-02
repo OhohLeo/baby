@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, StyleSheet, Animated } from 'react-native';
+import { View, StyleSheet, Animated, ActivityIndicator } from 'react-native';
 import { Icon } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
@@ -8,23 +8,65 @@ import { ConnectionState } from '@/types/device';
 
 type ConnectionIconsProps = {
   btState: ConnectionState;
-  /** When `'connected'`, a Wi-Fi glyph is shown beside the Bluetooth icon. */
+  /** `'connected'` (green) or `'error'` (red) shows a Wi-Fi glyph beside BT. */
   wifiState?: ConnectionState;
+  /** Green spinner to the right of Wi-Fi while HTTP timeout retries are in flight. */
+  httpRetrying?: boolean;
   size?: number;
   gap?: number;
 };
 
 const BLINK_HALF_MS = 500;
 
+function WifiGlyphs({
+  showWifi,
+  wifiColor,
+  wifiLabel,
+  httpRetrying,
+  retryLabel,
+  size,
+  gap,
+  primary,
+}: {
+  showWifi: boolean;
+  wifiColor: string;
+  wifiLabel: string;
+  httpRetrying: boolean;
+  retryLabel: string;
+  size: number;
+  gap: number;
+  primary: string;
+}) {
+  if (!showWifi && !httpRetrying) {
+    return null;
+  }
+  return (
+    <View style={[styles.row, { gap }]}>
+      {showWifi ? (
+        <View accessibilityLabel={wifiLabel} style={styles.iconWrap}>
+          <Icon source={mapIcon('wifi')} size={size} color={wifiColor} />
+        </View>
+      ) : null}
+      {httpRetrying ? (
+        <View accessibilityLabel={retryLabel} style={styles.iconWrap}>
+          <ActivityIndicator size={Math.max(12, size - 4)} color={primary} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /**
  * Connection iconography:
  *  - Bluetooth: connecting (blink) / connected / error / sleeping / disconnected;
- *  - Wi-Fi: shown only when `wifiState === 'connected'` (signals the device is
- *    on a network after provisioning).
+ *  - Wi-Fi: shown when the device has associated (`WIFI_READY` → green
+ *    `connected`) or host HTTP is failing while still associated (red `error`);
+ *  - HTTP retry: green spinner to the right of Wi-Fi during timeout retries.
  */
 const ConnectionIcons: React.FC<ConnectionIconsProps> = ({
   btState,
   wifiState,
+  httpRetrying = false,
   size = 20,
   gap = 4,
 }) => {
@@ -61,10 +103,27 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({
     };
   }, [btState, opacity]);
 
-  const showWifi = wifiState === 'connected';
-  const wifiLabel = `${translate('common.wifi')} ${translate('common.connected')}`;
+  const showWifi = wifiState === 'connected' || wifiState === 'error';
+  const wifiColor = wifiState === 'error' ? t.error : t.primary;
+  const wifiStateLabel =
+    wifiState === 'error' ? translate('common.error') : translate('common.connected');
+  const wifiLabel = `${translate('common.wifi')} ${wifiStateLabel}`;
+  const retryLabel = translate('common.retrying');
 
-  if (btState === 'disconnected' && !showWifi) {
+  const wifiBlock = (
+    <WifiGlyphs
+      showWifi={showWifi}
+      wifiColor={wifiColor}
+      wifiLabel={wifiLabel}
+      httpRetrying={httpRetrying}
+      retryLabel={retryLabel}
+      size={size}
+      gap={gap}
+      primary={t.primary}
+    />
+  );
+
+  if (btState === 'disconnected' && !showWifi && !httpRetrying) {
     return <View style={{ width: size, height: size }} />;
   }
 
@@ -75,22 +134,16 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({
         <View accessibilityLabel={sleepLabel} style={styles.iconWrap}>
           <Icon source={mapIcon('sleep')} size={size} color={t.onSurfaceVar} />
         </View>
-        {showWifi ? (
-          <View accessibilityLabel={wifiLabel} style={styles.iconWrap}>
-            <Icon source={mapIcon('wifi')} size={size} color={t.primary} />
-          </View>
-        ) : null}
+        {wifiBlock}
       </View>
     );
   }
 
-  if (btState === 'disconnected' && showWifi) {
+  if (btState === 'disconnected' && (showWifi || httpRetrying)) {
     return (
       <View style={[styles.row, { gap }]}>
         <View style={{ width: size, height: size }} />
-        <View accessibilityLabel={wifiLabel} style={styles.iconWrap}>
-          <Icon source={mapIcon('wifi')} size={size} color={t.primary} />
-        </View>
+        {wifiBlock}
       </View>
     );
   }
@@ -110,11 +163,7 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({
       <Animated.View accessibilityLabel={btLabel} style={[styles.iconWrap, { opacity }]}>
         <Icon source={mapIcon('bluetooth')} size={size} color={color} />
       </Animated.View>
-      {showWifi ? (
-        <View accessibilityLabel={wifiLabel} style={styles.iconWrap}>
-          <Icon source={mapIcon('wifi')} size={size} color={t.primary} />
-        </View>
-      ) : null}
+      {wifiBlock}
     </View>
   );
 };

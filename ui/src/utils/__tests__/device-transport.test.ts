@@ -1,22 +1,19 @@
 import { applyDeviceTransport } from '@/utils/device-transport';
 
 describe('applyDeviceTransport', () => {
-  it('maps wifi_sta / wifi_ap / wifi_hotspot to connected', () => {
+  it('maps wifi_* to currentTransport without painting wifiState connected', () => {
     expect(applyDeviceTransport('wifi_sta')).toEqual({
       currentTransport: 'wifi_sta',
-      wifiState: 'connected',
     });
     expect(applyDeviceTransport('wifi_ap')).toEqual({
       currentTransport: 'wifi_ap',
-      wifiState: 'connected',
     });
     expect(applyDeviceTransport('wifi_hotspot')).toEqual({
       currentTransport: 'wifi_hotspot',
-      wifiState: 'connected',
     });
   });
 
-  it('maps idle to disconnected', () => {
+  it('maps idle to disconnected wifiState', () => {
     expect(applyDeviceTransport('idle')).toEqual({
       currentTransport: 'idle',
       wifiState: 'disconnected',

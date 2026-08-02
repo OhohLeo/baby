@@ -3,6 +3,7 @@ import * as ble from '@/services/ble';
 import { fetchHealth } from '@/services/http';
 import type { Key } from '@/i18n/translations';
 import type { NotifyPayload } from '@/types/notification';
+import { httpRetryDeviceHooks } from '@/utils/wifi-provisioning';
 
 type Translate = (key: Key, options?: Record<string, string | number>) => string;
 
@@ -23,7 +24,7 @@ export async function connectDevice(
   if (device.transport === 'wifi') {
     updateDevice(device.id, { wifiState: 'connecting', connected: false });
     const target = device.ip ? `http://${device.ip}` : undefined;
-    const ok = await fetchHealth(target);
+    const ok = await fetchHealth(target, httpRetryDeviceHooks(device.id, updateDevice));
     if (!ok) {
       // Mirror the BLE failure path: a device whose health check just failed
       // must not keep reporting `connected`, or DevicesList goes on offering

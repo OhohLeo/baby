@@ -148,6 +148,7 @@ const SLEEPING_UPDATE = {
   ip: undefined,
   wifiState: 'disconnected',
   currentTransport: 'idle',
+  httpRetrying: false,
 };
 
 // Fire a captured BLE callback and flush the async teardown IIFE
@@ -373,6 +374,7 @@ describe('useDeviceBleSession — sleep transitions', () => {
       ip: undefined,
       wifiState: 'disconnected',
       currentTransport: 'idle',
+      httpRetrying: false,
     });
     // No history entry: a central retrying in a loop would bury the panel.
     expect(mockPush).not.toHaveBeenCalled();
@@ -496,7 +498,7 @@ describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
     });
   });
 
-  it('maps TRANSPORT:wifi_sta onto connected wifiState', () => {
+  it('maps TRANSPORT:wifi_sta onto currentTransport without wifiState connected', () => {
     const updateDevice = jest.fn();
     renderSession({ device: makeDevice(), updateDevice });
 
@@ -506,7 +508,6 @@ describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
 
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
       currentTransport: 'wifi_sta',
-      wifiState: 'connected',
     });
   });
 

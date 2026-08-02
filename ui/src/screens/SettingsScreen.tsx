@@ -10,6 +10,7 @@ import InfoRow from '@/components/InfoRow';
 import PermissionBanner from '@/components/PermissionBanner';
 import LogsSection from '@/components/LogsSection';
 import WifiSetup from '@/components/WifiSetup';
+import ProvisioningStrategyPicker from '@/components/ProvisioningStrategyPicker';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { usePermissions } from '@/hooks/use-permissions';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
@@ -31,6 +32,10 @@ const SettingsScreen = () => {
   // Device-side TRANSPORT: gates provisioning; SoftAP vs Station is chosen
   // inside WifiSetup.
   const needsWifiSetup = device != null && deviceNeedsWifiProvisioning(device);
+
+  const showProvisioningStrategy =
+    device != null &&
+    ((device.ip != null && device.wifiState === 'connected') || device.btState === 'connected');
 
   const handleNotify = ({ kind, message }: NotifyPayload) => {
     push(kind, message);
@@ -99,6 +104,13 @@ const SettingsScreen = () => {
             {translate('wifi.setUpHint')}
           </Text>
           <WifiSetup device={device} onNotify={handleNotify} />
+        </>
+      ) : null}
+
+      {showProvisioningStrategy && device ? (
+        <>
+          <SectionLabel>{translate('wifi.provisioningStrategy')}</SectionLabel>
+          <ProvisioningStrategyPicker device={device} />
         </>
       ) : null}
 

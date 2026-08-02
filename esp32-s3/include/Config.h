@@ -71,17 +71,26 @@ constexpr char PHOTO_DIR[] = "/photos";
 
 constexpr char UPLOAD_DIR[] = "/uploads";
 
-constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 10000;
+// STA/HOTSPOT association + DHCP budget. Matches Arduino-ESP32's default
+// `WiFiSTAClass::waitForConnectResult(timeoutLength = 60000)`
+// (framework-arduinoespressif32 libraries/WiFi/src/WiFiSTA.h). Under a live
+// BLE GATT session the arbiter often completes STA_CONNECTED in ~1–2 s but
+// starves DHCP; 10–25 s was too short and produced ASSOC_LEAVE after a false
+// timeout. Prefer=WIFI + sleep=NONE at beginConnect still apply during wait.
+constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 60000;
 
 // Wi-Fi provisioning scan tuning (feature: smart-wifi-provisioning).
-// `WIFI_SCAN_MAX_NETWORKS` caps the on-stack SSID array built by
-// `wifiManager::scanNetworks` and the parallel array declared in `main.cpp`'s
-// `SCAN_WIFI` case. 20 is a generous bound for a 2.4 GHz environment and keeps
-// the array <= ~640 B (20 x ~32 B SSID bodies). `WIFI_SCAN_MS_PER_CHANNEL`
-// is the 4th arg to `WiFi.scanNetworks(...)`; 13 channels x 150 ms ≈ 2 s, the
-// same order of magnitude as the existing `connectStation()` block.
+// `WIFI_SCAN_MAX_NETWORKS` caps the SSID harvest buffer. 20 is generous for
+// 2.4 GHz and keeps the array <= ~640 B.
+//
+// Arduino-ESP32's async `scanComplete()` times out at `max_ms_per_chan * 20`
+// and clears WIFI_SCANNING_BIT — with 150 ms that is only 3 s, which is too
+// short under BLE coexistence (SCAN_DONE arrives later → empty NETWORKS:).
+// Pass `WIFI_SCAN_ASYNC_MS_PER_CHANNEL` (500 → 10 s timeout) to async
+// `WiFi.scanNetworks`; active dwell max rises to 500 ms/channel as a side
+// effect of the Arduino API bundling timeout with dwell.
 constexpr uint8_t WIFI_SCAN_MAX_NETWORKS = 20;
-constexpr uint8_t WIFI_SCAN_MS_PER_CHANNEL = 150;
+constexpr uint16_t WIFI_SCAN_ASYNC_MS_PER_CHANNEL = 500;
 
 // Inactivity window (device-side autonomous sleep). feature.md §2 pins the
 // target at 120 s. Was 300000 (5 min) before the heartbeat feature; lowered

@@ -21,7 +21,12 @@ const DeviceRow: React.FC<DeviceRowProps> = ({ device, selected, onPress, traili
       onPress={onPress}
       style={[styles.row, { backgroundColor: selected ? t.surface1 : 'transparent' }]}
     >
-      <ConnectionIcons btState={device.btState} wifiState={device.wifiState} size={18} />
+      <ConnectionIcons
+        btState={device.btState}
+        wifiState={device.wifiState}
+        httpRetrying={device.httpRetrying}
+        size={18}
+      />
       <Text style={[styles.name, { color: t.onSurface }]} numberOfLines={1}>
         {device.short}
       </Text>

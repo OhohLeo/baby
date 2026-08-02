@@ -15,6 +15,7 @@ const en = {
     connected: 'Connected',
     disconnected: 'Disconnected',
     connecting: 'Connecting',
+    retrying: 'Retrying',
     error: 'Error',
     paired: 'Paired',
     present: 'Present',
@@ -74,6 +75,8 @@ const en = {
     setUp: 'Set up Wi-Fi',
     setUpHint: 'Choose a network for this device, or use the device hotspot as a fallback.',
     connected: 'Connected',
+    connectedWithIp: 'Connected · {{name}} · {{ip}}',
+    reachabilityFailed: 'Wi-Fi up but unreachable · {{name}} · {{ip}}',
     ipAddress: 'IP address',
     credentials: 'Wi-Fi credentials',
     network: 'Network (SSID)',
@@ -91,6 +94,11 @@ const en = {
       'Join the device hotspot on your phone, then return here. SSID and password shown below.',
     hotspotReachabilityHint:
       'The device IP (192.168.4.1) is only reachable after you join the baby hotspot — ping from another network will fail.',
+    provisioningStrategy: 'Boot Wi-Fi policy',
+    provisioningStrategyHint:
+      'Choose what the device does on boot: rejoin the last network, or scan first.',
+    rejoinFirst: 'Rejoin first',
+    scanFirst: 'Scan first',
   },
   devicesSheet: {
     title: 'Devices',
@@ -173,6 +181,7 @@ export type TranslationDictionary = {
     connected: string;
     disconnected: string;
     connecting: string;
+    retrying: string;
     error: string;
     paired: string;
     present: string;
@@ -244,6 +253,12 @@ export type TranslationDictionary = {
     useHotspot: string;
     hotspotInstructions: string;
     hotspotReachabilityHint: string;
+    connectedWithIp: string;
+    reachabilityFailed: string;
+    provisioningStrategy: string;
+    provisioningStrategyHint: string;
+    rejoinFirst: string;
+    scanFirst: string;
   };
   devicesSheet: {
     title: string;

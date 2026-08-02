@@ -8,10 +8,10 @@ export type ProvisioningStrategy = 'rejoin_first' | 'scan_first';
 export type ConnectionPhase = 'idle' | 'detecting' | 'wifi' | 'done' | 'error';
 
 /**
- * BLE link state machine values.
- * - `'sleeping'` is terminal for the session (set on `GOING_TO_SLEEP`): the app
- *   does not auto-reconnect, and a relaunch resets to `'disconnected'` via
- *   `useDevices` (feature.md §2).
+ * BLE link / Wi-Fi association state machine values.
+ * - `'sleeping'` is terminal for the BLE session (set on `GOING_TO_SLEEP`).
+ * - Wi-Fi: `'connected'` = device reported `WIFI_READY` (green glyph);
+ *   `'error'` = associated but host HTTP failing (red glyph).
  */
 export type ConnectionState = 'connected' | 'disconnected' | 'connecting' | 'error' | 'sleeping';
 
@@ -39,6 +39,11 @@ export interface Device {
   rssi?: number;
   btRssi?: string;
   ip?: string;
+  /**
+   * True while an HTTP call to this device is in a post-timeout retry.
+   * Drives the green loading spinner beside the Wi-Fi glyph.
+   */
+  httpRetrying?: boolean;
 }
 
 export interface LinkState {

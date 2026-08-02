@@ -1,14 +1,17 @@
 import {
   applyBleV2StatusToken,
+  autoRescanDelayMs,
   clearedProvisionedState,
   connectedDeviceUpdate,
   deviceNeedsWifiProvisioning,
   statusSyncUpdate,
+  wifiReachabilityErrorUpdate,
+  WIFI_AUTO_RESCAN_MAX,
 } from '@/utils/wifi-provisioning';
 import type { Device } from '@/types/device';
 
 describe('wifi-provisioning helpers', () => {
-  it('connectedDeviceUpdate paints STA connected with IP', () => {
+  it('connectedDeviceUpdate paints STA green with IP + transport (WIFI_READY)', () => {
     expect(connectedDeviceUpdate('192.168.1.42', 'sta')).toEqual({
       ip: '192.168.1.42',
       wifiState: 'connected',
@@ -17,7 +20,15 @@ describe('wifi-provisioning helpers', () => {
     });
   });
 
-  it('connectedDeviceUpdate paints SoftAP as wifi_ap', () => {
+  it('connectedDeviceUpdate can omit SoftAP transport so credentials stay mounted', () => {
+    expect(connectedDeviceUpdate('192.168.4.1', 'ap', { omitTransport: true })).toEqual({
+      ip: '192.168.4.1',
+      wifiState: 'connected',
+      connected: true,
+    });
+  });
+
+  it('connectedDeviceUpdate paints SoftAP with wifi_ap when transport is latched', () => {
     expect(connectedDeviceUpdate('192.168.4.1', 'ap')).toEqual({
       ip: '192.168.4.1',
       wifiState: 'connected',
@@ -26,15 +37,23 @@ describe('wifi-provisioning helpers', () => {
     });
   });
 
-  it('clearedProvisionedState drops false SoftAP paint so WifiSetup stays mounted', () => {
+  it('clearedProvisionedState drops association paint so WifiSetup stays mounted', () => {
     expect(clearedProvisionedState()).toEqual({
       ip: undefined,
       wifiState: 'disconnected',
       currentTransport: 'idle',
+      httpRetrying: false,
     });
   });
 
-  it('statusSyncUpdate maps HTTP status onto Device fields', () => {
+  it('wifiReachabilityErrorUpdate paints red and clears retry spinner', () => {
+    expect(wifiReachabilityErrorUpdate()).toEqual({
+      wifiState: 'error',
+      httpRetrying: false,
+    });
+  });
+
+  it('statusSyncUpdate maps HTTP status onto Device fields (health already passed)', () => {
     expect(
       statusSyncUpdate({
         provisioning_strategy: 'scan_first',
@@ -58,7 +77,7 @@ describe('wifi-provisioning helpers', () => {
     });
   });
 
-  it('deviceNeedsWifiProvisioning gates on idle transport or unknown+disconnected', () => {
+  it('deviceNeedsWifiProvisioning gates on idle / unknown transport', () => {
     const base: Device = {
       id: 'd1',
       name: 'n',
@@ -74,18 +93,42 @@ describe('wifi-provisioning helpers', () => {
     expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'idle' })).toBe(true);
     expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'wifi_sta' })).toBe(false);
     expect(deviceNeedsWifiProvisioning(base)).toBe(true);
-    expect(deviceNeedsWifiProvisioning({ ...base, wifiState: 'connected' })).toBe(false);
+    // SoftAP mid-flow: green glyph + IP but transport still idle → keep WifiSetup.
+    expect(
+      deviceNeedsWifiProvisioning({
+        ...base,
+        wifiState: 'connected',
+        ip: '192.168.4.1',
+        currentTransport: 'idle',
+      }),
+    ).toBe(true);
+    // Reachability error on STA — setup unmounted.
+    expect(
+      deviceNeedsWifiProvisioning({
+        ...base,
+        wifiState: 'error',
+        ip: '192.168.1.42',
+        currentTransport: 'wifi_sta',
+      }),
+    ).toBe(false);
   });
 
-  it('applyBleV2StatusToken maps TRANSPORT and PREF tokens', () => {
+  it('applyBleV2StatusToken maps TRANSPORT without painting wifiState green', () => {
     expect(applyBleV2StatusToken('TRANSPORT:wifi_ap')).toEqual({
       currentTransport: 'wifi_ap',
-      wifiState: 'connected',
     });
     expect(applyBleV2StatusToken('PREF:scan_first')).toEqual({
       provisioningStrategy: 'scan_first',
     });
     expect(applyBleV2StatusToken('PREF:bogus')).toBeNull();
     expect(applyBleV2StatusToken('PONG')).toBeNull();
+  });
+
+  it('autoRescanDelayMs backs off then caps', () => {
+    expect(autoRescanDelayMs(1)).toBe(0);
+    expect(autoRescanDelayMs(2)).toBe(2000);
+    expect(autoRescanDelayMs(3)).toBe(5000);
+    expect(autoRescanDelayMs(99)).toBe(5000);
+    expect(WIFI_AUTO_RESCAN_MAX).toBe(2);
   });
 });

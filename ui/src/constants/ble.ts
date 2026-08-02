@@ -99,12 +99,13 @@ export const BLE_PAYLOAD_TOKENS = {
 } as const;
 
 /**
- * Client-side Wi-Fi connect timeout (feature.md §2 Error-handling). The
- * firmware's ≤10 s Wi-Fi association window plus the BLE round-trip margin; a
- * `setTimeout` on this value is treated as failure if no `WIFI_READY:` (or
- * `WIFI_FAILED`) notify arrives. See `WifiSetup.tsx` §4.4.
+ * Client-side Wi-Fi connect timeout. Must exceed the firmware's
+ * `cfg::WIFI_CONNECT_TIMEOUT_MS` (60 s — Arduino-ESP32
+ * `waitForConnectResult` default) plus BLE notify slack; a `setTimeout` on
+ * this value is treated as failure if no `WIFI_READY:` / `WIFI_FAILED`
+ * arrives. See `WifiSetup.tsx`.
  */
-export const WIFI_CONNECT_TIMEOUT_MS = 15_000;
+export const WIFI_CONNECT_TIMEOUT_MS = 70_000;
 
 /**
  * Heartbeat target cadence (feature.md §2: 30 s). The app writes `PING` to the

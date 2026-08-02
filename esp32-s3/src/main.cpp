@@ -64,22 +64,33 @@ static uint32_t s_modeStartMs = 0;
 static bool s_buttonArmed = false;
 static bool s_awaitButtonRelease = false;
 
-// Deferred Wi-Fi / scan work. CONNECT / START_AP / HOTSPOT / SCAN_WIFI must NOT
-// run on the NimBLE host task: its stack is only ~4 KB (see
+// Deferred Wi-Fi / scan / pref work. CONNECT / START_AP / HOTSPOT / SCAN_WIFI /
+// SET_PREF must NOT run on the NimBLE host task: its stack is only ~4 KB (see
 // CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE), and `logger::log` alone parks ~1 KB of
-// arrays on the frame. Blocking Wi-Fi connect + NVS + mDNS + HTTP start on that
-// task overflows the stack right after STA_GOT_IP (corrupted backtrace). Mirror
-// the ShutdownRequest pattern: GATT onWrite only queues; loop() executes.
+// arrays on the frame. Mirror the ShutdownRequest pattern: GATT onWrite only
+// queues; loop() polls the non-blocking WifiManager FSM.
 enum class PendingWifiOp : uint8_t {
     None,
     Connect,
     StartAp,
     Hotspot,
     ScanWifi,
+    BootRejoin,  // load NVS creds → connect; on fail → ScanWifi
+    BootScan,
 };
 static volatile PendingWifiOp s_pendingWifiOp = PendingWifiOp::None;
 static String s_pendingWifiSsid;
 static String s_pendingWifiPassword;
+// In-flight radio work (connect/scan). Kept until poll reaches a terminal state
+// so queueWifiOp rejects overlapping requests and loop() can yield each tick.
+static PendingWifiOp s_activeWifiOp = PendingWifiOp::None;
+static bool s_saveCredsOnSuccess = false;
+static const char* s_bringUpLabel = "STA";
+
+// SET_PREF NVS write deferred off the NimBLE host task.
+static volatile bool s_pendingSetPref = false;
+static String s_pendingPrefValue;
+
 // Set from NimBLE onDisconnect; consumed in loop() to tear down Wi-Fi/HTTP/mDNS
 // when the app leaves. Also aborts an in-flight CONNECT that finishes after the
 // central is already gone.
@@ -100,10 +111,13 @@ void noteBleCentralDisconnected() { s_bleCentralGone = true; }
 // already restarted inside onDisconnect — only the LAN path goes down.
 static void tearDownWifiAfterBleDisconnect() {
     LOG_INFO(TAG_SYS, "BLE central gone — disconnecting Wi-Fi / HTTP / mDNS");
-    // Cancel any CONNECT/SCAN still queued for the departed session.
+    // Cancel queued + in-flight connect/scan for the departed session.
     s_pendingWifiOp = PendingWifiOp::None;
+    s_activeWifiOp = PendingWifiOp::None;
     s_pendingWifiSsid = "";
     s_pendingWifiPassword = "";
+    s_pendingSetPref = false;
+    wifiManager::cancelAsync();
     httpServer::stop();
     mdnsManager::stop();
     if (wifiManager::getMode() != wifiManager::WifiMode::IDLE) {
@@ -121,7 +135,7 @@ static void processBleCentralDisconnect() {
     tearDownWifiAfterBleDisconnect();
 }
 
-// True if the central left while a blocking Wi-Fi op was running on loop().
+// True if the central left while a Wi-Fi op was running on loop().
 // Caller must not leave Wi-Fi/HTTP up for a ghost session.
 static bool abortWifiIfCentralGone(const char* opLabel) {
     if (!s_bleCentralGone) {
@@ -134,20 +148,16 @@ static bool abortWifiIfCentralGone(const char* opLabel) {
     return true;
 }
 
-// One-shot Wi-Fi scan → single NETWORKS:<csv> notify. Shared by the SCAN_WIFI
-// command handler and the boot-time provisioning_strategy fallback path.
 // SSID scratch lives in BSS — a 20-entry String array on the stack is unsafe on
 // the Arduino loop task once scan + logger frames are nested.
-static void emitNetworksScanNotify() {
-    static String ssids[cfg::WIFI_SCAN_MAX_NETWORKS];
-    rgbLed::onWifiProvisioning();  // green blink while scanning
-    size_t n = wifiManager::scanNetworks(ssids, cfg::WIFI_SCAN_MAX_NETWORKS);
+static String s_scanSsids[cfg::WIFI_SCAN_MAX_NETWORKS];
+
+static void finishScanNotify(size_t n) {
     size_t budget = bleConnectivity::maxNotifyPayload()
                   - strlen(cfg::BLE_PAYLOAD_NETWORKS)
                   - 1;
     bleConnectivity::notifyNetworks(
-        wifiManager::buildNetworksCsv(ssids, n, budget));
-    // After scan: solid green if still associated, else restore BLE visual.
+        wifiManager::buildNetworksCsv(s_scanSsids, n, budget));
     if (wifiManager::getMode() == wifiManager::WifiMode::STA ||
         wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ||
         wifiManager::getMode() == wifiManager::WifiMode::AP) {
@@ -157,12 +167,21 @@ static void emitNetworksScanNotify() {
     }
 }
 
+static void clearActiveWifiOp() {
+    s_activeWifiOp = PendingWifiOp::None;
+    s_saveCredsOnSuccess = false;
+    s_pendingWifiSsid = "";
+    s_pendingWifiPassword = "";
+}
+
 // Queue radio-heavy work for loop(). Returns false if a prior op is still
-// pending (caller should emit WIFI_FAILED). Store credentials before flipping
-// `s_pendingWifiOp` so loop() never observes a half-written slot.
+// queued or in flight (caller should emit WIFI_FAILED). Store credentials
+// before flipping `s_pendingWifiOp` so loop() never observes a half-written slot.
 static bool queueWifiOp(PendingWifiOp op, const String& ssid = "",
                         const String& password = "") {
-    if (s_pendingWifiOp != PendingWifiOp::None) {
+    if (s_pendingWifiOp != PendingWifiOp::None ||
+        s_activeWifiOp != PendingWifiOp::None ||
+        wifiManager::isAsyncBusy()) {
         LOG_WARNING(TAG_BLE, "Wi-Fi op busy — rejecting new request");
         return false;
     }
@@ -172,7 +191,6 @@ static bool queueWifiOp(PendingWifiOp op, const String& ssid = "",
     return true;
 }
 
-// Runs on the Arduino loop task (8 KB stack) — safe for blocking Wi-Fi + HTTP.
 // Shared STA/AP/HOTSPOT success path: stack up, notify the central, paint LED.
 static void finalizeWifiBringUp(const char* connectedModeLabel) {
     mdnsManager::start();
@@ -183,68 +201,198 @@ static void finalizeWifiBringUp(const char* connectedModeLabel) {
     bleConnectivity::notifyWifiReady(wifiManager::getIPAddress());
 }
 
-static void processPendingWifiOp() {
+static void failActiveWifiOp() {
+    rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
+    // Boot rejoin has no central yet — still emit WIFI_FAILED for consistency
+    // when a central is (or later becomes) subscribed.
+    if (s_activeWifiOp != PendingWifiOp::BootScan) {
+        bleConnectivity::notifyWifiFailed();
+    }
+    const bool fallbackScan = (s_activeWifiOp == PendingWifiOp::BootRejoin);
+    clearActiveWifiOp();
+    if (fallbackScan) {
+        LOG_WARNING(TAG_SYS,
+                    "Boot rejoin failed — falling back to SCAN_WIFI");
+        (void)queueWifiOp(PendingWifiOp::BootScan);
+    }
+}
+
+static void completeConnectSuccess() {
+    if (abortWifiIfCentralGone(s_bringUpLabel)) {
+        clearActiveWifiOp();
+        return;
+    }
+    if (s_saveCredsOnSuccess) {
+        wifiManager::saveCredentials(s_pendingWifiSsid, s_pendingWifiPassword);
+    }
+    finalizeWifiBringUp(s_bringUpLabel);
+    if (s_activeWifiOp == PendingWifiOp::BootRejoin) {
+        LOG_INFO(TAG_SYS, "Auto-reconnect successful");
+    }
+    clearActiveWifiOp();
+}
+
+// Start a queued op (moves pending → active). Returns true if an async poll
+// must continue on later loop ticks.
+static bool startQueuedWifiOp() {
     PendingWifiOp op = s_pendingWifiOp;
     if (op == PendingWifiOp::None) {
-        return;
+        return false;
     }
     const String ssid = s_pendingWifiSsid;
     const String password = s_pendingWifiPassword;
     s_pendingWifiOp = PendingWifiOp::None;
-    s_pendingWifiSsid = "";
-    s_pendingWifiPassword = "";
+    s_activeWifiOp = op;
 
     switch (op) {
         case PendingWifiOp::Connect:
-            LOG_INFO(TAG_BLE, "CONNECT executing: %s", ssid.c_str());
+            LOG_INFO(TAG_BLE, "CONNECT starting: %s", ssid.c_str());
             rgbLed::onWifiProvisioning();
-            if (wifiManager::connectSTA(ssid, password)) {
-                if (abortWifiIfCentralGone("CONNECT")) {
-                    break;
-                }
-                wifiManager::saveCredentials(ssid, password);
-                finalizeWifiBringUp("STA");
-            } else {
-                rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
-                bleConnectivity::notifyWifiFailed();
+            // Stretch BLE intervals *before* WiFi.begin so DHCP gets RF time
+            // (assoc alone is not enough — see WIFI_CONNECT timeout under coex).
+            bleConnectivity::onWifiUp();
+            s_bringUpLabel = "STA";
+            s_saveCredsOnSuccess = true;
+            if (!wifiManager::beginConnect(ssid, password, wifiManager::WifiMode::STA)) {
+                failActiveWifiOp();
+                return false;
             }
-            break;
+            return true;
+
+        case PendingWifiOp::Hotspot:
+            LOG_INFO(TAG_BLE, "HOTSPOT starting: %s", ssid.c_str());
+            rgbLed::onWifiProvisioning();
+            bleConnectivity::onWifiUp();
+            s_bringUpLabel = "HOTSPOT";
+            s_saveCredsOnSuccess = true;
+            if (!wifiManager::beginConnect(ssid, password,
+                                           wifiManager::WifiMode::HOTSPOT)) {
+                failActiveWifiOp();
+                return false;
+            }
+            return true;
+
+        case PendingWifiOp::BootRejoin: {
+            LOG_INFO(TAG_SYS, "Boot rejoin starting");
+            rgbLed::onWifiProvisioning();
+            String storedSsid;
+            String storedPass;
+            if (!wifiManager::loadCredentials(storedSsid, storedPass)) {
+                failActiveWifiOp();
+                return false;
+            }
+            s_pendingWifiSsid = storedSsid;
+            s_pendingWifiPassword = storedPass;
+            s_bringUpLabel = "STA";
+            s_saveCredsOnSuccess = false;
+            if (!wifiManager::beginConnect(storedSsid, storedPass,
+                                           wifiManager::WifiMode::STA)) {
+                failActiveWifiOp();
+                return false;
+            }
+            return true;
+        }
 
         case PendingWifiOp::StartAp:
             LOG_INFO(TAG_BLE, "START_AP executing");
             rgbLed::onWifiProvisioning();
             if (wifiManager::startSoftAP()) {
-                if (abortWifiIfCentralGone("START_AP")) {
-                    break;
-                }
-                finalizeWifiBringUp("AP");
+                s_bringUpLabel = "AP";
+                s_saveCredsOnSuccess = false;
+                completeConnectSuccess();
             } else {
-                rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
-                bleConnectivity::notifyWifiFailed();
+                failActiveWifiOp();
             }
-            break;
-
-        case PendingWifiOp::Hotspot:
-            LOG_INFO(TAG_BLE, "HOTSPOT executing: %s", ssid.c_str());
-            rgbLed::onWifiProvisioning();
-            if (wifiManager::connectHotspot(ssid, password)) {
-                if (abortWifiIfCentralGone("HOTSPOT")) {
-                    break;
-                }
-                wifiManager::saveCredentials(ssid, password);
-                finalizeWifiBringUp("HOTSPOT");
-            } else {
-                rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
-                bleConnectivity::notifyWifiFailed();
-            }
-            break;
+            return false;
 
         case PendingWifiOp::ScanWifi:
-            emitNetworksScanNotify();
-            break;
+        case PendingWifiOp::BootScan:
+            LOG_INFO(TAG_BLE, "SCAN_WIFI starting");
+            rgbLed::onWifiProvisioning();
+            if (!wifiManager::beginScan()) {
+                finishScanNotify(0);
+                clearActiveWifiOp();
+                return false;
+            }
+            return true;
 
         case PendingWifiOp::None:
-            break;
+            return false;
+    }
+    return false;
+}
+
+static void pollActiveWifiOp() {
+    if (s_activeWifiOp == PendingWifiOp::None) {
+        return;
+    }
+
+    switch (s_activeWifiOp) {
+        case PendingWifiOp::Connect:
+        case PendingWifiOp::Hotspot:
+        case PendingWifiOp::BootRejoin: {
+            const wifiManager::AsyncPoll r = wifiManager::pollConnect();
+            if (r == wifiManager::AsyncPoll::InProgress) {
+                return;
+            }
+            if (r == wifiManager::AsyncPoll::Idle) {
+                // cancelAsync() already ran (BLE tear-down) — do not emit WIFI_FAILED.
+                clearActiveWifiOp();
+                return;
+            }
+            if (r == wifiManager::AsyncPoll::Succeeded) {
+                completeConnectSuccess();
+            } else {
+                failActiveWifiOp();
+            }
+            return;
+        }
+
+        case PendingWifiOp::ScanWifi:
+        case PendingWifiOp::BootScan: {
+            size_t written = 0;
+            const wifiManager::AsyncPoll r = wifiManager::pollScan(
+                s_scanSsids, cfg::WIFI_SCAN_MAX_NETWORKS, &written);
+            if (r == wifiManager::AsyncPoll::InProgress) {
+                return;
+            }
+            if (r == wifiManager::AsyncPoll::Idle) {
+                clearActiveWifiOp();
+                return;
+            }
+            finishScanNotify(r == wifiManager::AsyncPoll::Succeeded ? written : 0);
+            clearActiveWifiOp();
+            return;
+        }
+
+        case PendingWifiOp::StartAp:
+        case PendingWifiOp::None:
+            // StartAp completes synchronously in startQueuedWifiOp.
+            clearActiveWifiOp();
+            return;
+    }
+}
+
+static void processPendingWifiOp() {
+    if (s_activeWifiOp != PendingWifiOp::None) {
+        pollActiveWifiOp();
+    }
+    // Start a newly queued op in the same tick (e.g. BootRejoin → BootScan
+    // fallback) so we do not wait an extra loop() for the next radio step.
+    if (s_activeWifiOp == PendingWifiOp::None) {
+        (void)startQueuedWifiOp();
+    }
+}
+
+static void processPendingPref() {
+    if (!s_pendingSetPref) {
+        return;
+    }
+    s_pendingSetPref = false;
+    const String value = s_pendingPrefValue;
+    s_pendingPrefValue = "";
+    if (wifiManager::setProvisioningStrategy(value)) {
+        bleConnectivity::notifyPref(wifiManager::provisioningStrategyString());
     }
 }
 
@@ -327,10 +475,10 @@ void handleBleCommand(const String& command) {
         }
 
         case bleCommandParser::CommandType::SET_PREF: {
-            // Unknown values are rejected silently (no PREF: echo).
-            if (wifiManager::setProvisioningStrategy(cmd.value)) {
-                bleConnectivity::notifyPref(wifiManager::provisioningStrategyString());
-            }
+            // Defer NVS write to loop() — Preferences I/O must not run on the
+            // NimBLE host task. Unknown values are rejected there (no PREF: echo).
+            s_pendingPrefValue = cmd.value;
+            s_pendingSetPref = true;
             break;
         }
 
@@ -531,34 +679,25 @@ void setup() {
     bleConnectivity::setActivityCallback(noteBleActivity);
     bleConnectivity::setDisconnectCallback(noteBleCentralDisconnected);
 
-    // Boot Wi-Fi policy (v2 provisioning_strategy):
-    //   rejoin_first (default): autoReconnect(); on failure → auto SCAN_WIFI.
-    //   scan_first: skip reconnect; emit NETWORKS: immediately.
+    // Advertise first so the app can connect over BLE while boot Wi-Fi
+    // rejoin/scan runs non-blocking on loop() (was blocking setup for ≤10s).
+    bleConnectivity::startAdvertising();
+    rgbLed::onBleAdvertisingStart();  // LED → advertising blink (esp32_spec.md §4.5.3)
+
+    // Boot Wi-Fi policy (v2 provisioning_strategy) — queued, drained in loop():
+    //   rejoin_first (default): BootRejoin; on failure → BootScan.
+    //   scan_first: BootScan only.
     const wifiManager::ProvisioningStrategy strategy =
         wifiManager::getProvisioningStrategy();
     if (strategy == wifiManager::ProvisioningStrategy::SCAN_FIRST) {
-        LOG_INFO(TAG_SYS, "provisioning_strategy=scan_first — scanning now");
-        emitNetworksScanNotify();
+        LOG_INFO(TAG_SYS, "provisioning_strategy=scan_first — queueing boot scan");
+        (void)queueWifiOp(PendingWifiOp::BootScan);
     } else if (wifiManager::hasStoredCredentials()) {
-        LOG_INFO(TAG_SYS, "Stored credentials found, attempting auto-reconnect");
-        rgbLed::onWifiProvisioning();
-        if (wifiManager::autoReconnect()) {
-            finalizeWifiBringUp("STA");
-            LOG_INFO(TAG_SYS, "Auto-reconnect successful");
-        } else {
-            LOG_WARNING(TAG_SYS,
-                        "Auto-reconnect failed — falling back to SCAN_WIFI + BLE advertising");
-            bleConnectivity::notifyWifiFailed();
-            emitNetworksScanNotify();
-        }
+        LOG_INFO(TAG_SYS, "Stored credentials found — queueing boot rejoin");
+        (void)queueWifiOp(PendingWifiOp::BootRejoin);
     } else {
-        LOG_INFO(TAG_SYS, "No stored credentials, starting BLE advertising");
+        LOG_INFO(TAG_SYS, "No stored credentials, BLE advertising only");
     }
-
-    // Always advertise so the app can connect over BLE — whether we auto-reconnected
-    // (IDLE state = advertising + HTTP ready) or are waiting for provisioning.
-    bleConnectivity::startAdvertising();
-    rgbLed::onBleAdvertisingStart();  // LED → advertising blink (esp32_spec.md §4.5.3)
 
 #if defined(RGB_LED_FORCE_SELFTEST_FAIL)
     const bool camOk = false;  // test seam: force self-test failure (§4.5.2 / §6)
@@ -748,10 +887,12 @@ void loop() {
     // BLE central left → drop Wi-Fi before processing a queued CONNECT that
     // belonged to the departed session.
     processBleCentralDisconnect();
-    // Drain deferred CONNECT / START_AP / HOTSPOT / SCAN_WIFI off the NimBLE
-    // host task (see PendingWifiOp). Must run before idle-timeout checks so a
-    // just-queued provision is not raced by deep sleep.
+    // Drain deferred CONNECT / START_AP / HOTSPOT / SCAN_WIFI / boot policy
+    // and SET_PREF off the NimBLE host task (see PendingWifiOp). Must run
+    // before idle-timeout checks so a just-queued provision is not raced by
+    // deep sleep.
     processPendingWifiOp();
+    processPendingPref();
 
     switch (s_shutdownRequest) {
         case ShutdownRequest::TransferComplete:

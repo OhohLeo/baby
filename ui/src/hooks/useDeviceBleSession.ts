@@ -7,7 +7,9 @@ import type { Device } from '@/types/device';
 import {
   applyBleV2StatusToken,
   clearedProvisionedState,
+  httpRetryDeviceHooks,
   statusSyncUpdate,
+  wifiReachabilityErrorUpdate,
 } from '@/utils/wifi-provisioning';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
@@ -215,7 +217,10 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       return;
     }
     let cancelled = false;
-    void fetchStatus(`http://${deviceIp}`)
+    void fetchStatus(
+      `http://${deviceIp}`,
+      deviceId ? httpRetryDeviceHooks(deviceId, updateDevice) : undefined,
+    )
       .then((status) => {
         if (cancelled) {
           return;
@@ -226,6 +231,9 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       })
       .catch((err: unknown) => {
         console.warn('useDeviceBleSession: fetchStatus failed', { deviceIp, err });
+        if (!cancelled && deviceId) {
+          updateDevice(deviceId, wifiReachabilityErrorUpdate());
+        }
       });
     return () => {
       cancelled = true;

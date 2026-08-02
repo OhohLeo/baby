@@ -18,9 +18,36 @@ enum class ProvisioningStrategy : uint8_t {
     SCAN_FIRST
 };
 
-bool connectSTA(const String& ssid, const String& password);
+// Non-blocking connect / scan poll results. Call from loop() each tick.
+enum class AsyncPoll : uint8_t {
+    Idle,        // no async op in flight
+    InProgress,  // still waiting
+    Succeeded,   // terminal success (scan: results written to out[])
+    Failed       // terminal failure / timeout
+};
+
+// Start STA/HOTSPOT association (non-blocking). Returns false if another
+// async connect/scan is already running.
+bool beginConnect(const String& ssid, const String& password, WifiMode resultMode);
+
+// Poll an in-flight beginConnect(). Succeeded → mode set + coexistence tuned.
+AsyncPoll pollConnect();
+
+// SoftAP bring-up is short; kept synchronous (one loop iteration).
 bool startSoftAP();
-bool connectHotspot(const String& ssid, const String& password);
+
+// Prepare radio + kick off an async scan. Returns false if busy.
+bool beginScan();
+
+// Poll an in-flight beginScan(). On Succeeded, writes up to maxCount SSIDs
+// into out (deduped, strongest-RSSI-first) and sets *written. Always frees
+// the driver scan cache on a terminal result.
+AsyncPoll pollScan(String* out, size_t maxCount, size_t* written);
+
+// Abort any in-flight connect/scan (BLE central left, tear-down).
+void cancelAsync();
+bool isAsyncBusy();
+
 void disconnect();
 WifiMode getMode();
 String getIPAddress();
@@ -31,29 +58,14 @@ String getSSID();
 // Never returns "ethernet" (reserved; no PHY). Does not mutate state.
 const char* transportKind();
 
-// One-shot blocking Wi-Fi scan. Writes up to `maxCount` deduplicated,
-// strongest-RSSI-first SSIDs into `out`, dropping hidden/empty SSIDs. Forces
-// WIFI_STA (tearing the SoftAP down if it is up — a WARNING naming the AP->STA
-// transition is logged first when `getMode() == WifiMode::AP`). After the
-// SoftAP teardown, currentMode is synced to IDLE so STATUS / GET /status do
-// not lie. When STA/HOTSPOT is already associated, scans **without**
-// `WiFi.disconnect()` so SCAN_WIFI does not ASSOC_LEAVE the provisioned link.
-// Frees the cached scan list via `WiFi.scanDelete()` on every exit path.
-// Returns the number of SSIDs written (0 if no networks found or scan error).
-size_t scanNetworks(String* out, size_t maxCount);
-
 // Pure, unit-testable off-hardware CSV formatter. Joins `ssids[0..count-1]`
 // into a single `"SSID1,SSID2,..."` string, breaking on the first SSID that
-// does not fit the `maxBytes` body budget (no trailing comma). Empty input
-// (`count == 0` or `ssids == nullptr`) or a single SSID longer than the budget
-// yields an empty `String`. Caller computes `maxBytes` from the negotiated
-// MTU per contracts/ble/gatt-profile.yaml (NETWORKS:<csv> truncation formula).
+// does not fit the `maxBytes` body budget (no trailing comma).
 String buildNetworksCsv(const String* ssids, size_t count, size_t maxBytes);
 
 bool saveCredentials(const String& ssid, const String& password);
 bool loadCredentials(String& ssid, String& password);
 bool hasStoredCredentials();
-bool autoReconnect();
 
 ProvisioningStrategy getProvisioningStrategy();
 // Persists strategy to NVS. Returns false for an unknown string (no write).

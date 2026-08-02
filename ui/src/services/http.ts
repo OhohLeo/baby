@@ -1,5 +1,15 @@
 import { DevicePrefs, DeviceStatus, UploadResult } from '@/types/device';
 import { z } from 'zod';
+import { fetchWithTimeout, withHttpRetries, type HttpRequestOptions } from '@/services/http-retry';
+
+export {
+  HTTP_TIMEOUT_MS,
+  HTTP_TIMEOUTS_MS,
+  HTTP_RETRY_DELAYS_MS,
+  HttpTimeoutError,
+  withHttpRetries,
+  type HttpRequestOptions,
+} from '@/services/http-retry';
 
 const DeviceTransportSchema = z.enum([
   'wifi_sta',
@@ -30,51 +40,66 @@ const UploadResultSchema = z.object({
   size: z.number(),
 });
 
-const API_BASE = process.env.EXPO_PUBLIC_API_URL ?? 'http://baby.local';
+// Bracket access avoids Expo babel rewriting `process.env.EXPO_*` into
+// `expo/virtual/env` (which Jest cannot parse).
+const API_BASE = process.env['EXPO_PUBLIC_API_URL'] ?? 'http://baby.local';
 
-export async function fetchStatus(baseUrl: string = API_BASE): Promise<DeviceStatus> {
-  const response = await fetch(`${baseUrl}/status`);
-  if (!response.ok) {
-    throw new Error('Failed to fetch device status');
-  }
-  const data = await response.json();
-  return DeviceStatusSchema.parse(data);
+export async function fetchStatus(
+  baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
+): Promise<DeviceStatus> {
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(`${baseUrl}/status`, undefined, timeoutMs);
+    if (!response.ok) {
+      throw new Error('Failed to fetch device status');
+    }
+    const data = await response.json();
+    return DeviceStatusSchema.parse(data);
+  }, options);
 }
 
 export async function putPrefs(
   prefs: DevicePrefs,
   baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
 ): Promise<DevicePrefs> {
-  const response = await fetch(`${baseUrl}/prefs`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(prefs),
-  });
-  if (response.status === 400) {
-    throw new Error('Unknown provisioning_strategy');
-  }
-  if (!response.ok) {
-    throw new Error('Failed to update device preferences');
-  }
-  const data = await response.json();
-  return DevicePrefsSchema.parse(data);
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(
+      `${baseUrl}/prefs`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(prefs),
+      },
+      timeoutMs,
+    );
+    if (response.status === 400) {
+      // Validation error — do not retry.
+      throw new Error('Unknown provisioning_strategy');
+    }
+    if (!response.ok) {
+      throw new Error('Failed to update device preferences');
+    }
+    const data = await response.json();
+    return DevicePrefsSchema.parse(data);
+  }, options);
 }
 
-export async function fetchHealth(baseUrl: string = API_BASE): Promise<boolean> {
+export async function fetchHealth(
+  baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
+): Promise<boolean> {
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2000);
-
-    const response = await fetch(`${baseUrl}/health`, { signal: controller.signal });
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      return false;
-    }
-
-    const data = await response.json();
-    return data.status === 'ok';
+    return await withHttpRetries(async (timeoutMs) => {
+      const response = await fetchWithTimeout(`${baseUrl}/health`, undefined, timeoutMs);
+      if (!response.ok) {
+        return false;
+      }
+      const data = await response.json();
+      return data.status === 'ok';
+    }, options);
   } catch {
+    // Exhausted retries (timeout / network) or unexpected throw.
     return false;
   }
 }
@@ -82,6 +107,7 @@ export async function fetchHealth(baseUrl: string = API_BASE): Promise<boolean> 
 export async function uploadFile(
   file: { uri: string; name: string; type: string },
   baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
 ): Promise<UploadResult> {
   const formData = new FormData();
   formData.append('file', {
@@ -90,31 +116,19 @@ export async function uploadFile(
     type: file.type,
   } as any);
 
-  const maxRetries = 3;
-  const delays = [200, 400, 800];
-  let lastError: unknown;
-
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    let response: Response;
-    try {
-      response = await fetch(`${baseUrl}/upload`, {
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(
+      `${baseUrl}/upload`,
+      {
         method: 'POST',
         body: formData,
         headers: {
           'Content-Type': 'multipart/form-data',
         },
-      });
-    } catch (error) {
-      // Transport failure — retry with exponential back-off.
-      lastError = error;
-      if (attempt < maxRetries - 1) {
-        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
-        continue;
-      }
-      throw error;
-    }
-
-    // Server responded — these are terminal, do not retry.
+      },
+      timeoutMs,
+    );
+    // Server responded — terminal for this attempt (no timeout retry).
     if (response.status === 507) {
       throw new Error('Device storage full');
     }
@@ -123,7 +137,5 @@ export async function uploadFile(
     }
     const data = await response.json();
     return UploadResultSchema.parse(data);
-  }
-
-  throw lastError ?? new Error('Upload failed after all retries');
+  }, options);
 }

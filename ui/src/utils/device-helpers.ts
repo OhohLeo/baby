@@ -46,9 +46,14 @@ export function normalizeDevice(
     btState,
     wifiState,
     paired: raw.paired ?? false,
+    // v2 transport / boot policy — must survive updateDevice → normalizeDevice
+    // or Settings gating and the strategy picker snap back to defaults.
+    currentTransport: raw.currentTransport,
+    provisioningStrategy: raw.provisioningStrategy,
     mac: raw.mac,
     btRssi: raw.btRssi ?? (raw.rssi !== undefined ? formatRssi(raw.rssi) : undefined),
     ip: raw.ip,
+    httpRetrying: raw.httpRetrying,
   };
 }
 

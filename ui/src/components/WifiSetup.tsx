@@ -11,9 +11,13 @@ import * as ble from '@/services/ble';
 import { SOFTAP_SSID, SOFTAP_PASSWORD, WIFI_CONNECT_TIMEOUT_MS } from '@/constants/ble';
 import { mapIcon } from '@/constants/icons';
 import {
+  autoRescanDelayMs,
   clearedProvisionedState,
   connectedDeviceUpdate,
+  httpRetryDeviceHooks,
   statusSyncUpdate,
+  wifiReachabilityErrorUpdate,
+  WIFI_AUTO_RESCAN_MAX,
 } from '@/utils/wifi-provisioning';
 
 /**
@@ -21,7 +25,7 @@ import {
  * - scanning / selecting / connecting — Station path (default).
  * - starting — SoftAP spinner after the user taps “Use device hotspot”.
  * - softap — SoftAP credentials shown while waiting for host reachability.
- * - done / failed — terminal (failed immediately triggers an auto-rescan).
+ * - done / failed — terminal (failed triggers a bounded auto-rescan with backoff).
  */
 type ProvisioningPhase =
   'scanning' | 'selecting' | 'connecting' | 'starting' | 'softap' | 'done' | 'failed';
@@ -40,11 +44,12 @@ type WifiSetupProps = {
  * `Menu`, collect a password, then `CONNECT:`. SoftAP (`START_AP`) is an
  * explicit fallback CTA — not auto-started from host NetInfo.
  *
- * Connected UI (ip / wifiState / Wi-Fi glyph) is written ONLY after
- * `fetchHealth('http://' + ip)` succeeds. A SoftAP `WIFI_READY:192.168.4.1`
- * while the host is still on another LAN therefore never paints a false
- * “connected” state. `WIFI_FAILED` / health failure / timeout clear any
- * optimistic fields and auto-trigger another `SCAN_WIFI`.
+ * `WIFI_READY:<ip>` immediately paints a green Wi-Fi glyph + IP. Host
+ * `fetchHealth` (shared HTTP timeout + retry policy) confirms HTTP: success
+ * keeps green and latches SoftAP transport; failure flips the glyph red
+ * without clearing association. While retries are in flight a green spinner
+ * appears beside the Wi-Fi icon. `WIFI_FAILED` / connect timeout still clear
+ * state and auto-rescan (bounded + backoff).
  *
  * Every interactive element carries an `accessibilityLabel` and NO `testID`.
  */
@@ -71,12 +76,23 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
   }, []);
   // Avoid stacking failure notifications when auto-rescan itself fails.
   const failingRef = useRef(false);
+  // Bounded auto-rescan with backoff — avoids RF hammering when health fails
+  // while the device stays associated (coex/ARP issues).
+  const failCountRef = useRef(0);
+  const rescanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearConnectTimeout = useCallback(() => {
     if (timeoutRef.current !== null) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
+    }
+  }, []);
+
+  const clearRescanTimer = useCallback(() => {
+    if (rescanTimerRef.current !== null) {
+      clearTimeout(rescanTimerRef.current);
+      rescanTimerRef.current = null;
     }
   }, []);
 
@@ -103,24 +119,36 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
       }
       failingRef.current = true;
       clearConnectTimeout();
+      clearRescanTimer();
       clearProvisionedState();
       if (notify) {
         onNotify({ kind: 'connection_failed', message: translate('wifi.failed') });
       }
-      // Auto-rescan so the user gets a fresh NETWORKS: list without an extra tap.
+      failCountRef.current += 1;
+      if (failCountRef.current > WIFI_AUTO_RESCAN_MAX) {
+        setPhase('failed');
+        setSsids([]);
+        setSelectedSsid('');
+        failingRef.current = false;
+        return;
+      }
       setPhase('scanning');
       setSsids([]);
       setSelectedSsid('');
-      void ble
-        .scanWifi(device.id)
-        .catch(() => {
-          setPhase('failed');
-        })
-        .finally(() => {
-          failingRef.current = false;
-        });
+      const delay = autoRescanDelayMs(failCountRef.current);
+      rescanTimerRef.current = setTimeout(() => {
+        rescanTimerRef.current = null;
+        void ble
+          .scanWifi(device.id)
+          .catch(() => {
+            setPhase('failed');
+          })
+          .finally(() => {
+            failingRef.current = false;
+          });
+      }, delay);
     },
-    [clearConnectTimeout, clearProvisionedState, device.id, onNotify, translate],
+    [clearConnectTimeout, clearProvisionedState, clearRescanTimer, device.id, onNotify, translate],
   );
 
   const armConnectTimeout = useCallback(() => {
@@ -130,42 +158,89 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
     }, WIFI_CONNECT_TIMEOUT_MS);
   }, [clearConnectTimeout, handleFailed]);
 
+  const handleReachabilityFailed = useCallback(
+    (ip: string, mode: PendingMode) => {
+      // Device is associated — keep IP / green→red glyph; do not auto-rescan.
+      updateDevice(device.id, {
+        ...wifiReachabilityErrorUpdate(),
+        ip,
+        // SoftAP keeps transport idle so credentials stay mounted.
+        ...(mode === 'sta' ? { currentTransport: 'wifi_sta' as const } : {}),
+      });
+      onNotify({
+        kind: 'connection_failed',
+        message: translate('wifi.reachabilityFailed', { name: device.short, ip }),
+      });
+      if (mode === 'ap') {
+        setPhase('softap');
+      } else {
+        setPhase('done');
+      }
+      failCountRef.current = 0;
+    },
+    [device.id, device.short, onNotify, translate, updateDevice],
+  );
+
   const handleReady = useCallback(
     async (ip: string) => {
       clearConnectTimeout();
       const mode = pendingModeRef.current;
-      // SoftAP: show credentials while we probe reachability; do NOT mark
-      // wifi connected / store IP until the host can actually reach the device.
+      // Device associated: green Wi-Fi glyph immediately. SoftAP omits
+      // currentTransport so WifiSetup (credentials) stays mounted.
+      updateDevice(device.id, connectedDeviceUpdate(ip, mode, { omitTransport: mode === 'ap' }));
+      onNotify({
+        kind: 'connected',
+        message: translate('wifi.connectedWithIp', { name: device.short, ip }),
+      });
+
       if (mode === 'ap') {
         setPhase('softap');
+      } else {
+        setPhase('connecting');
       }
 
       try {
-        const ok = await fetchHealth(`http://${ip}`);
+        const retryHooks = httpRetryDeviceHooks(device.id, updateDevice);
+        const ok = await fetchHealth(`http://${ip}`, retryHooks);
         if (!ok) {
-          handleFailed(true);
+          console.warn('WifiSetup: GET /health failed after WIFI_READY retries', { ip, mode });
+          handleReachabilityFailed(ip, mode);
           return;
         }
 
+        // SoftAP: latch wifi_ap now that the host can reach the SoftAP.
         updateDevice(device.id, connectedDeviceUpdate(ip, mode));
 
         try {
-          const status = await fetchStatus(`http://${ip}`);
+          const status = await fetchStatus(`http://${ip}`, retryHooks);
           updateDevice(device.id, statusSyncUpdate(status));
         } catch {
-          // Health already succeeded; status sync is best-effort.
+          // Health OK but /status failed — keep association, paint red.
+          console.warn('WifiSetup: GET /status failed after health', { ip });
+          updateDevice(device.id, wifiReachabilityErrorUpdate());
+          onNotify({
+            kind: 'connection_failed',
+            message: translate('wifi.reachabilityFailed', { name: device.short, ip }),
+          });
+          setPhase(mode === 'ap' ? 'softap' : 'done');
+          return;
         }
 
         setPhase('done');
-        onNotify({
-          kind: 'connected',
-          message: translate('devicesSheet.connectedMessage', { name: device.short }),
-        });
+        failCountRef.current = 0;
       } catch {
-        handleFailed(true);
+        handleReachabilityFailed(ip, mode);
       }
     },
-    [clearConnectTimeout, device.id, device.short, handleFailed, onNotify, translate, updateDevice],
+    [
+      clearConnectTimeout,
+      device.id,
+      device.short,
+      handleReachabilityFailed,
+      onNotify,
+      translate,
+      updateDevice,
+    ],
   );
 
   useEffect(() => {
@@ -173,6 +248,7 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
     const sub = ble.subscribeWifiProvisioning(device.id, {
       onNetworks: (list) => {
         failingRef.current = false;
+        failCountRef.current = 0;
         setSsids(list);
         setPhase('selecting');
       },
@@ -197,6 +273,7 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
       cancelled = true;
       sub.remove();
       clearConnectTimeout();
+      clearRescanTimer();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [device.id]);
@@ -220,6 +297,8 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
 
   const handleScanRetry = () => {
     failingRef.current = false;
+    failCountRef.current = 0;
+    clearRescanTimer();
     startScan();
   };
 

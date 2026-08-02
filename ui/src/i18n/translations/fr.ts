@@ -17,6 +17,7 @@ const fr: TranslationDictionary = {
     connected: 'Connecté',
     disconnected: 'Déconnecté',
     connecting: 'Connexion',
+    retrying: 'Nouvelle tentative',
     error: 'Erreur',
     paired: 'Appairé',
     present: 'Présent',
@@ -75,6 +76,8 @@ const fr: TranslationDictionary = {
     setUpHint:
       'Choisissez un réseau pour cet appareil, ou utilisez le point d’accès de l’appareil en secours.',
     connected: 'Connecté',
+    connectedWithIp: 'Connecté · {{name}} · {{ip}}',
+    reachabilityFailed: 'Wi-Fi actif mais injoignable · {{name}} · {{ip}}',
     ipAddress: 'Adresse IP',
     credentials: 'Identifiants Wi-Fi',
     network: 'Réseau (SSID)',
@@ -92,6 +95,11 @@ const fr: TranslationDictionary = {
       'Rejoignez le point d’accès de l’appareil sur votre téléphone, puis revenez ici. SSID et mot de passe ci-dessous.',
     hotspotReachabilityHint:
       'L’adresse IP (192.168.4.1) n’est joignable qu’après avoir rejoint le hotspot baby — un ping depuis un autre réseau échouera.',
+    provisioningStrategy: 'Politique Wi-Fi au démarrage',
+    provisioningStrategyHint:
+      'Choisissez le comportement au démarrage : rejoindre le dernier réseau, ou scanner d’abord.',
+    rejoinFirst: 'Rejoindre',
+    scanFirst: 'Scanner',
   },
   devicesSheet: {
     title: 'Appareils',

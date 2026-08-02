@@ -140,6 +140,10 @@ void start() {
     }
     
     pServer = new WebServer(80);
+    // Browser UI (Expo web) fetches http://<device-ip>/health after WIFI_READY.
+    // Without CORS the response is opaque and fetchHealth returns false → the
+    // app auto-rescans while the device is already associated (solid green).
+    pServer->enableCORS(true);
     
     pServer->on("/health", HTTP_GET, handleHealth);
     pServer->on("/status", HTTP_GET, handleStatus);
