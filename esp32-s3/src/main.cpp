@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <SD_MMC.h>
 
 #include <array>
 
@@ -12,6 +13,7 @@
 #include "HttpServer.h"
 #include "Logger.h"
 #include "MdnsManager.h"
+#include "PhotoStore.h"
 #include "RgbLed.h"
 #include "Storage.h"
 #include "WifiManager.h"
@@ -63,6 +65,17 @@ static uint32_t s_modeStartMs = 0;
 // been classified so a still-held button cannot immediately re-fire.
 static bool s_buttonArmed = false;
 static bool s_awaitButtonRelease = false;
+
+// Set from the NimBLE host task (GATT write callback), consumed on loop().
+// Camera + SD work must NOT run on the host task — its stack is 8 KB
+// (CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE) and already carries ~1 KB of logger
+// frames. Funnelling every capture through loop() also makes "capture attempts
+// are serialised" structural rather than mutex-based.
+static volatile bool s_captureRequested = false;
+static volatile bool s_captureInFlight = false;
+#if LOG_ENABLE_FILE
+static bool s_loggerFileStarted = false;
+#endif
 
 // Deferred Wi-Fi / scan / pref work. CONNECT / START_AP / HOTSPOT / SCAN_WIFI /
 // SET_PREF must NOT run on the NimBLE host task: its stack is only ~4 KB (see
@@ -482,6 +495,15 @@ void handleBleCommand(const String& command) {
             break;
         }
 
+        case bleCommandParser::CommandType::CAPTURE:
+            if (s_captureInFlight || s_captureRequested) {
+                LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture already in flight");
+            } else {
+                LOG_INFO(TAG_BLE, "CAPTURE command queued");
+                s_captureRequested = true;
+            }
+            break;
+
         case bleCommandParser::CommandType::TRANSFER_COMPLETE:
             LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command, requesting radio shutdown");
             s_shutdownRequest = ShutdownRequest::TransferComplete;
@@ -590,31 +612,96 @@ void deinitWatchdogIfActive() {
     }
 }
 
-void capturePhoto() {
-    if (!storage::initStorage()) {
+// Reserve -> capture -> store -> commit. Returns true and sets `outId` only
+// when the JPEG is durably on the card.
+static bool capturePhotoToStorage(uint32_t& outId) {
+    if (!storage::ensureMounted()) {
         LOG_ERROR(TAG_STRG, "SD init failed");
-    } else {
-#if LOG_ENABLE_FILE
-        logger::start();
-#endif
-        std::array<char, cfg::FILENAME_BUF_SIZE> filename{};
-        deepsleep::generateFilename(filename.data(), filename.size(), operationalBootCount);
-
-        camera::CaptureResult result = camera::capture();
-        if (!result.valid) {
-            LOG_ERROR(TAG_CAM, "Capture failed");
-            return;
-        }
-
-        bool success = storage::saveFile(filename.data(), result.data, result.length);
-        if (success) {
-            LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), result.length);
-        } else {
-            LOG_ERROR(TAG_CAM, "Photo save failed");
-        }
-
-        camera::release();
+        return false;
     }
+
+#if LOG_ENABLE_FILE
+    if (!s_loggerFileStarted) {
+        logger::start();
+        s_loggerFileStarted = true;
+    }
+#endif
+
+    uint32_t id = 0;
+    if (!photoStore::reserveId(id)) {
+        return false;
+    }
+
+    std::array<char, cfg::FILENAME_BUF_SIZE> filename{};
+    deepsleep::generateFilename(filename.data(), filename.size(),
+                                static_cast<int32_t>(id));
+
+    if (SD_MMC.exists(filename.data())) {
+        LOG_WARNING(TAG_CAM,
+                    "Photo id %u collides with an existing file — reconciling",
+                    static_cast<unsigned int>(id));
+        (void)photoStore::reconcileWithStorage();
+        if (!photoStore::reserveId(id)) {
+            return false;
+        }
+        deepsleep::generateFilename(filename.data(), filename.size(),
+                                    static_cast<int32_t>(id));
+        if (SD_MMC.exists(filename.data())) {
+            LOG_ERROR(TAG_CAM, "Photo id %u still collides after reconcile",
+                      static_cast<unsigned int>(id));
+            return false;
+        }
+    }
+
+    camera::CaptureResult result = camera::capture();
+    if (!result.valid) {
+        LOG_ERROR(TAG_CAM, "Capture failed");
+        return false;
+    }
+
+    const bool success = storage::saveFile(filename.data(), result.data, result.length);
+    camera::release();
+    if (!success) {
+        LOG_ERROR(TAG_CAM, "Photo save failed");
+        return false;
+    }
+
+    if (!photoStore::commitId(id)) {
+        LOG_ERROR(TAG_CAM, "Photo id commit failed after durable write");
+        return false;
+    }
+
+    outId = id;
+    LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), result.length);
+    return true;
+}
+
+// The single entry point for both triggers: performs the attempt and emits
+// EXACTLY ONE Status notification, and only when a central is subscribed.
+static void runCaptureAttempt() {
+    s_captureInFlight = true;
+    uint32_t id = 0;
+    const bool ok = capturePhotoToStorage(id);
+    if (bleConnectivity::isCentralConnected() && bleConnectivity::isStatusSubscribed()) {
+        if (ok) {
+            bleConnectivity::notifyPhoto(id);
+        } else {
+            bleConnectivity::notifyPhotoFailed();
+        }
+    }
+    s_captureInFlight = false;
+}
+
+static void processPendingCapture() {
+    if (!s_captureRequested) {
+        return;
+    }
+    s_captureRequested = false;
+    runCaptureAttempt();
+}
+
+void capturePhoto() {
+    runCaptureAttempt();
 }
 
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION
@@ -737,10 +824,9 @@ void setup() {
         simulateDeepSleep();  // rgbLed::fadeToSleep() runs at its top (§4.5.11)
         operationalBootCount++;
         LOG_INFO(TAG_SYS, "[BOOT] EXT1 wakeup, count=%ld", static_cast<long>(operationalBootCount));
-        capturePhoto();
-        // The sim has no real BLE central: advertising is the appropriate rest
-        // state after a simulated wake (esp32_spec.md §4.5.11). Pump tick() so
-        // the non-blocking advertising blink animates and logs.
+        capturePhoto();  // → runCaptureAttempt(); sim has no subscribed central
+        // The sim has no real central, so isStatusSubscribed() is false and the sim
+        // behaves exactly as today apart from the id source.
         rgbLed::onBleAdvertisingStart();
         rgbLed::tick();
     }
@@ -759,7 +845,7 @@ void setup() {
             // Skip photo capture on long-press.
         } else {
             s_connectivityMode = ConnectivityMode::PhotoWake;
-            capturePhoto();
+            runCaptureAttempt();
         }
     } else {
         LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
@@ -829,7 +915,7 @@ void handleButtonWhileAwake() {
         }
     } else {
         LOG_INFO(TAG_SYS, "Short press: capturing photo");
-        capturePhoto();
+        runCaptureAttempt();
         // Same activity promotion handleBleCommand() applies: a deliberate
         // capture is user activity, so it lifts the session out of the 2-min
         // advertising window and onto the full idle timeout.
@@ -893,6 +979,7 @@ void loop() {
     // deep sleep.
     processPendingWifiOp();
     processPendingPref();
+    processPendingCapture();
 
     switch (s_shutdownRequest) {
         case ShutdownRequest::TransferComplete:
