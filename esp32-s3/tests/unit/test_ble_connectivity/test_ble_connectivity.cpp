@@ -103,6 +103,21 @@ void testParseSetPrefCommand() {
     TEST_ASSERT_EQUAL_STRING("scan_first", cmd.value.c_str());
 }
 
+void testParseCaptureCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CAPTURE");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CAPTURE, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cmd.value.c_str());
+}
+
+void testParseCaptureWithArgumentIsUnknown() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CAPTURE:1");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+    cmd = bleCommandParser::parse("CAPTURE ");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+}
+
 void testParseSleepExactOnly() {
     // The parser uses an exact `input == "SLEEP"` match, mirroring
     // TRANSFER_COMPLETE. Mixed case, trailing whitespace, a trailing
@@ -340,6 +355,8 @@ void setup() {
     RUN_TEST(testParseStatusCommand);
     RUN_TEST(testParseGetPrefCommand);
     RUN_TEST(testParseSetPrefCommand);
+    RUN_TEST(testParseCaptureCommand);
+    RUN_TEST(testParseCaptureWithArgumentIsUnknown);
     RUN_TEST(testParseSleepExactOnly);
     RUN_TEST(testParseUnknownCommand);
     RUN_TEST(testParseMalformedConnectCommand);

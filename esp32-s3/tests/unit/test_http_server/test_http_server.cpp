@@ -31,6 +31,15 @@ void testHttpServerDoubleStop() {
     TEST_ASSERT_FALSE(httpServer::isRunning());
 }
 
+void testHttpServerStartRegistersPhotoRoute() {
+    // Request-level behaviour is covered by E2E; this asserts start() still
+    // succeeds after registering UriBraces("/photos/{}") and the no-id routes.
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isRunning());
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -43,6 +52,7 @@ void setup() {
     RUN_TEST(testHttpServerStartStop);
     RUN_TEST(testHttpServerDoubleStart);
     RUN_TEST(testHttpServerDoubleStop);
+    RUN_TEST(testHttpServerStartRegistersPhotoRoute);
     UNITY_END();
 }
 
