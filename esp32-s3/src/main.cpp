@@ -63,6 +63,55 @@ static volatile uint32_t lastActivityMs = 0;
 static ConnectivityMode s_connectivityMode = ConnectivityMode::ColdBoot;
 static uint32_t s_modeStartMs = 0;
 
+// Single source of truth for the ACTIVE control channel (feature.md §2.2 /
+// contracts: BLE TRANSPORT:<kind> + HTTP DeviceStatus.current_transport).
+// `wifiManager::transportKind()` answers only the Wi-Fi side (wifi_*|idle) —
+// the `ble` kind is surfaced ONLY via this enum, closing the gap noted in
+// esp32_spec.md §4.1. Updated on every transport transition by
+// setActiveTransport(), which also emits the TRANSPORT:<kind> Status token so
+// the token becomes an authoritative transition signal (not only a STATUS
+// query reply — esp32_spec §4.1). The HTTP `GET /status` handler samples the
+// current value (§4.4.2) for DeviceStatus.current_transport.
+enum class ActiveTransport : uint8_t {
+    Idle,
+    BleActive,
+    WifiSta,
+    WifiAp,
+    WifiHotspot,
+};
+static ActiveTransport s_activeTransport = ActiveTransport::Idle;
+
+static const char* activeKindOf(ActiveTransport kind) {
+    switch (kind) {
+        case ActiveTransport::BleActive:    return "ble";
+        case ActiveTransport::WifiSta:      return "wifi_sta";
+        case ActiveTransport::WifiAp:       return "wifi_ap";
+        case ActiveTransport::WifiHotspot:   return "wifi_hotspot";
+        case ActiveTransport::Idle: default: return "idle";
+    }
+}
+static const char* activeTransportKind() {
+    return activeKindOf(s_activeTransport);
+}
+
+// Update s_activeTransport and, on change, emit TRANSPORT:<kind> on the Status
+// characteristic. Invoked from either the NimBLE host task (Command writes)
+// or loop() (Wi-Fi FSM / switch execution); bleConnectivity::notifyTransport
+// uses pStatusChar->notify() which is async-safe and already used from both.
+// The transition is logged with the Core-ID so the E2E serial assertions
+// (esp32_spec §6) can verify every radio-side thing ran on Core 0.
+static void setActiveTransport(ActiveTransport newKind, const char* reason) {
+    if (newKind == s_activeTransport) {
+        return;
+    }
+    const ActiveTransport old = s_activeTransport;
+    s_activeTransport = newKind;
+    LOG_INFO(TAG_SYS, "transport %s -> %s (core=%d, %s)",
+             activeKindOf(old), activeKindOf(newKind),
+             static_cast<int>(xPortGetCoreID()), reason);
+    bleConnectivity::notifyTransport(activeTransportKind());
+}
+
 // Awake-path button state (see handleButtonWhileAwake). `s_buttonArmed` marks a
 // press being measured; `s_awaitButtonRelease` blanks the pad after a press has
 // been classified so a still-held button cannot immediately re-fire.
@@ -241,6 +290,22 @@ static void finalizeWifiBringUp(const char* connectedModeLabel) {
     rgbLed::onWifiConnected();
     bleConnectivity::notifyConnected(connectedModeLabel);
     bleConnectivity::notifyWifiReady(wifiManager::getIPAddress());
+    // Wi-Fi is now the active control channel (esp32_spec §4.1). The kind
+    // derives from the resolved WifiMode so it matches `wifiManager::
+    // transportKind()` exactly. Emits TRANSPORT:<kind> via setActiveTransport.
+    switch (wifiManager::getMode()) {
+        case wifiManager::WifiMode::STA:
+            setActiveTransport(ActiveTransport::WifiSta, "wifi bring-up STA");
+            break;
+        case wifiManager::WifiMode::AP:
+            setActiveTransport(ActiveTransport::WifiAp, "wifi bring-up AP");
+            break;
+        case wifiManager::WifiMode::HOTSPOT:
+            setActiveTransport(ActiveTransport::WifiHotspot, "wifi bring-up HOTSPOT");
+            break;
+        default:
+            break;
+    }
 }
 
 static void failActiveWifiOp() {
