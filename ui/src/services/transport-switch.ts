@@ -11,10 +11,10 @@ import { isLocalNetworkJoinSupported } from '@/services/network-binding';
 import type { Device, EnergyMode } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
+  adoptedAsHighUpdate,
   connectedDeviceUpdate,
-  energyModeHighUpdate,
+  energySwitchFailedUpdate,
   softApLostUpdate,
-  statusSyncUpdate,
 } from '@/utils/wifi-provisioning';
 
 type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
@@ -37,7 +37,7 @@ function markSwitching(updateDevice: UpdateDevice, deviceId: string, target: Ene
 }
 
 function markFailed(updateDevice: UpdateDevice, deviceId: string, target: EnergyMode): void {
-  updateDevice(deviceId, { energySwitch: { target, state: 'failed' } });
+  updateDevice(deviceId, energySwitchFailedUpdate(target));
 }
 
 /**
@@ -136,12 +136,7 @@ async function switchToHighViaSta(device: Device, updateDevice: UpdateDevice): P
       timeoutsMs: ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS,
       retryDelaysMs: ENERGY_SWITCH_STA_CONFIRM_RETRY_DELAYS_MS,
     });
-    updateDevice(device.id, {
-      connected: true,
-      ip: status.ip,
-      ...statusSyncUpdate(status),
-      ...energyModeHighUpdate(),
-    });
+    updateDevice(device.id, adoptedAsHighUpdate(status));
   } catch {
     markFailed(updateDevice, device.id, 'high');
   }
@@ -178,24 +173,13 @@ export async function switchToLow(
 
   // Accepted ('switching') — or a no-op 'active' answer, which per contract
   // means BLE is already the active transport; either way the path forward is
-  // the same BLE reconnect. `energyMode` is pinned 'low' on the snapshot so
-  // `connectDevice` takes its BLE branch (the live Device still says 'high'
-  // until the pair proves the switch) and skips the U8 boot probe (an
-  // energySwitch is in flight).
-  const target: Device = {
-    ...device,
-    energyMode: 'low',
-    energySwitch: { target: 'low', state: 'switching' },
-  };
+  // the same BLE reconnect. Forced onto the BLE channel (the live Device still
+  // says 'high' until the pair proves the switch) with the U8 boot probe off
+  // (adopting the old HTTP surface as High would fight this switch).
   for (let attempt = 0; attempt < ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS; attempt += 1) {
     await sleep(SOFTAP_BLE_RECONNECT_DELAY_MS);
     try {
-      await connectDevice(target, {
-        updateDevice,
-        // Only read on the High/HTTP branch, which this pinned snapshot
-        // cannot take — kept to satisfy the shared helper's signature.
-        connectionFailedMessage: 'switch-to-low: BLE reconnect failed',
-      });
+      await connectDevice(device, { updateDevice, via: 'ble', skipBootProbe: true });
       // Paired: BLE is the live channel again (LINK_READY / TRANSPORT:ble
       // from the session confirm the steady state). Clear the Wi-Fi paint in
       // the same patch the mode flips in.

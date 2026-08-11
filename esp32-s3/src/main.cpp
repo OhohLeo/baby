@@ -276,22 +276,30 @@ void noteBleCentralDisconnected() { s_bleCentralGone = true; }
 // full Wi-Fi teardown below, and the SoftAP-kept path in
 // processBleCentralDisconnect(). Queued work always belongs to the session that
 // asked for it, so it dies with that session either way.
-static void clearDepartedSessionWifiWork() {
-    // Cancel queued + in-flight connect/scan for the departed session.
+// Drop queued AND in-flight Wi-Fi work (CONNECT / START_AP / HOTSPOT / scan).
+// The one definition of "abandon the Wi-Fi op": every caller that takes the
+// radio away from Wi-Fi goes through it, so the latch set can only ever be
+// cleared as a whole.
+static void cancelPendingWifiWork() {
     s_pendingWifiOp = PendingWifiOp::None;
     s_activeWifiOp = PendingWifiOp::None;
     s_pendingWifiSsid = "";
     s_pendingWifiPassword = "";
+    wifiManager::cancelAsync();
+}
+
+static void clearDepartedSessionWifiWork() {
     s_pendingSetPref = false;
     // A switch belonging to the departed session dies with it. Clearing the
-    // Wi-Fi op above removes the only thing that could ever have retired
+    // Wi-Fi op below removes the only thing that could ever have retired
     // s_pendingSwitch (completeConnectSuccess / failActiveWifiOp both require
     // an active Wi-Fi op), so leaving it set would strand transportSwitchPending()
     // at true and make every later SWITCH fail for the rest of the session.
     s_pendingSwitch = PendingSwitch::None;
     s_switchBleWaitStartMs = 0;
     s_switchBleRevertAttempts = 0;
-    wifiManager::cancelAsync();
+    // Cancel queued + in-flight connect/scan for the departed session.
+    cancelPendingWifiWork();
 }
 
 static void tearDownWifiAfterBleDisconnect() {
@@ -664,13 +672,10 @@ static void processPendingSwitch() {
                 httpServer::stop();
                 mdnsManager::stop();
                 // Cancel any queued/in-flight Wi-Fi op (e.g. an in-progress
-                // CONNECT) before disconnecting — mirrors the established
-                // tearDownWifiAfterBleDisconnect sequence.
-                s_pendingWifiOp = PendingWifiOp::None;
-                s_activeWifiOp = PendingWifiOp::None;
-                s_pendingWifiSsid = "";
-                s_pendingWifiPassword = "";
-                wifiManager::cancelAsync();
+                // CONNECT) before disconnecting. NOT the full
+                // clearDepartedSessionWifiWork: s_pendingSwitch is the switch
+                // being serviced right here and must survive.
+                cancelPendingWifiWork();
                 if (wifiManager::getMode() != wifiManager::WifiMode::IDLE) {
                     wifiManager::disconnect();  // logs "Wi-Fi disconnected"
                 }
@@ -922,9 +927,16 @@ static void processSoftApLifetime() {
         return;
     }
 
-    // 5. Inactivity.
+    // 5. Inactivity. tickSoftAp() runs unconditionally even in a NO_SLEEP build:
+    //    it also drains the AP station connect/disconnect event and emits the
+    //    `SoftAP stations=N` line the E2E suite asserts on. Re-arm rather than
+    //    ignore Expired, which would leave the deadline permanently in the past.
     if (wifiManager::tickSoftAp() == wifiManager::ApTick::Expired) {
-        armSoftApTeardown("SoftAP idle timeout");
+        if (cfg::SLEEP_DISABLED) {
+            wifiManager::noteApActivity();
+        } else {
+            armSoftApTeardown("SoftAP idle timeout");
+        }
     }
 }
 
@@ -1737,6 +1749,13 @@ void setup() {
     lastActivityMs = millis();
     LOG_INFO(TAG_SYS, "Connectivity mode active (idle timeout %lu ms)",
              static_cast<unsigned long>(cfg::IDLE_TIMEOUT_MS));
+    if (cfg::SLEEP_DISABLED) {
+        // Serial is the only place an operator will notice which firmware is
+        // on the board — announce a debug build every boot.
+        LOG_WARNING(TAG_SYS,
+                    "NO_SLEEP build: idle timeout, BLE advertising window and "
+                    "SoftAP idle timeout DISABLED (SLEEP command still sleeps)");
+    }
 #endif
 }
 
@@ -1767,11 +1786,7 @@ static void openBleWindowOrForceLow(const char* origin) {
         // sequence (minus the HTTP/mDNS stop — no Wi-Fi transport is up yet).
         if (s_pendingWifiOp != PendingWifiOp::None || s_activeWifiOp != PendingWifiOp::None) {
             LOG_INFO(TAG_SYS, "%s: cancelling queued boot Wi-Fi work (BLE requested)", origin);
-            s_pendingWifiOp = PendingWifiOp::None;
-            s_activeWifiOp = PendingWifiOp::None;
-            s_pendingWifiSsid = "";
-            s_pendingWifiPassword = "";
-            wifiManager::cancelAsync();
+            cancelPendingWifiWork();
         }
         if (bleConnectivity::isAdvertising()) {
             LOG_INFO(TAG_BLE, "%s: BLE already advertising, nothing to do", origin);
@@ -1971,7 +1986,7 @@ void loop() {
         wifiManager::isSoftApActive() || s_apStopAtMs != 0 ||
         !wifiManager::deadlineReached(millis(), s_apStoppedAtMs + cfg::SOFTAP_TEARDOWN_GRACE_MS);
 
-    if (!apBusy && millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
+    if (!cfg::SLEEP_DISABLED && !apBusy && millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
         LOG_INFO(TAG_SYS, "Idle timeout reached, entering deep sleep with notice");
         enterDeepSleepWithNotice();
     }
@@ -1983,7 +1998,8 @@ void loop() {
     // subsequent idle checks fall into the 5-min branch above.
     // Same SoftAP suppression as the idle branch above: an advertising window
     // that elapses while a phone is mid-transfer over the AP must not sleep.
-    if (!apBusy && s_connectivityMode == ConnectivityMode::LongPressWindow) {
+    if (!cfg::SLEEP_DISABLED && !apBusy &&
+        s_connectivityMode == ConnectivityMode::LongPressWindow) {
         if (millis() - s_modeStartMs > cfg::BLE_ADVERTISING_WINDOW_MS) {
             LOG_INFO(TAG_SYS,
                      "BLE advertising window elapsed (%lu ms), "

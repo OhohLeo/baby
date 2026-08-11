@@ -1,5 +1,8 @@
 import { test, expect, Page } from '@playwright/test';
-import { bluetoothTab, closeSheet, openAddView } from './helpers/devices-sheet';
+import {
+  addBleDeviceAndOpenSettings,
+  installProvisioningBluetoothStub,
+} from './helpers/provisioning-stub';
 
 /**
  * Energy-mode switching on the WEB app (exclusive-energy-modes).
@@ -15,231 +18,14 @@ import { bluetoothTab, closeSheet, openAddView } from './helpers/devices-sheet';
  * Prism (http://prism:4010), and POST /transport IS in the OpenAPI contract so
  * Prism would serve it — but Prism replays static examples with no state, and
  * this journey is ALL state (HTTP must be dead while the device is Low, alive
- * after the switch, `current_transport` must flip, the POST must change what
- * the next GET returns). The in-page `window.fetch` stub below shares one
- * closure with the Web Bluetooth stub, so both wire surfaces read/write the
- * same `state.transport` — deterministic, and it exercises the exclusivity
- * invariant (HTTP unreachable in Low) that Prism structurally cannot.
+ * after the switch, the POST must change what the next GET returns). Hence the
+ * shared stub in `exclusiveHttp` mode: one closure backs both wire surfaces,
+ * so the HTTP surface exists ONLY while Wi-Fi is the active transport and the
+ * `POST /transport` that ends High also kills what answers next — the
+ * exclusivity invariant Prism structurally cannot express.
  */
-async function installTransportSwitchStub(
-  page: Page,
-  { failSwitch = false }: { failSwitch?: boolean } = {},
-) {
-  await page.addInitScript(
-    ({ failSwitch }: { failSwitch: boolean }) => {
-      const SERVICE = 'a1b2c3d4-1234-5678-9abc-def012345678';
-      const DEVICE_INFO = '0000180a-0000-1000-8000-00805f9b34fb';
-      const FIRMWARE = '00002a26-0000-1000-8000-00805f9b34fb';
-      const COMMAND = 'a1b2c3d4-1234-5678-9abc-def012345679';
-      const STATUS = 'a1b2c3d4-1234-5678-9abc-def01234567a';
-      const LOG_CONTROL = 'a1b2c3d4-1234-5678-9abc-def01234567b';
-      const LOG_STREAM = 'a1b2c3d4-1234-5678-9abc-def01234567c';
-
-      const STA_IP = '192.168.1.60';
-      const encoder = new TextEncoder();
-      const decoder = new TextDecoder();
-
-      // Single source of truth for BOTH wire surfaces: the device's active
-      // transport. 'ble'/'idle' ⇒ the HTTP surface is DOWN (exclusivity);
-      // 'wifi_sta' ⇒ BLE is gone and HTTP answers.
-      const state = { transport: 'idle' as 'idle' | 'ble' | 'wifi_sta' };
-
-      const mkChar = (uuid: string, value?: Uint8Array) => {
-        const listeners: ((ev: Event) => void)[] = [];
-        let dataview: DataView | undefined = value ? new DataView(value.buffer) : undefined;
-        const self = {
-          uuid,
-          properties: {
-            broadcast: false,
-            read: true,
-            writeWithoutResponse: true,
-            write: true,
-            notify: true,
-            indicate: false,
-          },
-          get value() {
-            return dataview;
-          },
-          readValue: async () => {
-            if (!dataview) throw new Error('no value');
-            return new DataView(dataview.buffer);
-          },
-          writeValue: async () => {},
-          writeValueWithResponse: async (v: ArrayBuffer | ArrayBufferView) => {
-            const ab =
-              v instanceof ArrayBuffer
-                ? v
-                : v.buffer.slice(
-                    (v as ArrayBufferView).byteOffset,
-                    (v as ArrayBufferView).byteOffset + (v as ArrayBufferView).byteLength,
-                  );
-            dataview = new DataView(ab);
-            if (uuid === COMMAND) {
-              const cmd = decoder.decode(new Uint8Array(ab));
-              const emit = (payload: string) => {
-                const statusChar = chars[STATUS];
-                if (statusChar) statusChar.__emit(payload);
-              };
-              queueMicrotask(() => {
-                if (cmd === 'STATUS') {
-                  emit('TRANSPORT:' + state.transport);
-                } else if (cmd === 'GET_PREF') {
-                  emit('PREF:rejoin_first');
-                } else if (cmd === 'SWITCH:wifi') {
-                  // Accepted-switch ack (gatt-profile Command block):
-                  // SWITCHING:wifi, then success (TRANSPORT:wifi_sta after
-                  // the STA join — HTTP comes alive) or SWITCH_FAILED:wifi
-                  // (no stored credentials — device reverts, stays put).
-                  emit('SWITCHING:wifi');
-                  if (failSwitch) {
-                    emit('SWITCH_FAILED:wifi');
-                    emit('TRANSPORT:' + state.transport);
-                  } else {
-                    state.transport = 'wifi_sta';
-                    emit('CONNECTED:STA');
-                    emit('WIFI_READY:' + STA_IP);
-                    emit('TRANSPORT:wifi_sta');
-                  }
-                } else if (cmd === 'PING') {
-                  emit('PONG');
-                }
-              });
-            }
-          },
-          startNotifications: async () => self,
-          stopNotifications: async () => self,
-          addEventListener: (_t: string, l: (ev: Event) => void) => listeners.push(l),
-          removeEventListener: (_t: string, l: (ev: Event) => void) => {
-            const i = listeners.indexOf(l);
-            if (i >= 0) listeners.splice(i, 1);
-          },
-          __emit: (payload: string) => {
-            const bytes = encoder.encode(payload);
-            dataview = new DataView(bytes.buffer);
-            for (const l of listeners) l({ target: self } as unknown as Event);
-          },
-        };
-        return self;
-      };
-
-      const chars: Record<string, ReturnType<typeof mkChar>> = {
-        [FIRMWARE]: mkChar(FIRMWARE, encoder.encode('baby-fw-1.0.0')),
-        [COMMAND]: mkChar(COMMAND),
-        [STATUS]: mkChar(STATUS),
-        [LOG_CONTROL]: mkChar(LOG_CONTROL),
-        [LOG_STREAM]: mkChar(LOG_STREAM),
-      };
-
-      const server = {
-        get device() {
-          return btDevice;
-        },
-        connected: true,
-        connect: async () => server,
-        disconnect: () => {
-          server.connected = false;
-        },
-        getPrimaryService: async (name: string) => {
-          if (name !== SERVICE && name !== DEVICE_INFO) {
-            throw new Error('unknown service ' + name);
-          }
-          return {
-            uuid: name,
-            isPrimary: true,
-            device: server.device,
-            getCharacteristic: async (c: string) => {
-              const char = chars[c];
-              if (!char) throw new Error('unknown char ' + c);
-              return char;
-            },
-          };
-        },
-      };
-
-      const deviceListeners: ((ev: Event) => void)[] = [];
-      const btDevice = {
-        id: 'baby-001',
-        name: 'baby-001',
-        gatt: server,
-        addEventListener: (_t: string, l: (ev: Event) => void) => deviceListeners.push(l),
-        removeEventListener: (_t: string, l: (ev: Event) => void) => {
-          const i = deviceListeners.indexOf(l);
-          if (i >= 0) deviceListeners.splice(i, 1);
-        },
-        forget: async () => {},
-      };
-
-      (navigator as unknown as { bluetooth: unknown }).bluetooth = {
-        requestDevice: async () => btDevice,
-        getDevices: async () => [btDevice],
-      };
-
-      const originalFetch = window.fetch.bind(window);
-      window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url =
-          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        const httpUp = state.transport === 'wifi_sta';
-
-        if (url.includes('/transport') && init?.method === 'POST') {
-          // POST /transport {"transport":"ble"} — High→Low over HTTP.
-          if (!httpUp) throw new TypeError('Network request failed');
-          const body = JSON.parse(String(init.body ?? '{}')) as { transport?: string };
-          if (body.transport === 'ble') {
-            state.transport = 'ble';
-            return new Response(JSON.stringify({ transport: 'ble', state: 'switching' }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            });
-          }
-          return new Response(JSON.stringify({ error: 'UNKNOWN_TRANSPORT' }), {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-        if (url.includes('/health')) {
-          // Exclusivity invariant: while BLE/idle is active the HTTP surface
-          // is DOWN — a request must fail like there is no route, because
-          // there isn't one.
-          if (!httpUp) throw new TypeError('Network request failed');
-          return new Response(JSON.stringify({ status: 'ok' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-        if (url.includes('/status')) {
-          if (!httpUp) throw new TypeError('Network request failed');
-          return new Response(
-            JSON.stringify({
-              mode: 'STA',
-              current_transport: 'wifi_sta',
-              provisioning_strategy: 'rejoin_first',
-              ip: STA_IP,
-              storage_free: 1073741824,
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          );
-        }
-        return originalFetch(input, init);
-      };
-    },
-    { failSwitch },
-  );
-}
-
-async function gotoSettings(page: Page) {
-  await page.goto('/');
-  await expect(page.getByLabel('Settings').getByText('Settings')).toBeVisible({ timeout: 15000 });
-}
-
-async function addBleDeviceAndOpenSettings(page: Page) {
-  await gotoSettings(page);
-  await openAddView(page);
-  await bluetoothTab(page).click();
-  await expect(page.getByText('1 found')).toBeVisible({ timeout: 5000 });
-  await page.getByRole('button', { name: 'Add' }).first().click();
-  await expect(page.getByText('baby-001').first()).toBeVisible({ timeout: 5000 });
-  await closeSheet(page);
-}
+const installStub = (page: Page, opts: { failSwitch?: boolean } = {}) =>
+  installProvisioningBluetoothStub(page, { ...opts, exclusiveHttp: true });
 
 /** The picker's segments (Paper SegmentedButtons → aria-label on web). */
 const lowSegment = (page: Page) => page.getByLabel('Low energy', { exact: true });
@@ -247,7 +33,7 @@ const highSegment = (page: Page) => page.getByLabel('High energy', { exact: true
 
 test.describe('Settings energy-mode switch (web, STA-only)', () => {
   test('Low → High over SWITCH:wifi, then High → Low over POST /transport', async ({ page }) => {
-    await installTransportSwitchStub(page);
+    await installStub(page);
     await addBleDeviceAndOpenSettings(page);
 
     // A BLE-added device starts Low: the picker renders both segments, and the
@@ -285,7 +71,7 @@ test.describe('Settings energy-mode switch (web, STA-only)', () => {
   test('SWITCH_FAILED:wifi surfaces an inline failure and the device stays Low', async ({
     page,
   }) => {
-    await installTransportSwitchStub(page, { failSwitch: true });
+    await installStub(page, { failSwitch: true });
     await addBleDeviceAndOpenSettings(page);
 
     await expect(page.getByText('Energy mode', { exact: true })).toBeVisible({ timeout: 10000 });

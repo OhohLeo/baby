@@ -103,6 +103,36 @@ constexpr uint16_t WIFI_SCAN_ASYNC_MS_PER_CHANNEL = 500;
 // moves the effective sleep point out to the AP's timeout.
 constexpr uint32_t IDLE_TIMEOUT_MS = 120000;
 
+// Debug-only: build with `NO_SLEEP=1 ./build.sh --deploy` (see
+// scripts/no_sleep_flag.py) to keep the board awake for an investigation
+// session. Under the exclusivity invariant there is no BLE heartbeat left to
+// prove the device is in use while Wi-Fi is up, so an operator reading logs or
+// poking the AP from a laptop is indistinguishable from an abandoned device —
+// which makes Wi-Fi debugging a race against three timers.
+//
+// Suppresses exactly three things, all of them IDLE timers:
+//   - IDLE_TIMEOUT_MS deep sleep              (main.cpp loop())
+//   - BLE_ADVERTISING_WINDOW_MS deep sleep    (main.cpp loop())
+//   - SOFTAP_IDLE_TIMEOUT_MS AP teardown      (main.cpp processSoftApLifetime)
+//
+// Deliberately NOT suppressed: the explicit `SLEEP` / `TRANSFER_COMPLETE` BLE
+// commands (they stay the operator's manual off switch) and the
+// LOOP_TASK_WDT_TIMEOUT_S watchdog (a reboot from a wedged loop() is a real
+// signal, not noise). Failure-detection bounds — WIFI_CONNECT_TIMEOUT_MS,
+// BLE_SWITCH_WAIT_LINK_READY_MS, CAPTURE_WAIT_TIMEOUT_MS — are untouched too:
+// disabling those would hang rather than help.
+//
+// Consumed as a constexpr bool tested with a plain `if`, not `#if`, so both
+// branches stay compiled under the wokwi env's -Werror and `pio check`; the
+// constant folds away entirely in a default build.
+// The macro is BABY_NO_SLEEP, not NO_SLEEP: ESP-IDF's esp32s3/rom/rtc.h uses
+// NO_SLEEP as an enumerator, so defining that name breaks the framework build.
+// The *environment variable* is still plain `NO_SLEEP`.
+#ifndef BABY_NO_SLEEP
+#define BABY_NO_SLEEP 0
+#endif
+constexpr bool SLEEP_DISABLED = (BABY_NO_SLEEP != 0);
+
 // Long-press threshold: hold >= this many ms to enter the BLE advertising
 // window instead of capturing a photo. Coarse timing; polled, no ISR.
 constexpr uint32_t BUTTON_LONG_PRESS_MS = 2000;

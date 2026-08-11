@@ -10,6 +10,25 @@ export function energyModeOf(device: Pick<Device, 'energyMode' | 'transport'>): 
   return device.energyMode ?? (device.transport === 'wifi' ? 'high' : 'low');
 }
 
+/**
+ * The ONE channel a device can be controlled over, keyed on energy mode
+ * (exclusive-energy-modes) — High is HTTP-only, Low is BLE-only, never
+ * "whichever link happens to be up". `null` means unreachable, which is what
+ * gates the settings controls and their section labels.
+ *
+ * Note this is deliberately NOT the gate used by `EnergyModePicker`: switching
+ * mode has to stay offered whenever ANY link is alive, since a stale mode is
+ * exactly what the user would be trying to correct.
+ */
+export function controlChannelOf(
+  device: Pick<Device, 'energyMode' | 'transport' | 'ip' | 'wifiState' | 'btState'>,
+): 'http' | 'ble' | null {
+  if (energyModeOf(device) === 'high') {
+    return device.ip != null && device.wifiState === 'connected' ? 'http' : null;
+  }
+  return device.btState === 'connected' ? 'ble' : null;
+}
+
 export function formatRssi(rssi?: number | string): string {
   if (rssi === undefined || rssi === null || rssi === '') {
     return '—';

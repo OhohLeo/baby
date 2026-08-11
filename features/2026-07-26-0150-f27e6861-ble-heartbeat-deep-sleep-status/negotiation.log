@@ -1,0 +1,15 @@
+implemented: eeef472212b1f1e07ee9d931288a648b76cee2e8 feat(ble): parse SLEEP command opcode (esp32)
+implemented: 5ea4cdfd5fd894669ee2fa9a2c33565f1d6a7d16 feat(config): add SLEEP/GOING_TO_SLEEP tokens + 120s idle (esp32)
+implemented: 9e450bc54a0ece0a51f86c94e8da9a4fcd839b37 feat(ble): emit GOING_TO_SLEEP before deep sleep (esp32)
+implemented: a0b9060dd1e77856b057fc27dede0d2041bd2789 test(e2e): cover GOING_TO_SLEEP + SLEEP + heartbeat (esp32)
+implemented: 049ad4cb6fae97b902586fdce14fd8e9e8c3a092 feat(ble): add SLEEP + GOING_TO_SLEEP constants (ui)
+implemented: 8efc779fe3a643eb0910b3ae240b658f050cdd96 feat(ble): forward GOING_TO_SLEEP + writeSleep (ui)
+implemented: 98c046822ea9f137c887a7d64ea40832b919cc56 feat(ble): add subscribeDisconnect hook (ui)
+implemented: dc98c918498131403308470bf8b8d8676d9183c6 feat(ble): add useHeartbeat hook (ui)
+implemented: b42ffeb72d87c27d44ffffd5db7969bea5ecf5d8 feat(ui): add Snackbar toast host (ui)
+implemented: 7f513e8799a14247e884109cc54db3155c1f4672 feat(ui): handle GOING_TO_SLEEP state + Zzz (ui)
+implemented: 29d7a188ba16e53352affa1b77cc9b61a6169ea8 test(ble): cover GOING_TO_SLEEP + SLEEP + disconnect (ui)
+tested: ./build.sh (realhw) PASS, ./test.sh lint PASS (0 HIGH; 1 pre-existing MEDIUM at main.cpp:203 bugprone-infinite-loop, untouched by this feature)
+tested: yarn workspace ui run lint PASS (0 errors; 2 pre-existing paperSettings unused-var warnings), yarn workspace ui run typecheck PASS, npx jest 41/41 PASS
+tested: ./test.sh e2e simulate — 2 passed, 15 deselected (bleak-only, incl. 6 new witnesses); 3 pre-existing Wokwi failures (test_button_wake_capture / test_short_press_still_captures / test_missing_sd_graceful) confirmed on parent commit 1cecce4 — NOT regressions from this feature
+e2e_tested: bleak witnesses deferred — no ESP32-S3 hardware on /dev/ttyACM*/ttyUSB* in this environment; the 6 new witnesses are tagged `pytest.mark.bleak` and collect cleanly (17 tests total) — to be run on real hardware via `./test.sh e2e real`

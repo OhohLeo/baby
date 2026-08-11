@@ -379,6 +379,10 @@ void teardown() {
     if (!s_initialized) {
         return;
     }
+    // Sampled BEFORE the notify gate closes (isCentralConnected() reads false
+    // once s_shuttingDown is set): whether anything was listening is what
+    // decides the flush window in step 2.
+    const bool hadListener = isCentralConnected() || isStatusSubscribed();
     s_inTeardown = true;  // suppress onDisconnect's Wi-Fi teardown + ad resume
     stopAdvertising();
 
@@ -395,7 +399,13 @@ void teardown() {
     //    connection event, which at the coex params is up to
     //    (1 + latency) * intervalMax away — so without this window all three
     //    die inside nimble_port_stop() and the app never learns the IP.
-    delay(cfg::BLE_NOTIFY_FLUSH_MS);
+    //    Only when someone was listening: a boot rejoin or an HTTP-initiated
+    //    AP raise has no central, so those PDUs were dropped before they were
+    //    ever queued and this would just stall loop() for over a second at
+    //    exactly the moment the HTTP surface comes up.
+    if (hadListener) {
+        delay(cfg::BLE_NOTIFY_FLUSH_MS);
+    }
 
     // 3. Stop the BLE log stream AND drop the cached Log Stream
     //    characteristic, waiting for the `log_ble_stream` task to leave its

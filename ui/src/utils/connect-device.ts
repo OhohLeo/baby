@@ -5,17 +5,26 @@ import { BOOT_STATUS_PROBE_TIMEOUT_MS } from '@/constants/ble';
 import type { Key } from '@/i18n/translations';
 import type { NotifyPayload } from '@/types/notification';
 import { energyModeOf } from '@/utils/device-helpers';
-import {
-  energyModeHighUpdate,
-  httpRetryDeviceHooks,
-  statusSyncUpdate,
-} from '@/utils/wifi-provisioning';
+import { adoptedAsHighUpdate, httpRetryDeviceHooks } from '@/utils/wifi-provisioning';
 
 type Translate = (key: Key, options?: Record<string, string | number>) => string;
 
 type ConnectDeviceDeps = {
   updateDevice: (deviceId: string, updates: Partial<Device>) => void;
-  connectionFailedMessage: string;
+  /**
+   * Force the channel instead of deriving it from the device's energy mode.
+   * The switch/fallback paths pass `'ble'`: the live Device still says High
+   * until the pair proves otherwise, but BLE is what must be attempted.
+   */
+  via?: 'ble' | 'http';
+  /**
+   * Skip the U8 boot probe below. Set by callers driving a mode change: the
+   * HTTP surface answering would be the OLD transport, and adopting it as High
+   * would fight the switch they are running.
+   */
+  skipBootProbe?: boolean;
+  /** Surfaced by the HTTP branch only — `via: 'ble'` callers need not pass it. */
+  connectionFailedMessage?: string;
 };
 
 /**
@@ -32,9 +41,10 @@ type ConnectDeviceDeps = {
  */
 export async function connectDevice(
   device: Device,
-  { updateDevice, connectionFailedMessage }: ConnectDeviceDeps,
+  { updateDevice, via, skipBootProbe = false, connectionFailedMessage }: ConnectDeviceDeps,
 ): Promise<void> {
-  if (energyModeOf(device) === 'high') {
+  const channel = via ?? (energyModeOf(device) === 'high' ? 'http' : 'ble');
+  if (channel === 'http') {
     updateDevice(device.id, { wifiState: 'connecting', connected: false });
     const target = device.ip ? `http://${device.ip}` : undefined;
     const ok = await fetchHealth(target, httpRetryDeviceHooks(device.id, updateDevice));
@@ -43,7 +53,7 @@ export async function connectDevice(
       // must not keep reporting `connected`, or DevicesList goes on offering
       // Disconnect for a link that is gone.
       updateDevice(device.id, { connected: false, wifiState: 'error' });
-      throw new Error(connectionFailedMessage);
+      throw new Error(connectionFailedMessage ?? 'Device health check failed');
     }
     updateDevice(device.id, { connected: true, wifiState: 'connected' });
     return;
@@ -66,18 +76,13 @@ export async function connectDevice(
     // U8 — skipped while an energy switch is in flight: during a High→Low
     // switch the HTTP surface answering would be the OLD transport, and
     // adopting it as High would fight the switch in progress.
-    if (device.energySwitch === undefined) {
+    if (!skipBootProbe && device.energySwitch === undefined) {
       const status = await fetchStatus(undefined, {
         timeoutMs: BOOT_STATUS_PROBE_TIMEOUT_MS,
         retryDelaysMs: [],
       }).catch(() => null);
       if (status !== null) {
-        updateDevice(device.id, {
-          connected: true,
-          ip: status.ip,
-          ...statusSyncUpdate(status),
-          ...energyModeHighUpdate(),
-        });
+        updateDevice(device.id, adoptedAsHighUpdate(status));
         return;
       }
     }

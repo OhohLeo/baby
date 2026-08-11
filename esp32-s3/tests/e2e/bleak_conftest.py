@@ -72,8 +72,13 @@ def _bleak_available() -> bool:
     return BleakClient is not None and BleakScanner is not None
 
 
-def serial_bench_wake() -> bool:
-    """Reset the board over DTR/RTS and send the BLE_WINDOW escape.
+def serial_bench_wake(reset: bool = True, times: int = 1, gap_s: float = 1.0) -> bool:
+    """Send the BLE_WINDOW escape on the first usable serial port.
+
+    `reset=True` (the default) pulses DTR/RTS first, which reboots even a
+    deep-sleeping board into cold boot so the token lands during the awake
+    window. The bounce witness passes `reset=False, times=N` instead, to fire
+    repeated triggers at a board that is already advertising.
 
     Returns True when the token was written to a serial port, False when no
     port / no pyserial / port busy. Never raises: the caller falls back to
@@ -84,19 +89,22 @@ def serial_bench_wake() -> bool:
     for port in sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*")):
         try:
             with pyserial.Serial(port, SERIAL_BAUD, timeout=1) as ser:
-                # Classic ESP32 auto-reset: EN follows RTS. Pulse it with DTR
-                # released so the chip reboots into the app (not the ROM
-                # bootloader), then let the app reach loop() before writing.
-                ser.dtr = False
-                ser.rts = True
-                time.sleep(0.1)
-                ser.rts = False
-                time.sleep(SERIAL_BOOT_DELAY_S)
-                ser.write(SERIAL_WAKE_TOKEN)
-                ser.flush()
-                # The window opens within one loop() iteration; give the
-                # NimBLE stack a beat to start advertising before rescanning.
-                time.sleep(1.0)
+                if reset:
+                    # Classic ESP32 auto-reset: EN follows RTS. Pulse it with
+                    # DTR released so the chip reboots into the app (not the
+                    # ROM bootloader), then let the app reach loop() before
+                    # writing.
+                    ser.dtr = False
+                    ser.rts = True
+                    time.sleep(0.1)
+                    ser.rts = False
+                    time.sleep(SERIAL_BOOT_DELAY_S)
+                for _ in range(times):
+                    ser.write(SERIAL_WAKE_TOKEN)
+                    ser.flush()
+                    # The window opens within one loop() iteration; give the
+                    # NimBLE stack a beat to start advertising before rescanning.
+                    time.sleep(gap_s)
             return True
         except (OSError, pyserial.SerialException):
             continue
@@ -195,18 +203,31 @@ class StatusNotificationCollector:
                 pytest.fail(f"No Status notification within {timeout}s")
 
     async def wait_for_token(
-        self, prefixes: Tuple[str, ...], timeout: float = DEFAULT_NOTIFY_TIMEOUT
-    ) -> str:
+        self,
+        prefixes: Tuple[str, ...],
+        timeout: float = DEFAULT_NOTIFY_TIMEOUT,
+        required: bool = True,
+    ) -> str | None:
         """Return the next notification starting with any of `prefixes`.
 
         Skips (and consumes) non-matching tokens on the way — per the Status
         contract the app MUST ignore tokens it does not recognise, so tests
         awaiting a specific reply must tolerate interleaved state notifies
-        (e.g. `TRANSPORT:ble` before the first command's reply). Fails the
-        test on timeout.
+        (e.g. `TRANSPORT:ble` before the first command's reply).
+
+        `required=True` (the default) fails the test on timeout. Pass
+        `required=False` to get `None` instead — needed both by callers that
+        RETRY (pytest.fail raises a BaseException subclass they cannot catch)
+        and by negative tests asserting "no such token within N s".
         """
+        prefixes = tuple(prefixes)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
+
+        def give_up() -> None:
+            if required:
+                pytest.fail(f"No {'/'.join(prefixes)} Status notification within {timeout}s")
+
         while True:
             token = self._pop_unconsumed()
             if token is not None:
@@ -215,12 +236,14 @@ class StatusNotificationCollector:
                 continue
             remaining = deadline - loop.time()
             if remaining <= 0:
-                pytest.fail(f"No {'/'.join(prefixes)} Status notification within {timeout}s")
+                give_up()
+                return None
             self._event.clear()
             try:
                 await asyncio.wait_for(self._event.wait(), timeout=remaining)
             except asyncio.TimeoutError:
-                pytest.fail(f"No {'/'.join(prefixes)} Status notification within {timeout}s")
+                give_up()
+                return None
 
 
 @pytest.fixture
@@ -238,25 +261,15 @@ def status_collector() -> StatusNotificationCollector:
 
 
 async def await_token(collector, prefixes, timeout):
-    """Wait for a notification starting with any of `prefixes`. None on timeout.
+    """Non-fatal `wait_for_token`: the matching notification, or None on timeout.
 
-    Polls the collector's own `.notifications` list instead of using
-    `wait_for_next()`, which is unusable for awaiting a SPECIFIC token: it
-    returns only `notifications[-1]` (so a burst loses everything but the last —
-    and raising the SoftAP emits CONNECTED:AP, WIFI_READY:<ip> and
-    TRANSPORT:wifi_ap back to back), and on timeout it calls `pytest.fail()`,
-    which raises a BaseException subclass that a caller cannot catch in order to
-    retry. The collector already accumulates every notification, so scanning that
-    is both lossless and non-fatal.
+    Named separately because "returns None instead of failing the test" is the
+    whole reason these call sites exist — they retry, and `pytest.fail()` raises
+    a BaseException subclass a caller cannot catch. Consumption is the
+    collector's own cursor, so a retry waits for the NEXT answer rather than
+    re-matching the one that made it retry.
     """
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while loop.time() < deadline:
-        for token in collector.notifications:
-            if any(token.startswith(p) for p in prefixes):
-                return token
-        await asyncio.sleep(0.1)
-    return None
+    return await collector.wait_for_token(tuple(prefixes), timeout, required=False)
 
 
 async def raise_softap(client, collector):

@@ -25,9 +25,6 @@ Manual runbook (physical variant, operator at the bench):
 Requires a real ESP32-S3 (not Wokwi). Tagged `bleak`.
 """
 
-import glob
-import time
-
 import pytest
 
 pytestmark = pytest.mark.bleak
@@ -35,8 +32,6 @@ pytestmark = pytest.mark.bleak
 from bleak_conftest import (
     DEVICE_NAME,
     DEFAULT_SCAN_TIMEOUT,
-    SERIAL_BAUD,
-    SERIAL_WAKE_TOKEN,
     _bleak_available,
     serial_bench_wake,
 )
@@ -45,28 +40,6 @@ try:
     from bleak import BleakScanner
 except ImportError:  # pragma: no cover
     BleakScanner = None  # type: ignore[assignment]
-
-try:
-    import serial as pyserial
-except ImportError:  # pragma: no cover
-    pyserial = None  # type: ignore[assignment]
-
-
-def _spam_wake_token(times: int, gap_s: float) -> bool:
-    """Write the BLE_WINDOW escape `times` times in quick succession."""
-    if pyserial is None:
-        return False
-    for port in sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*")):
-        try:
-            with pyserial.Serial(port, SERIAL_BAUD, timeout=1) as ser:
-                for _ in range(times):
-                    ser.write(SERIAL_WAKE_TOKEN)
-                    ser.flush()
-                    time.sleep(gap_s)
-            return True
-        except (OSError, pyserial.SerialException):
-            continue
-    return False
 
 
 @pytest.mark.asyncio
@@ -83,7 +56,9 @@ async def test_long_press_bounce():
             "pyserial missing) — connect the board over USB, or use the "
             "manual runbook in this file's docstring."
         )
-    assert _spam_wake_token(times=3, gap_s=0.2), "could not write bounce triggers"
+    assert serial_bench_wake(reset=False, times=3, gap_s=0.2), (
+        "could not write bounce triggers"
+    )
 
     device = await BleakScanner.find_device_by_name(
         DEVICE_NAME, timeout=DEFAULT_SCAN_TIMEOUT

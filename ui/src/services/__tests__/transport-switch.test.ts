@@ -274,16 +274,12 @@ describe('switchToLow', () => {
       energySwitch: { target: 'low', state: 'switching' },
     });
     expect(postTransportMock).toHaveBeenCalledWith('ble', 'http://192.168.4.1');
-    // The reconnect snapshot pins energyMode 'low' (BLE branch even though the
-    // live Device still says 'high') and carries the in-flight switch (skips
-    // the U8 boot probe).
+    // The reconnect is forced onto BLE (even though the live Device still says
+    // 'high') with the U8 boot probe off — the old HTTP surface must not be
+    // adopted as High mid-switch.
     expect(connectDeviceMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'device-1',
-        energyMode: 'low',
-        energySwitch: { target: 'low', state: 'switching' },
-      }),
-      expect.objectContaining({ updateDevice }),
+      expect.objectContaining({ id: 'device-1' }),
+      expect.objectContaining({ updateDevice, via: 'ble', skipBootProbe: true }),
     );
     // Pair success: back on BLE IS Low — softApLostUpdate + cleared switch.
     expect(updateDevice).toHaveBeenLastCalledWith('device-1', {

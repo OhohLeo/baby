@@ -1,0 +1,5 @@
+implemented: refactor: implement deep-sleep lifecycle in main.cpp (commit 084c09e)
+implemented: test: add deep-sleep lifecycle unit tests (commit 80d50bb)
+tested: ./test.sh all — PASSED (0 HIGH defects, all test suites compiled)
+reviewed: post-merge review (2026-06-11) — fixed H1 missing /photos dir (saves failed), H2/H3 logger flush+task race before sleep, L1-L5 cleanups; migrated unit+e2e tests and spec §6 to deep-sleep contract.
+e2e_tested: ./test.sh e2e — 1 passed (cold_boot_sleeps), 2 skipped (button_wake_capture, missing_sd_graceful). Wokwi cannot simulate EXT1 deep-sleep wake (returns POWERON / cold boot, RTC not preserved) — wake/capture journeys are hardware-only via ./test.sh run.

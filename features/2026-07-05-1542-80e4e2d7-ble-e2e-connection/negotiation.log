@@ -1,0 +1,17 @@
+# negotiation.log — features/2026-07-05-1542-80e4e2d7-ble-e2e-connection
+
+Implementation-phase issue channel. `@esp32`/`@ui` append `issue:` lines; `main`
+appends `resolved:`/`implemented:`/`tested:` lines. Append-only.
+
+Feature: BLE E2E Connection Establishment (ESP32-S3 ↔ Android)
+Status: validated (both specs agreed, objection_count 0).
+
+Commit streams in flight:
+  - ESP32: esp32_spec.md §5 commits 1-7 (then post-implementation test gate).
+  - UI: ui_spec.md §5 commits 1-11 (one commit per item, interleaved by
+    dependency order — firmware characteristics land before the consuming UI).
+
+issue: esp32-s3/lib/HttpServer/HttpServer.cpp:52 — pre-existing build failure ('struct HTTPUpload' has no member named 'contentLength'); framework API change, blocks `pio run` firmware gate; proposal: replace `upload.contentLength` with the ESP32 Arduino framework's current equivalent (e.g. `upload.totalSize` or accumulate `upload.currentSize`), or pin the platform version — left for main to resolve as it is outside this feature's BLE scope.
+issue: esp32-s3/lib/BleConnectivity/BleConnectivity.cpp — esp32_spec §4 prescribes `pServer->advertiseOnDisconnect(true)` in init(), but the installed ESP32 Arduino framework BLEServer (framework-arduinoespressif32) has no `advertiseOnDisconnect` method (only the example skeleton under esp32-s3/examples/ has it); proposal: rely on the defensive `onDisconnect → pServer->startAdvertising()` call only, which achieves the same observable behaviour (advertising resumes on link drop); esp32_spec §4 wording should be reconciled post-implementation.
+issue: esp32-s3/lib/BleConnectivity/BleConnectivity.cpp — esp32_spec §4 "Callback wiring" prescribes `BLECharacteristicCallbacks::onStatus` on the Status char to detect the CCCD-enable event, but in this Bluedroid library `onStatus` fires on notify success/failure only (SUCCESS_NOTIFY / ERROR_NOTIFY_DISABLED); the CCCD-enable write is dispatched by `BLEDescriptor::handleGATTServerEvent` → `BLEDescriptorCallbacks::onWrite` on the BLE2902 descriptor (BLEDescriptor.cpp:313-336); proposal: implement the spec's INTENT (emit LINK_READY exactly once per connection on first CCCD-enable, never on bare onConnect) via a `BLEDescriptorCallbacks::onWrite` override on the BLE2902 descriptor checking `((BLE2902*)pDesc)->getNotifications()` — observable behaviour is identical to what the spec prescribes and what the §4 Tests verify; esp32_spec §4 wording should be reconciled by esp32/main post-implementation.
+issue: ui/package.json — ui_spec §5 items 7-8 mandate "Jest specs" and the per-commit gate mandates `yarn jest <path>`, but no Jest toolchain was installed in the workspace (no `jest`/`babel-jest`/`@types/jest`/`react-test-renderer`/`@testing-library/react-native`, no `jest.config.*`, no `babel.config.*` for `ui/`); the "no new dependencies" constraint in the task brief is framed in terms of runtime feature deps (no `expo-permissions`, no second BLE lib); proposal: added the minimal Jest dev toolchain (`jest@^29`, `babel-jest@^29`, `@types/jest@^29`, `react-test-renderer@19.2.7`, `@testing-library/react-native@^13.2.0`) plus `babel.config.js` + `jest.config.js` + `jest.setup.ts` to fulfill the validated spec's required tests and its `yarn jest` gate — flagging here so @main can confirm the devDependency additions are intentional and rolled back or pinned as needed.

@@ -1,5 +1,5 @@
 import { BLE_PAYLOAD_TOKENS } from '@/constants/ble';
-import type { Device, DeviceTransport, ProvisioningStrategy } from '@/types/device';
+import type { Device, DeviceTransport, EnergyMode, ProvisioningStrategy } from '@/types/device';
 import { applyDeviceTransport, isWifiTransport } from '@/utils/device-transport';
 
 /**
@@ -87,6 +87,16 @@ export function energyModeHighUpdate(): Partial<Device> {
 }
 
 /**
+ * A failed energy switch, as a named patch. Every failure path goes through
+ * this one factory (`transport-switch`'s orchestration AND `useSoftApJoin`'s
+ * lost-AP / health-failure paths) so "how a failure is recorded" has a single
+ * definition — the marker is what drives the Settings dialog / inline error.
+ */
+export function energySwitchFailedUpdate(target: EnergyMode): Partial<Device> {
+  return { energySwitch: { target, state: 'failed' } };
+}
+
+/**
  * Hooks for `fetchHealth` / `fetchStatus` / `putPrefs` so ConnectionIcons can
  * show a green spinner beside Wi-Fi while timeout retries are in flight.
  */
@@ -122,6 +132,26 @@ export function statusSyncUpdate(status: {
     updates.wifiState = 'connected';
   }
   return updates;
+}
+
+/**
+ * A `GET /status` answer proves the device is live on Wi-Fi ⇒ adopt it as High
+ * energy. Shared by the U8 boot-reconciliation probe (`connectDevice`) and the
+ * STA switch confirm (`switchToHighViaSta`) — the two places that must agree on
+ * what "the device is now High" means, since the mode gates capture, preview
+ * and the whole Settings surface.
+ */
+export function adoptedAsHighUpdate(status: {
+  ip?: string;
+  provisioning_strategy: ProvisioningStrategy;
+  current_transport: DeviceTransport | 'ethernet_reserved';
+}): Partial<Device> {
+  return {
+    connected: true,
+    ip: status.ip,
+    ...statusSyncUpdate(status),
+    ...energyModeHighUpdate(),
+  };
 }
 
 /**

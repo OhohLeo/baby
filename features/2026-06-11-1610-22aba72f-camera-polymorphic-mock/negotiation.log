@@ -1,0 +1,16 @@
+# Negotiation Log — Camera Polymorphic Mock Pattern
+
+## Implementation Phase
+
+implemented: feat(camera): add CameraHandler interface header — created CameraHandler.h with CaptureResult struct and camera:: namespace declarations
+implemented: feat(camera): implement mock camera backend — created CameraMock.cpp with static JPEG array and camera_mock:: namespace implementations
+implemented: feat(camera): implement real camera backend — created CameraReal.cpp with esp_camera driver integration, pin mappings, and framebuffer lifecycle management
+implemented: feat(camera): add CameraHandler dispatch module — created CameraHandler.cpp with compile-time dispatch to camera_mock:: or camera_real:: based on CAMERA_SENSOR flag
+implemented: refactor(main): use CameraHandler for photo capture — removed MOCK_JPEG array, integrated camera::init/capture/release, updated deep sleep logic to use CAMERA_SENSOR flag
+implemented: feat(config): conditional MAX_JPEG_SIZE per build target — 256 KB for real camera, 4 KB for mock/simulation
+implemented: feat(build): add wokwi_ci and hardware_real envs — added esp32s3_wokwi_ci (extends wokwi with -Werror) and esp32s3_hardware_real (OV2640 + PSRAM) environments
+implemented: test(camera): add CameraHandler unit tests — created test_camera_handler, test_camera_mock, and test_camera_config unit test suites
+implemented: test(e2e): add camera simulation boot test — created E2E test verifying CAMERA_SIMULATED telemetry on Wokwi boot
+fixed: fix(camera): resolve linting issues and fix E2E test — added cppcheck suppressions for unusedFunction warnings, converted to trailing return types for clang-tidy modernize-use-trailing-return-type, updated E2E test to match JSON log format
+fixed: fix(test): correct E2E test structure and assertions — removed premature wait_for_serial() call and deep sleep assertion that was incompatible with WOKWI_SIMULATION boot sequence
+fixed: refactor(build): move modules to lib/ for test linking — moved CameraHandler, Logger, and Storage from src/include to lib/ to resolve undefined reference errors in unit test builds

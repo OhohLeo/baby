@@ -7,7 +7,7 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import * as ble from '@/services/ble';
 import { putPrefs } from '@/services/http';
-import { energyModeOf } from '@/utils/device-helpers';
+import { controlChannelOf } from '@/utils/device-helpers';
 import { httpRetryDeviceHooks } from '@/utils/wifi-provisioning';
 
 type ProvisioningStrategyPickerProps = {
@@ -36,9 +36,9 @@ const ProvisioningStrategyPicker: React.FC<ProvisioningStrategyPickerProps> = ({
   }
   const shown: ProvisioningStrategy = pending ?? value;
 
-  const isHigh = energyModeOf(device) === 'high';
-  const canHttp = isHigh && device.ip != null && device.wifiState === 'connected';
-  const canBle = !isHigh && device.btState === 'connected';
+  const channel = controlChannelOf(device);
+  const canHttp = channel === 'http';
+  const canBle = channel === 'ble';
 
   const apply = useCallback(
     async (next: ProvisioningStrategy) => {
@@ -78,9 +78,7 @@ const ProvisioningStrategyPicker: React.FC<ProvisioningStrategyPickerProps> = ({
     [canBle, canHttp, device.id, device.ip, saving, shown, updateDevice],
   );
 
-  const canEdit = canHttp || canBle;
-
-  if (!canEdit) {
+  if (channel === null) {
     return null;
   }
 

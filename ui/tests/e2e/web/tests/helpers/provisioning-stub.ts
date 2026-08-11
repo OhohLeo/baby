@@ -1,20 +1,48 @@
 import { expect, type Page } from '@playwright/test';
 import { bluetoothTab, closeSheet, openAddView } from './devices-sheet';
 
+export type ProvisioningStubOptions = {
+  /** First `CONNECT:` answers `WIFI_FAILED` instead of associating. */
+  failConnect?: boolean;
+  /** `SWITCH:<kind>` answers `SWITCH_FAILED:<kind>` and the device stays put. */
+  failSwitch?: boolean;
+  /**
+   * Model the exclusivity invariant: `/health`, `/status` and `/transport` only
+   * answer while a Wi-Fi transport is active, and fail like there is no route
+   * otherwise (because there isn't one). Off by default — the provisioning
+   * specs never take BLE down and expect HTTP to answer throughout.
+   */
+  exclusiveHttp?: boolean;
+};
+
 /**
- * Web Bluetooth stub with Wi-Fi provisioning command → Status notify simulation.
- * Handles STATUS → TRANSPORT:idle, SCAN_WIFI → NETWORKS:, CONNECT: →
- * CONNECTED:STA + WIFI_READY:<ip> (or WIFI_FAILED when failConnect), GET_PREF,
- * and SWITCH:<kind> → SWITCHING:<kind> + TRANSPORT:<kind'> (the
- * exclusive-energy-modes ack sequence; the full switch journey has its own
- * spec — settings-transport-switch.spec.ts).
+ * Web Bluetooth + HTTP stub for every Settings journey that needs a device.
+ *
+ * One closure backs BOTH wire surfaces, sharing a single `state.transport`, so
+ * a BLE command that moves the device also moves what HTTP answers. That is
+ * why this is a hand-written stub rather than Prism: `POST /transport` IS in
+ * the OpenAPI contract and Prism would serve it, but Prism replays static
+ * examples with no state, and these journeys are all state.
+ *
+ * Commands handled: STATUS → `TRANSPORT:<state>`, GET_PREF, SCAN_WIFI →
+ * `NETWORKS:`, `CONNECT:` → `CONNECTED:STA` + `WIFI_READY:<ip>` (or
+ * `WIFI_FAILED` when `failConnect`), START_AP, PING, and `SWITCH:<kind>` →
+ * the exclusive-energy-modes ack sequence.
  */
 export async function installProvisioningBluetoothStub(
   page: Page,
-  { failConnect = false }: { failConnect?: boolean } = {},
+  { failConnect = false, failSwitch = false, exclusiveHttp = false }: ProvisioningStubOptions = {},
 ) {
   await page.addInitScript(
-    ({ failConnect }: { failConnect: boolean }) => {
+    ({
+      failConnect,
+      failSwitch,
+      exclusiveHttp,
+    }: {
+      failConnect: boolean;
+      failSwitch: boolean;
+      exclusiveHttp: boolean;
+    }) => {
       const SERVICE = 'a1b2c3d4-1234-5678-9abc-def012345678';
       const DEVICE_INFO = '0000180a-0000-1000-8000-00805f9b34fb';
       const FIRMWARE = '00002a26-0000-1000-8000-00805f9b34fb';
@@ -23,9 +51,16 @@ export async function installProvisioningBluetoothStub(
       const LOG_CONTROL = 'a1b2c3d4-1234-5678-9abc-def01234567b';
       const LOG_STREAM = 'a1b2c3d4-1234-5678-9abc-def01234567c';
 
+      const STA_IP = '192.168.4.42';
       const encoder = new TextEncoder();
       const decoder = new TextDecoder();
       let connectAttempts = 0;
+
+      // Single source of truth for BOTH wire surfaces: the device's active
+      // transport. Only a `SWITCH:` moves it — the provisioning `CONNECT:`
+      // flow reports association over its own tokens and leaves the device on
+      // `idle` until the app latches a transport of its own.
+      const state = { transport: 'idle' as 'idle' | 'ble' | 'wifi_sta' };
 
       const mkChar = (uuid: string, value?: Uint8Array) => {
         const listeners: ((ev: Event) => void)[] = [];
@@ -65,7 +100,7 @@ export async function installProvisioningBluetoothStub(
               };
               queueMicrotask(() => {
                 if (cmd === 'STATUS') {
-                  emit('TRANSPORT:idle');
+                  emit('TRANSPORT:' + state.transport);
                 } else if (cmd === 'GET_PREF') {
                   emit('PREF:rejoin_first');
                 } else if (cmd === 'SCAN_WIFI') {
@@ -76,20 +111,30 @@ export async function installProvisioningBluetoothStub(
                     emit('WIFI_FAILED');
                   } else {
                     emit('CONNECTED:STA');
-                    emit('WIFI_READY:192.168.4.42');
+                    emit('WIFI_READY:' + STA_IP);
                   }
                 } else if (cmd === 'START_AP') {
                   emit('CONNECTED:AP');
                   emit('WIFI_READY:192.168.4.1');
                 } else if (cmd.startsWith('SWITCH:')) {
                   // Accepted-switch ack sequence (gatt-profile Command block):
-                  // SWITCHING:<kind> then TRANSPORT:<new kind>. Enough for the
-                  // session's token mapping; the full switch journey (confirm
-                  // probes, POST /transport back) lives in
-                  // settings-transport-switch.spec.ts.
+                  // SWITCHING:<kind>, then either the new transport (the STA
+                  // join brings HTTP alive) or SWITCH_FAILED:<kind>, after
+                  // which the device reverts and re-reports where it still is.
                   const kind = cmd.slice('SWITCH:'.length);
                   emit('SWITCHING:' + kind);
-                  emit('TRANSPORT:' + (kind === 'wifi' ? 'wifi_sta' : 'ble'));
+                  if (failSwitch) {
+                    emit('SWITCH_FAILED:' + kind);
+                    emit('TRANSPORT:' + state.transport);
+                  } else if (kind === 'wifi') {
+                    state.transport = 'wifi_sta';
+                    emit('CONNECTED:STA');
+                    emit('WIFI_READY:' + STA_IP);
+                    emit('TRANSPORT:wifi_sta');
+                  } else {
+                    state.transport = 'ble';
+                    emit('TRANSPORT:ble');
+                  }
                 } else if (cmd === 'PING') {
                   emit('PONG');
                 }
@@ -168,19 +213,42 @@ export async function installProvisioningBluetoothStub(
       window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        // Under `exclusiveHttp` the surface exists only while Wi-Fi is the
+        // active transport; a request outside that window must fail like there
+        // is no route, because there isn't one.
+        const httpUp = !exclusiveHttp || state.transport === 'wifi_sta';
+
+        if (url.includes('/transport') && init?.method === 'POST') {
+          // POST /transport {"transport":"ble"} — High→Low over HTTP.
+          if (!httpUp) throw new TypeError('Network request failed');
+          const body = JSON.parse(String(init.body ?? '{}')) as { transport?: string };
+          if (body.transport === 'ble') {
+            state.transport = 'ble';
+            return new Response(JSON.stringify({ transport: 'ble', state: 'switching' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ error: 'UNKNOWN_TRANSPORT' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
         if (url.includes('/health')) {
+          if (!httpUp) throw new TypeError('Network request failed');
           return new Response(JSON.stringify({ status: 'ok' }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
         }
         if (url.includes('/status')) {
+          if (!httpUp) throw new TypeError('Network request failed');
           return new Response(
             JSON.stringify({
               mode: 'STA',
               current_transport: 'wifi_sta',
               provisioning_strategy: 'rejoin_first',
-              ip: '192.168.4.42',
+              ip: STA_IP,
               storage_free: 1073741824,
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -189,7 +257,7 @@ export async function installProvisioningBluetoothStub(
         return originalFetch(input, init);
       };
     },
-    { failConnect },
+    { failConnect, failSwitch, exclusiveHttp },
   );
 }
 

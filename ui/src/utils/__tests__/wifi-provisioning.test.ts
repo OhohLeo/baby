@@ -10,7 +10,7 @@ import {
   wifiReachabilityErrorUpdate,
   WIFI_AUTO_RESCAN_MAX,
 } from '@/utils/wifi-provisioning';
-import type { Device } from '@/types/device';
+import { makeDevice } from '@/__tests__/test-support';
 
 describe('wifi-provisioning helpers', () => {
   it('connectedDeviceUpdate paints STA green with IP + transport (WIFI_READY)', () => {
@@ -121,18 +121,7 @@ describe('wifi-provisioning helpers', () => {
   });
 
   it('deviceNeedsWifiProvisioning gates on idle / unknown transport', () => {
-    const base: Device = {
-      id: 'd1',
-      name: 'n',
-      short: 'n',
-      type: 't',
-      icon: 'memory',
-      transport: 'bluetooth',
-      connected: true,
-      btState: 'connected',
-      wifiState: 'disconnected',
-      paired: true,
-    };
+    const base = makeDevice();
     expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'idle' })).toBe(true);
     expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'wifi_sta' })).toBe(false);
     expect(deviceNeedsWifiProvisioning(base)).toBe(true);
@@ -163,19 +152,7 @@ describe('wifi-provisioning helpers', () => {
     // High is HTTP-only and already on Wi-Fi by definition — provisioning
     // itself is what switches a device to High, so offering it there is
     // circular. Keyed on energy mode, not the legacy `transport` axis.
-    const base: Device = {
-      id: 'd1',
-      name: 'n',
-      short: 'n',
-      type: 't',
-      icon: 'memory',
-      transport: 'bluetooth',
-      connected: true,
-      btState: 'connected',
-      wifiState: 'disconnected',
-      paired: true,
-      energyMode: 'high',
-    };
+    const base = makeDevice({ energyMode: 'high' });
     expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'idle' })).toBe(false);
     expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'ble' })).toBe(false);
     // …and an explicit Low with a live BLE link still can be provisioned.

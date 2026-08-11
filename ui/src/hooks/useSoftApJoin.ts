@@ -29,6 +29,7 @@ import { connectDevice } from '@/utils/connect-device';
 import {
   connectedDeviceUpdate,
   energyModeHighUpdate,
+  energySwitchFailedUpdate,
   httpRetryDeviceHooks,
   softApLostUpdate,
   statusSyncUpdate,
@@ -142,17 +143,6 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
     deviceRef.current = device;
   }, [device]);
 
-  // Energy-mode switch in flight (exclusive-energy-modes). Read inside the
-  // long-lived poll/rejoin closures: while a HIGH switch is running this hook
-  // owns the resolution (health OK ⇒ High, failure ⇒ surfaced), and while a
-  // LOW switch is running the AP going away is the EXPECTED teardown — the
-  // fallback/poll-miss machinery must stand down instead of declaring the AP
-  // lost and clobbering `switchToLow`'s outcome.
-  const energySwitchRef = useRef<EnergySwitch | undefined>(device?.energySwitch);
-  useEffect(() => {
-    energySwitchRef.current = device?.energySwitch;
-  }, [device?.energySwitch]);
-
   useEffect(() => {
     if (deviceId === null || deviceIp === null || !isSoftAp) {
       return;
@@ -163,6 +153,17 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
     let rejoins = 0;
     let statusPollTimer: ReturnType<typeof setInterval> | null = null;
     let statusPollFailures = 0;
+
+    /**
+     * Energy-mode switch state, read off `deviceRef` inside the long-lived
+     * poll/rejoin closures (a dependency would tear the join down and restart
+     * it). While a HIGH switch runs this hook owns the resolution (health OK ⇒
+     * High, failure ⇒ surfaced); while a LOW switch runs the AP going away is
+     * the EXPECTED teardown, so the fallback/poll-miss machinery must stand
+     * down instead of declaring the AP lost and clobbering `switchToLow`.
+     */
+    const energySwitchNow = (): EnergySwitch | undefined => deviceRef.current?.energySwitch;
+    const lowSwitchInFlight = (): boolean => energySwitchNow()?.target === 'low';
 
     const stopStatusPoll = (): void => {
       if (statusPollTimer !== null) {
@@ -187,7 +188,7 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       }
       // A Low switch tearing the AP down lands here via racing listeners —
       // that teardown is expected and `switchToLow` owns the outcome.
-      if (energySwitchRef.current?.target === 'low') {
+      if (lowSwitchInFlight()) {
         return;
       }
       console.warn('useSoftApJoin: SoftAP appears to be gone, falling back to BLE', {
@@ -202,7 +203,7 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       // which doubles as the "offer to switch back" affordance.
       updateDevice(deviceId, {
         ...softApLostUpdate(),
-        energySwitch: { target: 'high', state: 'failed' },
+        ...energySwitchFailedUpdate('high'),
       });
 
       const current = deviceRef.current;
@@ -213,16 +214,14 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
         if (cancelled) {
           return;
         }
-        // `energyMode` pinned 'low' so `connectDevice` takes its BLE branch
-        // even if the snapshot pre-dates the softApLostUpdate above; the
-        // in-flight `energySwitch` marker skips the U8 boot probe.
-        return connectDevice(
-          { ...current, energyMode: 'low', energySwitch: { target: 'high', state: 'failed' } },
-          {
-            updateDevice,
-            connectionFailedMessage: 'SoftAP fallback: BLE reconnect failed',
-          },
-        ).catch((err: unknown) => {
+        // Forced onto BLE even if the snapshot pre-dates the softApLostUpdate
+        // above, with the U8 boot probe off — the AP that just vanished is
+        // exactly the HTTP surface it would otherwise adopt as High.
+        return connectDevice(current, {
+          updateDevice,
+          via: 'ble',
+          skipBootProbe: true,
+        }).catch((err: unknown) => {
           console.warn('useSoftApJoin: BLE reconnect nudge failed', { deviceId, err });
         });
       });
@@ -247,7 +246,7 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
           // Expected silence during a High→Low switch: `POST /transport` was
           // accepted and the HTTP surface is going away by contract. Do not
           // count it toward the AP-lost verdict — `switchToLow` owns this.
-          if (energySwitchRef.current?.target === 'low') {
+          if (lowSwitchInFlight()) {
             return;
           }
           statusPollFailures += 1;
@@ -317,13 +316,13 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       }
       if (!ok) {
         console.warn('useSoftApJoin: GET /health failed', { deviceIp, joined });
-        const sw = energySwitchRef.current;
+        const sw = energySwitchNow();
         // A High switch in flight must not fail silently: mark it so the
         // Settings surface (dialog / inline error) can offer the choices.
         updateDevice(deviceId, {
           ...wifiReachabilityErrorUpdate(),
           ...(sw?.state === 'switching' && sw.target === 'high'
-            ? { energySwitch: { target: 'high', state: 'failed' } as const }
+            ? energySwitchFailedUpdate('high')
             : {}),
         });
         return;
@@ -441,7 +440,7 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       // The AP disappearing during a High→Low switch is the expected teardown
       // — chasing it would rejoin a network the device is deliberately
       // dropping. `switchToLow` owns the outcome.
-      if (energySwitchRef.current?.target === 'low') {
+      if (lowSwitchInFlight()) {
         return;
       }
       if (rejoins >= SOFTAP_REJOIN_MAX) {

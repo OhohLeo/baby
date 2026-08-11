@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { View, StyleSheet, Animated, ActivityIndicator, AccessibilityInfo } from 'react-native';
+import { View, StyleSheet, Animated, ActivityIndicator } from 'react-native';
 import { Icon } from 'react-native-paper';
+import { useReduceMotion } from '@/hooks/use-reduce-motion';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
@@ -31,7 +32,7 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ device, size = 20, ga
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const [opacity] = useState(() => new Animated.Value(1));
-  const [reduceMotion, setReduceMotion] = useState(false);
+  const reduceMotion = useReduceMotion();
 
   const { btState, wifiState, httpRetrying, energySwitch } = device;
   const energyMode = energyModeOf(device);
@@ -40,22 +41,6 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ device, size = 20, ga
   const glyphMode: EnergyMode = switching && energySwitch ? energySwitch.target : energyMode;
   const blinkRequested = switching || (glyphMode === 'low' && btState === 'connecting');
   const blinking = blinkRequested && !reduceMotion;
-
-  useEffect(() => {
-    let mounted = true;
-    // Optional-call guarded: react-native-web stubs vary by version, and a
-    // missing implementation must degrade to "motion allowed", not crash.
-    void AccessibilityInfo.isReduceMotionEnabled?.()?.then((enabled) => {
-      if (mounted) {
-        setReduceMotion(enabled);
-      }
-    });
-    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
-    return () => {
-      mounted = false;
-      sub.remove();
-    };
-  }, []);
 
   useEffect(() => {
     if (!blinking) {
@@ -91,66 +76,60 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ device, size = 20, ga
       )
     : null;
 
-  // Reduced-motion substitute for the blink: solid glyph + small spinner.
-  const switchingSpinner =
-    switching && reduceMotion ? (
-      <View accessibilityLabel={translate('common.retrying')} style={styles.iconWrap}>
-        <ActivityIndicator size={Math.max(12, size - 4)} color={t.primary} />
-      </View>
-    ) : null;
+  // Reduced-motion substitute for the blink, and the HTTP-retry indicator —
+  // one element, and at most one on screen: two of these would emit the same
+  // `common.retrying` a11y label twice, which Playwright/Maestro cannot
+  // disambiguate.
+  const spinner = (
+    <View accessibilityLabel={translate('common.retrying')} style={styles.iconWrap}>
+      <ActivityIndicator size={Math.max(12, size - 4)} color={t.primary} />
+    </View>
+  );
+
+  let glyph: string;
+  let glyphColor: string;
+  let glyphLabel: string;
+  let showSpinner = switching && reduceMotion;
 
   if (glyphMode === 'high') {
-    const wifiColor =
-      wifiState === 'error' ? t.error : wifiState === 'connected' ? t.primary : t.onSurfaceVar;
     const wifiStateLabel =
       wifiState === 'error' ? translate('common.error') : translate('common.connected');
-    const wifiLabel = switchingLabel ?? `${translate('common.wifi')} ${wifiStateLabel}`;
-    return (
-      <View style={[styles.row, { gap }]}>
-        <Animated.View accessibilityLabel={wifiLabel} style={[styles.iconWrap, { opacity }]}>
-          <Icon source={mapIcon('wifi')} size={size} color={wifiColor} />
-        </Animated.View>
-        {switchingSpinner}
-        {httpRetrying ? (
-          <View accessibilityLabel={translate('common.retrying')} style={styles.iconWrap}>
-            <ActivityIndicator size={Math.max(12, size - 4)} color={t.primary} />
+    glyph = 'wifi';
+    glyphColor =
+      wifiState === 'error' ? t.error : wifiState === 'connected' ? t.primary : t.onSurfaceVar;
+    glyphLabel = switchingLabel ?? `${translate('common.wifi')} ${wifiStateLabel}`;
+    showSpinner = showSpinner || httpRetrying === true;
+  } else {
+    // Low energy — Bluetooth side. Sleep glyph is terminal for the session.
+    if (btState === 'sleeping' && !switching) {
+      return (
+        <View style={[styles.row, { gap }]}>
+          <View accessibilityLabel={translate('common.sleeping')} style={styles.iconWrap}>
+            <Icon source={mapIcon('sleep')} size={size} color={t.onSurfaceVar} />
           </View>
-        ) : null}
-      </View>
-    );
-  }
-
-  // Low energy — Bluetooth side. Sleep glyph is terminal for the session.
-  if (btState === 'sleeping' && !switching) {
-    const sleepLabel = translate('common.sleeping');
-    return (
-      <View style={[styles.row, { gap }]}>
-        <View accessibilityLabel={sleepLabel} style={styles.iconWrap}>
-          <Icon source={mapIcon('sleep')} size={size} color={t.onSurfaceVar} />
         </View>
-      </View>
-    );
+      );
+    }
+    if (btState === 'disconnected' && !switching) {
+      return <View style={{ width: size, height: size }} />;
+    }
+    const btStateLabel =
+      btState === 'connecting'
+        ? translate('common.connecting')
+        : btState === 'error'
+          ? translate('common.error')
+          : translate('common.connected');
+    glyph = 'bluetooth';
+    glyphColor = btState === 'error' ? t.error : t.bluetooth;
+    glyphLabel = switchingLabel ?? `${translate('common.bluetooth')} ${btStateLabel}`;
   }
-
-  if (btState === 'disconnected' && !switching) {
-    return <View style={{ width: size, height: size }} />;
-  }
-
-  const btColor = btState === 'error' ? t.error : t.bluetooth;
-  const btStateLabel =
-    btState === 'connecting'
-      ? translate('common.connecting')
-      : btState === 'error'
-        ? translate('common.error')
-        : translate('common.connected');
-  const btLabel = switchingLabel ?? `${translate('common.bluetooth')} ${btStateLabel}`;
 
   return (
     <View style={[styles.row, { gap }]}>
-      <Animated.View accessibilityLabel={btLabel} style={[styles.iconWrap, { opacity }]}>
-        <Icon source={mapIcon('bluetooth')} size={size} color={btColor} />
+      <Animated.View accessibilityLabel={glyphLabel} style={[styles.iconWrap, { opacity }]}>
+        <Icon source={mapIcon(glyph)} size={size} color={glyphColor} />
       </Animated.View>
-      {switchingSpinner}
+      {showSpinner ? spinner : null}
     </View>
   );
 };

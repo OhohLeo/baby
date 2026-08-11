@@ -19,7 +19,7 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { mapIcon } from '@/constants/icons';
 import type { NotifyPayload } from '@/types/notification';
-import { energyModeOf } from '@/utils/device-helpers';
+import { controlChannelOf } from '@/utils/device-helpers';
 import { deviceNeedsWifiProvisioning } from '@/utils/wifi-provisioning';
 
 const SettingsScreen = () => {
@@ -35,14 +35,9 @@ const SettingsScreen = () => {
   // inside WifiSetup.
   const needsWifiSetup = device != null && deviceNeedsWifiProvisioning(device);
 
-  // Mirror the picker's own mode-keyed canEdit gate (exclusive-energy-modes):
-  // High edits over HTTP, Low over BLE — never "whichever link is up".
-  const deviceIsHigh = device != null && energyModeOf(device) === 'high';
-  const showProvisioningStrategy =
-    device != null &&
-    (deviceIsHigh
-      ? device.ip != null && device.wifiState === 'connected'
-      : device.btState === 'connected');
+  // Same mode-keyed gate the picker itself uses to render null, so the section
+  // label can never outlive the control under it.
+  const showProvisioningStrategy = device != null && controlChannelOf(device) !== null;
 
   const handleNotify = ({ kind, message }: NotifyPayload) => {
     push(kind, message);

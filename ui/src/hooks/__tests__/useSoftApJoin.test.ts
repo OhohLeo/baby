@@ -432,11 +432,11 @@ describe('useSoftApJoin — re-join', () => {
     });
 
     expect(connectDeviceMock).toHaveBeenCalledWith(
-      // `energyMode` pinned 'low' so `connectDevice` takes its BLE branch even
-      // on a snapshot that predates the fallback patch, and the in-flight
-      // `energySwitch` marker skips the U8 boot probe.
-      expect.objectContaining({ id: 'device-1', transport: 'bluetooth', energyMode: 'low' }),
-      expect.objectContaining({ updateDevice }),
+      expect.objectContaining({ id: 'device-1', transport: 'bluetooth' }),
+      // Forced onto BLE even on a snapshot that predates the fallback patch,
+      // with the U8 boot probe off — the AP that just vanished is exactly the
+      // HTTP surface it would otherwise adopt as High.
+      expect.objectContaining({ updateDevice, via: 'ble', skipBootProbe: true }),
     );
     warn.mockRestore();
   });
