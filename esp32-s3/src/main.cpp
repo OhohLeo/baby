@@ -1629,15 +1629,33 @@ void setup() {
     // Boot Wi-Fi policy (v2 provisioning_strategy) — queued, drained in loop():
     //   rejoin_first (default): BootRejoin; on failure → BootScan.
     //   scan_first: BootScan only.
-    const wifiManager::ProvisioningStrategy strategy = wifiManager::getProvisioningStrategy();
-    if (strategy == wifiManager::ProvisioningStrategy::SCAN_FIRST) {
-        LOG_INFO(TAG_SYS, "provisioning_strategy=scan_first — queueing boot scan");
-        (void)queueWifiOp(PendingWifiOp::BootScan);
-    } else if (wifiManager::hasStoredCredentials()) {
-        LOG_INFO(TAG_SYS, "Stored credentials found — queueing boot rejoin");
-        (void)queueWifiOp(PendingWifiOp::BootRejoin);
+    //
+    // SKIPPED on a long-press wake (exclusive-energy-modes): a long press is
+    // the explicit "I want BLE / Low energy" request, and under the
+    // exclusivity invariant a successful boot rejoin would tear BLE down
+    // seconds later (finalizeWifiBringUp) — defeating the escape hatch on
+    // any provisioned device within reach of its home AP. Only observable on
+    // real hardware, which is where it was caught. (The Wokwi sim has no
+    // button/EXT1 wake — the classification only exists on real builds, so
+    // the sim always runs the policy.)
+#if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+    const bool longPressWake = ext1Wake && wakePhase == buttonPress::PressPhase::Long;
+#else
+    const bool longPressWake = false;
+#endif
+    if (longPressWake) {
+        LOG_INFO(TAG_SYS, "Long-press wake: boot Wi-Fi policy skipped (BLE requested)");
     } else {
-        LOG_INFO(TAG_SYS, "No stored credentials, BLE advertising only");
+        const wifiManager::ProvisioningStrategy strategy = wifiManager::getProvisioningStrategy();
+        if (strategy == wifiManager::ProvisioningStrategy::SCAN_FIRST) {
+            LOG_INFO(TAG_SYS, "provisioning_strategy=scan_first — queueing boot scan");
+            (void)queueWifiOp(PendingWifiOp::BootScan);
+        } else if (wifiManager::hasStoredCredentials()) {
+            LOG_INFO(TAG_SYS, "Stored credentials found — queueing boot rejoin");
+            (void)queueWifiOp(PendingWifiOp::BootRejoin);
+        } else {
+            LOG_INFO(TAG_SYS, "No stored credentials, BLE advertising only");
+        }
     }
 
 #if defined(RGB_LED_FORCE_SELFTEST_FAIL)
@@ -1740,12 +1758,28 @@ static void openBleWindowOrForceLow(const char* origin) {
             LOG_WARNING(TAG_SYS, "%s: switch to BLE rejected (outcome=%d)", origin,
                         static_cast<int>(outcome));
         }
-    } else if (bleConnectivity::isAdvertising()) {
-        LOG_INFO(TAG_BLE, "%s: BLE already advertising, nothing to do", origin);
     } else {
-        LOG_INFO(TAG_BLE, "%s: starting BLE advertising", origin);
-        bleConnectivity::startAdvertising();
-        rgbLed::onBleAdvertisingStart();  // LED → advertising blink (§4.5.3)
+        // Same intent as the long-press boot-policy skip in setup(): the user
+        // (button or bench serial) explicitly asked for BLE, so cancel any
+        // queued/in-flight boot Wi-Fi work — letting a boot rejoin finish
+        // would tear BLE down seconds later (finalizeWifiBringUp) and defeat
+        // the escape hatch. Mirrors the PendingSwitch::BleWaiting entry
+        // sequence (minus the HTTP/mDNS stop — no Wi-Fi transport is up yet).
+        if (s_pendingWifiOp != PendingWifiOp::None || s_activeWifiOp != PendingWifiOp::None) {
+            LOG_INFO(TAG_SYS, "%s: cancelling queued boot Wi-Fi work (BLE requested)", origin);
+            s_pendingWifiOp = PendingWifiOp::None;
+            s_activeWifiOp = PendingWifiOp::None;
+            s_pendingWifiSsid = "";
+            s_pendingWifiPassword = "";
+            wifiManager::cancelAsync();
+        }
+        if (bleConnectivity::isAdvertising()) {
+            LOG_INFO(TAG_BLE, "%s: BLE already advertising, nothing to do", origin);
+        } else {
+            LOG_INFO(TAG_BLE, "%s: starting BLE advertising", origin);
+            bleConnectivity::startAdvertising();
+            rgbLed::onBleAdvertisingStart();  // LED → advertising blink (§4.5.3)
+        }
     }
     // Re-anchor the window so the user gets a full budget from this press.
     // Only meaningful in LongPressWindow mode; the ColdBoot / PhotoWake

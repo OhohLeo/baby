@@ -21,6 +21,7 @@ from bleak_conftest import (
     PAYLOAD_PING,
     PAYLOAD_PONG,
     _bleak_available,
+    await_token,
 )
 
 try:
@@ -47,17 +48,16 @@ async def test_malformed_command_ignored(real_ble_device, status_collector):
         # Write a malformed payload.
         await client.write_gatt_char(CHAR_COMMAND, b"GARBAGE")
 
-        # No PONG should arrive within the wait window.
+        # No PONG may arrive within the wait window. Other tokens are fine and
+        # state-dependent — a first-command write also fires the Idle→BleActive
+        # promotion notify (`TRANSPORT:ble`), but only when the session hasn't
+        # already promoted, so we must neither require nor forbid it. The
+        # non-fatal `await_token` poller expresses exactly "no PONG within N s".
         status_collector.reset()
-        try:
-            spurious = await status_collector.wait_for_next(timeout=3.0)
-            # If something did arrive, it must not be PONG.
-            assert spurious != PAYLOAD_PONG, (
-                f"Device emitted PONG in response to GARBAGE — got '{spurious}'"
-            )
-        except (asyncio.TimeoutError, AssertionError):
-            if "spurious" in dir() and spurious == PAYLOAD_PONG:
-                raise
+        spurious = await await_token(status_collector, (PAYLOAD_PONG,), timeout=3.0)
+        assert spurious is None, (
+            f"Device emitted PONG in response to GARBAGE — got '{spurious}'"
+        )
 
         # Link must still be up.
         assert client.is_connected, "Link dropped after malformed command"

@@ -32,6 +32,7 @@ from bleak_conftest import (
     PAYLOAD_LINK_READY,
     StatusNotificationCollector,
     _bleak_available,
+    await_token,
 )
 
 try:
@@ -77,20 +78,18 @@ async def test_ble_command_promotes_mode(real_ble_device, status_collector):
             # Wait for a follow-on Status notification (CONNECTED:AP,
             # WIFI_READY, or WIFI_FAILED) — any of which proves the command
             # was dispatched through handleBleCommand(), which is the
-            # promotion hook.
-            try:
-                await asyncio.wait_for(
-                    status_collector._event.wait(),
-                    timeout=DEFAULT_NOTIFY_TIMEOUT,
-                )
-            except asyncio.TimeoutError:
-                pytest.fail("No response to START_AP within window")
-
-            response = status_collector.notifications[-1]
-            assert (
-                "CONNECTED:" in response
-                or "WIFI_READY" in response
-                or "WIFI_FAILED" in response
-            ), f"Expected a CONNECT/START_AP response, got {response!r}"
+            # promotion hook. Token-specific wait: the first command of a
+            # session ALSO fires the Idle→BleActive promotion notify
+            # (`TRANSPORT:ble`) before the reply, and grabbing
+            # `notifications[-1]` raced it (ignore-unknown-tokens contract).
+            response = await await_token(
+                status_collector,
+                ("CONNECTED:", "WIFI_READY", "WIFI_FAILED"),
+                DEFAULT_NOTIFY_TIMEOUT * 2,
+            )
+            assert response is not None, (
+                "No CONNECTED:/WIFI_READY/WIFI_FAILED response to START_AP "
+                f"within window; saw {status_collector.notifications!r}"
+            )
         finally:
             await client.stop_notify(CHAR_STATUS)
