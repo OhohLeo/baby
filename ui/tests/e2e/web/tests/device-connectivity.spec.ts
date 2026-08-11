@@ -34,6 +34,14 @@ test.describe('Device Connectivity E2E', () => {
   });
 
   test('entering unreachable address shows connection failed', async ({ page }) => {
+    // An unroutable RFC1918 address blackholes (no RST) inside the Docker
+    // bridge, so the connect flow burns its FULL escalating retry budget
+    // before reporting failure: HTTP_TIMEOUTS_MS [5,10,15,20]s + delays
+    // [0.5,1,2]s = 53.5 s worst case. The default 30 s test timeout expires
+    // while the app is still (correctly) retrying — give the whole journey
+    // room for the budget plus slack, and gate the bell wait on it too (the
+    // bell only mounts once the first notification lands).
+    test.setTimeout(120_000);
     await openAddView(page);
     await wifiTab(page).click();
     await page.getByLabel('HTTP target address').fill('192.168.1.100');
@@ -41,6 +49,7 @@ test.describe('Device Connectivity E2E', () => {
     await page.getByLabel('Add device').click();
     // A failed add keeps the sheet open on the add view; the failure is reported
     // through the notification center, which sits behind the sheet.
+    await expect(page.getByLabel('Open notifications')).toBeVisible({ timeout: 70_000 });
     await openNotifications(page);
     await expect(page.getByText(/Connection failed/).first()).toBeVisible({ timeout: 10000 });
   });

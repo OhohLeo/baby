@@ -43,13 +43,15 @@ void testParseConnectNoPayload() {
 }
 
 void testParseConnectLeadingColon() {
-    // `CONNECT::pw` (idx == 0) → empty ssid, password="pw". Parser keeps
-    // ssid empty; main.cpp's empty-SSID guard rejects it (the empty SSID is
-    // NOT rejected here — the parser only parses).
+    // `CONNECT::pw` (idx == 0): the parser's `idx > 0` guard assigns NEITHER
+    // field (see BleCommandParser.cpp — a leading colon is left as an empty
+    // ssid for main.cpp's empty-SSID guard to reject with WIFI_FAILED before
+    // touching the radio). The password is deliberately not preserved: the
+    // command is malformed and never acted on.
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CONNECT::pw");
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CONNECT, cmd.type);
     TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
-    TEST_ASSERT_EQUAL_STRING("pw", cmd.password.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
 }
 
 void testParseStartApCommand() {

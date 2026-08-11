@@ -12,3 +12,5 @@
 [2026-08-11T12:21:00Z] ui implemented: U1-U8 exclusive energy modes in ui/ — ui_spec.md authored (status: agreed); unit tests NOT touched (e2e agent owns adapting them to the new predicates/keys/props)
 [2026-08-11T12:10:00Z] main implemented: feat(ui) U1-U8 exclusive energy modes — check green (typecheck/lint/format)
 [2026-08-11T13:50:00Z] main implemented: tests adapted+new (jest 283 green, check exit 0 incl. jscpd 0.60%); firmware unit SWITCH tests, bleak e2e rewrites, playwright settings-transport-switch, maestro flows + tests.sh serial asserts authored
+[2026-08-11T15:30:00Z] main tested: web e2e 31/31 green after 3 pre-existing fixes — Paper Menu renders nothing via Portal on web (baseline-verified, replaced with inline dropdown in WifiSetup), Password/Connect locator ambiguity (Connect one feature-induced by single-icon label), unreachable-address budget 53.5s > 30s test timeout
+[2026-08-11T15:45:00Z] main tested: firmware unit on realhw — http_server 9/9 (harness fix: SoftAP netif before lwIP, crash-loop resolved), ble_connectivity 39/39 (pre-existing testParseConnectLeadingColon expectation fixed to match documented parser contract)

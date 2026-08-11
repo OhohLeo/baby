@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <WiFi.h>
 #include <unity.h>
 
 #include "HttpServer.h"
@@ -138,6 +139,15 @@ void tearDown(void) {}
 void setup() {
     Serial.begin(115200);
     delay(2000);
+
+    // WebServer::begin()/stop() go straight into lwIP; on real hardware the
+    // TCP/IP stack only exists once a netif is up. Without this, the first
+    // httpServer::start() aborts with `tcpip_send_msg_wait_sem (Invalid
+    // mbox)` and the suite crash-loops. A throwaway SoftAP is the smallest
+    // netif that works on an ESP32-S3 with no STA network available. (On the
+    // wokwi env this suite is compile-validated only.)
+    WiFi.softAP("baby-unit-test");
+    delay(500);
 
     UNITY_BEGIN();
     RUN_TEST(testHttpServerInitialState);

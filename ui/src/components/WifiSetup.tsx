@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
-import { Text, Button, TextInput, Menu } from 'react-native-paper';
+import { Text, Button, TextInput } from 'react-native-paper';
 import { Device } from '@/types/device';
 import type { NotifyPayload } from '@/types/notification';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
@@ -413,37 +413,46 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
               </Pressable>
             </View>
           ) : (
-            <Menu
-              visible={menuOpen}
-              onDismiss={() => setMenuOpen(false)}
-              anchor={
-                <Pressable
-                  onPress={() => setMenuOpen(true)}
-                  accessibilityLabel={translate('wifi.selectNetwork')}
-                  style={[styles.dropdownAnchor, { borderColor: t.outline }]}
+            // Inline dropdown, deliberately NOT react-native-paper's `Menu`:
+            // Paper renders menu items through a Portal, and with the current
+            // dependency set that Portal mounts nothing on web (menuOpen is
+            // true, zero items in the DOM — verified against the pre-feature
+            // baseline too, so it is not an exclusive-energy-modes
+            // regression). An inline list needs no Portal, no measuring and
+            // no backdrop, and behaves identically on native and web.
+            <View>
+              <Pressable
+                onPress={() => setMenuOpen((open) => !open)}
+                accessibilityLabel={translate('wifi.selectNetwork')}
+                style={[styles.dropdownAnchor, { borderColor: t.outline }]}
+              >
+                <Text
+                  style={[
+                    styles.dropdownText,
+                    { color: selectedSsid ? t.onSurface : t.onSurfaceVar },
+                  ]}
                 >
-                  <Text
-                    style={[
-                      styles.dropdownText,
-                      { color: selectedSsid ? t.onSurface : t.onSurfaceVar },
-                    ]}
-                  >
-                    {selectedSsid || translate('wifi.selectNetwork')}
-                  </Text>
-                </Pressable>
-              }
-            >
-              {ssids.map((ssid) => (
-                <Menu.Item
-                  key={ssid}
-                  title={ssid}
-                  onPress={() => {
-                    setSelectedSsid(ssid);
-                    setMenuOpen(false);
-                  }}
-                />
-              ))}
-            </Menu>
+                  {selectedSsid || translate('wifi.selectNetwork')}
+                </Text>
+              </Pressable>
+              {menuOpen ? (
+                <View style={[styles.dropdownList, { borderColor: t.outline }]}>
+                  {ssids.map((ssid) => (
+                    <Pressable
+                      key={ssid}
+                      accessibilityLabel={ssid}
+                      onPress={() => {
+                        setSelectedSsid(ssid);
+                        setMenuOpen(false);
+                      }}
+                      style={styles.dropdownItem}
+                    >
+                      <Text style={[styles.dropdownText, { color: t.onSurface }]}>{ssid}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+            </View>
           )}
 
           <TextInput
@@ -532,6 +541,18 @@ const styles = StyleSheet.create({
   },
   dropdownText: {
     fontSize: 14,
+  },
+  dropdownList: {
+    borderWidth: 1,
+    borderTopWidth: 0,
+    borderBottomLeftRadius: 8,
+    borderBottomRightRadius: 8,
+    marginTop: -6,
+    paddingTop: 6,
+  },
+  dropdownItem: {
+    paddingVertical: 12,
+    paddingHorizontal: 14,
   },
   input: {
     backgroundColor: 'transparent',
