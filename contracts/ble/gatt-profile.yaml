@@ -107,6 +107,17 @@ services:
       # the prior active transport, re-emitting TRANSPORT:<old_kind>.
       # SWITCH:<kind> is a valid command and resets the inactivity timer,
       # consistent with every other opcode.
+      #
+      # Exclusivity invariant (NORMATIVE, exclusive-energy-modes — broadens
+      # the switchable-transport inactive-radio policy): the inactive radio
+      # stack is fully torn down on EVERY Wi-Fi bring-up, not only on an
+      # explicit SWITCH:wifi. While any wifi_* transport is active the BLE
+      # stack is deinitialized (no central can connect, no advertising);
+      # while ble is active the HTTP surface is down. A short overlap exists
+      # only while a switch establishes the new link. Consequently a
+      # successful CONNECT:/START_AP/HOTSPOT:/boot-rejoin also ends the BLE
+      # session — the app MUST treat that disconnect as expected, exactly as
+      # for SWITCH:wifi.
       - name: Command
         uuid: a1b2c3d4-1234-5678-9abc-def012345679
         properties: [write]

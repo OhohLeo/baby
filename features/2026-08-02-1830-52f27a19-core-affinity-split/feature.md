@@ -555,6 +555,14 @@ overlap window (§2.3) without dropping the active control channel.
    Wi-Fi-side capture notification is tracked as follow-up (§7).
 
 ## 7. Notes / Follow-up
+- **Superseded in part (2026-08-11):** the app-side "transport-agnostic
+  command parity" ambition (§2.1 app behavior, §2.4 status/log polling as a
+  parity surface) is superseded by
+  `features/2026-08-11-0946-f08b2ddd-exclusive-energy-modes` — an explicit
+  Low/High energy mode split. The firmware switch machinery (§2.3, §2.5)
+  committed by this feature is reused as-is; the §2.5 inactive-radio
+  teardown is broadened there from "on explicit SWITCH only" to "on every
+  Wi-Fi bring-up".
 - Unauthenticated open Baby Control service remains **accepted for this
   feature**, tracked as follow-up alongside the existing "BLE encryption /
   bonding" item in prior features. Adding HTTP command parity widens the surface
