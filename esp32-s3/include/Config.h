@@ -189,19 +189,6 @@ constexpr uint32_t SOFTAP_IDLE_TIMEOUT_MS = SOFTAP_IDLE_TIMEOUT_MS_DEFAULT;
 // coincident with it.
 constexpr uint32_t SOFTAP_TEARDOWN_GRACE_MS = 2000;
 
-// How long a station must stay associated with the SoftAP before that alone is
-// proof enough to tear BLE down (the energy handoff, main.cpp
-// processSoftApBleHandoff()). Association requires the WPA2 passphrase, which
-// only the app has — but RF coexistence is WHY this exists as an alternative
-// to waiting for a served HTTP request: with a BLE central connected and the
-// AP up, the shared 2.4 GHz radio is time-sliced and TCP through the AP mostly
-// blackholes (hardware-observed: 0-1 requests served in ~40 s), so an
-// HTTP-only gate deadlocks — BLE stays up because HTTP cannot land, and HTTP
-// cannot land because BLE is up. 5 s filters out a brief associate-and-leave
-// while keeping the handoff well inside the app's ~30 s post-join health
-// budget.
-constexpr uint32_t SOFTAP_BLE_HANDOFF_GRACE_MS = 5000;
-
 constexpr char BLE_SERVICE_BABY_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def012345678";
 constexpr char BLE_CHAR_COMMAND[] = "a1b2c3d4-1234-5678-9abc-def012345679";
 constexpr char BLE_CHAR_STATUS[] = "a1b2c3d4-1234-5678-9abc-def01234567a";

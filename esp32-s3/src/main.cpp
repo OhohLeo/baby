@@ -85,30 +85,6 @@ enum class ActiveTransport : uint8_t {
 // the value across a call the compiler thinks cannot change it.
 static volatile ActiveTransport s_activeTransport = ActiveTransport::Idle;
 
-// SoftAP → BLE energy handoff (follow-up to the retry-window audit,
-// 2026-08-11). While an established SoftAP session is in use the BLE radio
-// should be off — capture goes over POST /capture, not BLE. The two
-// "Seen" flags latch true the first time each half of "the phone is provably
-// on the AP" is observed for the CURRENT AP session — a station associated
-// (`s_apStationAssociatedSeen` + when it happened, set in
-// processSoftApBleHandoff()) and at least one HTTP request served
-// (`s_apHttpActivitySeen`, set in noteHttpActivity()). BLE is torn down once
-// a station has associated AND (an HTTP request was served OR the station
-// stayed associated through SOFTAP_BLE_HANDOFF_GRACE_MS — see Config.h for
-// why HTTP alone deadlocks under RF coex). Dropping BLE on TRANSPORT:wifi_ap
-// alone stays off the table: the Android picker can decline/fail the join (an
-// observed real case), which would strand the user with no transport at all
-// for up to SOFTAP_IDLE_TIMEOUT_MS — and a declined picker never associates.
-// `s_apBleTornDownForSession` records whether THIS session actually tore BLE
-// down, so shutdownSoftApSurface() knows whether the restored BLE session
-// needs a fresh `lastActivityMs` (see there). All three reset on every new AP
-// session (finalizeWifiBringUp's AP case) and when the AP surface comes back
-// down (shutdownSoftApSurface()).
-static bool s_apStationAssociatedSeen = false;
-static uint32_t s_apStationAssociatedAtMs = 0;
-static bool s_apHttpActivitySeen = false;
-static bool s_apBleTornDownForSession = false;
-
 static const char* activeKindOf(ActiveTransport kind) {
     switch (kind) {
         case ActiveTransport::BleActive:
@@ -280,15 +256,10 @@ void noteBleActivity() {
 // liveness so an actively-used device is not deep-slept while BLE is quiet.
 void noteHttpActivity() {
     lastActivityMs = millis();
-    // A phone pulling photos over the SoftAP may have no BLE link at all, so
-    // HTTP traffic is the only thing that can prove the AP is still wanted.
-    // No-ops unless the current mode is AP.
+    // A phone pulling photos over the SoftAP has no BLE link at all
+    // (exclusivity invariant), so HTTP traffic is the only thing that can
+    // prove the AP is still wanted. No-ops unless the current mode is AP.
     wifiManager::noteApActivity();
-    if (wifiManager::isSoftApActive()) {
-        // Latches the HTTP half of the "provably reachable over the AP"
-        // safety gate — see processSoftApBleHandoff().
-        s_apHttpActivitySeen = true;
-    }
 }
 
 // Flag Wi-Fi teardown for loop(). Must not touch WiFi/HTTP/mDNS here.
@@ -336,13 +307,18 @@ static void tearDownWifiAfterBleDisconnect() {
     setActiveTransport(ActiveTransport::Idle, "wifi teardown after BLE central gone");
 }
 
-// STA / HOTSPOT deliberately keep the pre-existing "central left → Wi-Fi down"
-// behaviour: those links live on someone else's network, were provisioned for
-// one app session, and offer no client-presence signal equivalent to
-// softAPgetStationNum() — so a BLE disconnect is the only evidence available
-// that nobody is there. A SoftAP has that evidence and its own timeout, so it
-// is kept. The comment inside is the reason this whole feature exists; do not
-// collapse the two branches.
+// DEFENSIVE-ONLY under the exclusivity invariant: once any Wi-Fi transport is
+// active, BLE has been fully torn down (finalizeWifiBringUp), so a live BLE
+// central cannot coexist with active Wi-Fi and this path is reachable only in
+// the narrow establishing window — the central leaves while a CONNECT /
+// START_AP is still in flight, before the bring-up finalises. Within that
+// window the pre-existing behaviour is kept:
+// STA / HOTSPOT drop on "central left → Wi-Fi down" — those links live on
+// someone else's network, were provisioned for one app session, and offer no
+// client-presence signal equivalent to softAPgetStationNum() — so a BLE
+// disconnect is the only evidence available that nobody is there. A SoftAP
+// has that evidence and its own timeout, so it is kept; do not collapse the
+// two branches.
 static void processBleCentralDisconnect() {
     if (!s_bleCentralGone) {
         return;
@@ -365,7 +341,10 @@ static void processBleCentralDisconnect() {
 // True if the central left while a Wi-Fi op was running on loop() AND the
 // Wi-Fi surface was dropped. Caller must not leave Wi-Fi/HTTP up for a ghost
 // session — unless that Wi-Fi is a SoftAP, which the app reaches without any
-// BLE link at all (see processBleCentralDisconnect).
+// BLE link at all (see processBleCentralDisconnect). DEFENSIVE-ONLY under the
+// exclusivity invariant: post-bring-up there is no central left to leave
+// (finalizeWifiBringUp tore BLE down), so this only fires when the central
+// departs mid-bring-up.
 static bool abortWifiIfCentralGone(const char* opLabel) {
     if (!s_bleCentralGone) {
         return false;
@@ -443,10 +422,9 @@ static bool queueWifiOp(PendingWifiOp op, const String& ssid = "", const String&
     return true;
 }
 
-// Shared STA/AP/HOTSPOT success path: stack up, notify the central, paint LED.
-// `isTeardownSwitch` is true ONLY when this bring-up is completing an explicit
-// SWITCH:wifi — see the teardown decision at the bottom.
-static void finalizeWifiBringUp(const char* connectedModeLabel, bool isTeardownSwitch) {
+// Shared STA/AP/HOTSPOT success path: stack up, notify the central, paint LED,
+// then retire the BLE radio (exclusivity invariant — see the bottom).
+static void finalizeWifiBringUp(const char* connectedModeLabel) {
     mdnsManager::start();
     httpServer::start();
     bleConnectivity::onWifiUp();
@@ -461,12 +439,6 @@ static void finalizeWifiBringUp(const char* connectedModeLabel, bool isTeardownS
             setActiveTransport(ActiveTransport::WifiSta, "wifi bring-up STA");
             break;
         case wifiManager::WifiMode::AP:
-            // Fresh AP session — reset the BLE-handoff safety-gate latches
-            // (see their declaration near s_activeTransport) so a PRIOR
-            // session's proof does not let this one skip the gate.
-            s_apStationAssociatedSeen = false;
-            s_apHttpActivitySeen = false;
-            s_apBleTornDownForSession = false;
             setActiveTransport(ActiveTransport::WifiAp, "wifi bring-up AP");
             break;
         case wifiManager::WifiMode::HOTSPOT:
@@ -475,26 +447,34 @@ static void finalizeWifiBringUp(const char* connectedModeLabel, bool isTeardownS
         default:
             break;
     }
-    // R2 #1 inactive-radio full teardown: BLE is fully torn down so its
-    // command surface is unreachable while Wi-Fi is up. The connected central
-    // (if any) sees a clean disconnect analogous to GOING_TO_SLEEP — the
-    // onDisconnect side-effect that would tear Wi-Fi back down is suppressed
-    // inside teardown() (s_inTeardown flag). The way back is `POST /transport`
-    // {"transport":"ble"}, which calls bleConnectivity::init() (rebuilding the
-    // GATT server, since teardown reset s_initialized=false).
+    // Exclusivity invariant (exclusive-energy-modes): while ANY Wi-Fi
+    // transport is active, BLE is fully torn down — no central can connect,
+    // and the command surface is HTTP only. This runs on EVERY successful
+    // bring-up: boot rejoin, BLE CONNECT:, START_AP, HOTSPOT, SWITCH:wifi,
+    // and the BleReverting emergency recovery (teardown() is idempotent, so
+    // the uniform call is safe even when a revert already re-inited BLE —
+    // the revert lands on Wi-Fi, so BLE goes down with everything else).
+    // The mixed model this replaces did not work: with a BLE central
+    // connected the shared 2.4 GHz radio is time-sliced by RF coexistence
+    // and TCP through the SoftAP mostly blackholes (hardware-observed: 0-1
+    // HTTP requests served in ~40 s).
     //
-    // ONLY an explicit SWITCH:wifi may do this. finalizeWifiBringUp is the
-    // shared success path for EVERY bring-up — boot rejoin, BLE CONNECT:,
-    // START_AP, HOTSPOT and SoftAP recovery — and tearing BLE down on all of
-    // them was a one-way door: a device that boots with stored credentials
-    // would deinit NimBLE seconds into boot, advertise nothing, and be
-    // undiscoverable to a BLE-first app with no way back short of a power
-    // cycle (which just repeats it). Those paths keep BLE up; only a user- or
-    // app-initiated switch retires the radio it asked to leave.
+    // The old boot-rejoin hazard ("deinits NimBLE seconds into boot") is now
+    // the design: boot rejoin success MEANS High energy — the device is
+    // reachable at http://baby.local (mDNS, started above). The ways back to
+    // Low energy (BLE) are `POST /transport {"transport":"ble"}` (rebuilds
+    // the GATT server via bleConnectivity::init()), the SoftAP teardown path
+    // (idle timeout / AP loss → shutdownSoftApSurface restores advertising),
+    // the physical long-press escape hatch (handleButtonWhileAwake), and —
+    // after an unrecovered STA loss — the idle-timeout deep sleep whose next
+    // wake advertises BLE again.
     //
-    // BleReverting is deliberately excluded too: that path exists *because*
-    // BLE failed to come up, so it must not also destroy the stack.
-    if (isTeardownSwitch && isWifiTransport(s_activeTransport)) {
+    // Ordering: the success notifies queued above (CONNECTED:, WIFI_READY:,
+    // TRANSPORT:wifi_*) MUST be emitted BEFORE teardown() — its notifier
+    // quiesce + BLE_NOTIFY_FLUSH_MS window is what flushes those PDUs to the
+    // air before NimBLE deinit frees the characteristics.
+    if (isWifiTransport(s_activeTransport)) {
+        LOG_INFO(TAG_SYS, "wifi active: BLE torn down (exclusive)");
         bleConnectivity::teardown();
     }
 }
@@ -560,10 +540,7 @@ static void completeConnectSuccess() {
     if (s_saveCredsOnSuccess) {
         wifiManager::saveCredentials(s_pendingWifiSsid, s_pendingWifiPassword);
     }
-    // Sampled before the pending state is retired below: only a bring-up that
-    // is completing an explicit SWITCH:wifi retires the BLE radio.
-    const bool isTeardownSwitch = (s_pendingSwitch == PendingSwitch::Wifi);
-    finalizeWifiBringUp(s_bringUpLabel, isTeardownSwitch);
+    finalizeWifiBringUp(s_bringUpLabel);
     if (s_activeWifiOp == PendingWifiOp::BootRejoin) {
         LOG_INFO(TAG_SYS, "Auto-reconnect successful");
     }
@@ -863,10 +840,10 @@ static void armSoftApTeardown(const char* reason) {
 
 // HTTP goes down FIRST: every remaining handler would otherwise run against a
 // radio that is already gone. BLE is brought back only if it is actually
-// unreachable — a SWITCH:wifi teardown OR the processSoftApBleHandoff()
-// energy teardown below both deinit NimBLE, and after either the device would
-// have no command surface at all without this. init()/startAdvertising() are
-// both idempotent.
+// unreachable — under the exclusivity invariant EVERY Wi-Fi bring-up deinits
+// NimBLE (finalizeWifiBringUp), so after the AP drops the device would have
+// no command surface at all without this. init()/startAdvertising() are both
+// idempotent.
 static void shutdownSoftApSurface(const char* reason) {
     LOG_INFO(TAG_SYS, "SoftAP surface down (%s, stations=%u)", reason,
              static_cast<unsigned>(wifiManager::softApStationCount()));
@@ -874,37 +851,25 @@ static void shutdownSoftApSurface(const char* reason) {
     mdnsManager::stop();
     (void)wifiManager::stopSoftAp();  // logs "SoftAP stopped"
     setActiveTransport(ActiveTransport::Idle, reason);
-    // Reset the handoff latches for the NEXT AP session, but remember whether
-    // THIS session actually tore BLE down — the lastActivityMs decision below
-    // depends on it.
-    const bool bleWasTornDownForApSession = s_apBleTornDownForSession;
-    s_apStationAssociatedSeen = false;
-    s_apHttpActivitySeen = false;
-    s_apBleTornDownForSession = false;
     if (!bleConnectivity::isCentralConnected() && !bleConnectivity::isAdvertising()) {
         bleConnectivity::init();
         bleConnectivity::startAdvertising();
-        LOG_INFO(TAG_SYS, "SoftAP down (%s): BLE advertising restored", reason);
+        LOG_INFO(TAG_SYS, "SoftAP down: BLE advertising restored (low energy fallback)");
     }
     // Restores the advertising blink (same call the BLE-disconnect teardown
     // makes for the same reason).
     rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
-    if (bleWasTornDownForApSession) {
-        // processSoftApBleHandoff() tore BLE fully down for this session, so
-        // — unlike the old "BLE stays connected" design — no BLE PING kept
-        // lastActivityMs fresh while the AP itself sat idle. Without this
-        // reset, millis()-lastActivityMs is already >= SOFTAP_IDLE_TIMEOUT_MS
-        // (which is >= IDLE_TIMEOUT_MS by construction) the instant the
-        // apBusy guard in loop() lifts, and the device would deep-sleep on
-        // the very next tick instead of giving the app a window to reconnect
-        // over the BLE advertising just restored above.
-        lastActivityMs = millis();
-    }
-    // Otherwise (BLE never left this session — the station/HTTP proof never
-    // landed, e.g. the Android picker declined/failed the join) deliberately
-    // do NOT touch lastActivityMs: the idle-timeout clock must keep running
-    // across the AP's life, otherwise dropping the AP would hand the device a
-    // fresh IDLE_TIMEOUT_MS of wakefulness it did not earn.
+    // Unconditional under the exclusivity invariant: BLE was torn down for
+    // this whole Wi-Fi session (finalizeWifiBringUp), so no BLE PING could
+    // keep lastActivityMs fresh while the AP itself sat idle. Without this
+    // reset, millis()-lastActivityMs is already >= SOFTAP_IDLE_TIMEOUT_MS
+    // (which is >= IDLE_TIMEOUT_MS by construction) the instant the apBusy
+    // guard in loop() lifts, and the device would deep-sleep on the very next
+    // tick instead of giving the app an IDLE_TIMEOUT_MS window to reconnect
+    // over the BLE advertising just restored above. (The pre-exclusivity
+    // "did THIS session tear BLE down?" latch is gone — the answer is now
+    // always yes.)
+    lastActivityMs = millis();
     s_apStoppedAtMs = millis();
     if (s_apStoppedAtMs == 0) {
         s_apStoppedAtMs = 1;
@@ -961,61 +926,6 @@ static void processSoftApLifetime() {
     if (wifiManager::tickSoftAp() == wifiManager::ApTick::Expired) {
         armSoftApTeardown("SoftAP idle timeout");
     }
-}
-
-// Energy-saving BLE teardown for an established SoftAP session. Mirrors the
-// R2 #1 full-inactive-radio teardown the SWITCH:wifi path already performs
-// (esp32_spec §4.3 / finalizeWifiBringUp above) — reuses the SAME
-// bleConnectivity::teardown(), just triggered off the SoftAP journey instead
-// of an explicit SWITCH, so the wifi→ble machinery (init()'s s_initialized
-// reset, startAdvertising()) is not duplicated.
-//
-// CRITICAL SAFETY GATE: does NOT fire on TRANSPORT:wifi_ap alone. The Android
-// picker can decline or fail the join (an observed real case), so an
-// immediate teardown would leave the phone with no transport at all for up to
-// SOFTAP_IDLE_TIMEOUT_MS. It fires only once the phone is PROVEN on the AP —
-// a station has associated (WPA2: only the app has the passphrase) and either
-// an HTTP request has been served or the association has held through
-// SOFTAP_BLE_HANDOFF_GRACE_MS (the HTTP-only gate deadlocks under RF coex —
-// see Config.h). A declined picker never associates, so the safety property
-// is untouched. Runs from loop() only (Core 0); a switch in flight owns the
-// radio, so this defers to transportSwitchPending() the same way
-// processSoftApLifetime does.
-static void processSoftApBleHandoff() {
-    if (s_activeTransport != ActiveTransport::WifiAp || !wifiManager::isSoftApActive() ||
-        s_apBleTornDownForSession || transportSwitchPending()) {
-        return;
-    }
-    if (wifiManager::softApStationCount() > 0) {
-        if (!s_apStationAssociatedSeen) {
-            s_apStationAssociatedSeen = true;
-            s_apStationAssociatedAtMs = millis();
-        }
-    } else {
-        // A station that came and went is no longer proof the app is on the
-        // AP — restart the grace clock so a brief associate-and-leave cannot
-        // strand the user without BLE.
-        s_apStationAssociatedSeen = false;
-    }
-    if (!s_apStationAssociatedSeen) {
-        return;
-    }
-    // Two sufficient proofs, either one fires the handoff:
-    //   - an HTTP request was served (instant, strongest possible proof), or
-    //   - the station has stayed associated for the grace period. Association
-    //     requires the WPA2 passphrase only the app knows, and waiting on HTTP
-    //     alone deadlocks under RF coex — see SOFTAP_BLE_HANDOFF_GRACE_MS.
-    const bool heldForGrace =
-        millis() - s_apStationAssociatedAtMs >= cfg::SOFTAP_BLE_HANDOFF_GRACE_MS;
-    if (!s_apHttpActivitySeen && !heldForGrace) {
-        return;
-    }
-    LOG_INFO(TAG_SYS, "SoftAP active: BLE torn down (%s, core=%d)",
-             s_apHttpActivitySeen ? "station associated + HTTP served"
-                                  : "station associated through grace",
-             static_cast<int>(xPortGetCoreID()));
-    bleConnectivity::teardown();
-    s_apBleTornDownForSession = true;
 }
 
 void handleBleCommand(const String& command) {
@@ -1822,7 +1732,10 @@ void setup() {
 // calling it once per loop() iteration keeps HTTP being served instead of
 // spinning like the wake-path classifier does.
 //   short press -> capture a photo
-//   long press  -> start BLE advertising if it isn't already running
+//   long press  -> force Low energy: when a Wi-Fi transport is active, run the
+//                  same switch-to-BLE path as `POST /transport {"ble"}`
+//                  (physical escape hatch); otherwise start BLE advertising if
+//                  it isn't already running
 void handleButtonWhileAwake() {
     const bool held = digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW;
 
@@ -1845,7 +1758,28 @@ void handleButtonWhileAwake() {
     }
 
     if (phase == buttonPress::PressPhase::Long) {
-        if (bleConnectivity::isAdvertising()) {
+        if (isWifiTransport(s_activeTransport)) {
+            // Exclusivity invariant: Wi-Fi active means BLE is torn down, so
+            // a bare startAdvertising() would both no-op (stack deinit'd) and
+            // leave a mixed state. Route through the SAME internal path as
+            // `POST /transport {"ble"}` so the established machinery runs:
+            // for a SoftAP with no central that is the graceful surface
+            // teardown (s_pendingApStop → shutdownSoftApSurface restores
+            // advertising); otherwise PendingSwitch::BleWaiting tears Wi-Fi
+            // down, re-inits BLE and runs the bounded LINK_READY ladder.
+            // Safe from here: this runs on loopTask (button poll in loop()),
+            // the same context the HTTP handler calls it from — only the
+            // NimBLE host task is forbidden to queue Wi-Fi work directly.
+            LOG_INFO(TAG_SYS, "Long press: forcing Low energy (BLE) from %s",
+                     activeTransportKind());
+            const httpServer::TransportSwitchOutcome outcome = handleTransportSwitchRequest("ble");
+            if (outcome != httpServer::TransportSwitchOutcome::Switching) {
+                // Busy (capture/upload/switch in flight) — rejected without
+                // aborting the in-flight work, same contract as HTTP/BLE.
+                LOG_WARNING(TAG_SYS, "Long press: switch to BLE rejected (outcome=%d)",
+                            static_cast<int>(outcome));
+            }
+        } else if (bleConnectivity::isAdvertising()) {
             LOG_INFO(TAG_BLE, "Long press: BLE already advertising, nothing to do");
         } else {
             LOG_INFO(TAG_BLE, "Long press: starting BLE advertising");
@@ -1939,10 +1873,6 @@ void loop() {
     // whole tick, and before the shutdown/idle checks below so the deep-sleep
     // guard sees this tick's teardown decision.
     processSoftApLifetime();
-    // After processSoftApLifetime so a same-tick AP teardown (idle timeout /
-    // POST /transport ble / "SoftAP disappeared") is not immediately raced by
-    // this tearing BLE down for a session that is already ending.
-    processSoftApBleHandoff();
     processPendingPref();
     processPendingCapture();
 
@@ -1963,12 +1893,14 @@ void loop() {
             break;
     }
 
-    // A phone pulling photos is the device being USED, and after A4 there may be
-    // no BLE heartbeat left to prove it — so a live SoftAP (or one inside its
-    // flush window) suppresses the sleep check. This cannot strand the device
-    // awake: the AP is itself bounded by SOFTAP_IDLE_TIMEOUT_MS off the same
-    // lastActivityMs instant, and shutdownSoftApSurface does NOT reset
-    // lastActivityMs. The extra SOFTAP_TEARDOWN_GRACE_MS after the radio drops
+    // A phone pulling photos is the device being USED, and under the
+    // exclusivity invariant there is no BLE heartbeat left to prove it — so a
+    // live SoftAP (or one inside its flush window) suppresses the sleep check.
+    // This cannot strand the device awake: the AP is itself bounded by
+    // SOFTAP_IDLE_TIMEOUT_MS, and shutdownSoftApSurface's lastActivityMs
+    // reset grants exactly one IDLE_TIMEOUT_MS reconnect window over the BLE
+    // advertising it restores (see there) before the idle branch below sleeps
+    // the device. The extra SOFTAP_TEARDOWN_GRACE_MS after the radio drops
     // is deliberate slack for final ACKs/FINs — never sleep in the same tick the
     // AP came down. Station count is deliberately NOT part of this test:
     // "associated but silent" must not keep the device awake.
