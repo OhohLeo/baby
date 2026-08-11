@@ -1,15 +1,15 @@
 # Wi-Fi SoftAP: capture a photo and preview it over the AP (last part).
 #
-# Runs AFTER `wifi-ap-establish.yaml` has put the device in AP mode and after the
-# phone is on the `baby` hotspot — by the app itself in the default
-# `WIFI_AP_JOIN=app` mode (see wifi-ap-journey.yaml / wifi-ap-dialog.yaml), or by
-# tests.sh over adb under `WIFI_AP_JOIN=adb`. Captures a photo over HTTP
-# (POST /capture — on `wifi_ap` the app never uses BLE for capture, and by this
-# point the firmware has usually torn BLE down entirely: "SoftAP active: BLE
-# torn down" in the serial log) and asserts the preview renders, which can only
-# happen by fetching GET http://192.168.4.1/photos/<id> over the AP. A rendered
-# preview is therefore the end-to-end proof of the WIFI-ONLY pipeline: capture
-# command in, JPEG back, no BLE involved.
+# Runs AFTER `wifi-ap-establish.yaml` has switched the device to High energy
+# over the hotspot and the phone is on the `baby` AP — joined by the app itself
+# in the default `WIFI_AP_JOIN=app` mode (see wifi-ap-journey.yaml /
+# wifi-ap-dialog.yaml), or by tests.sh over adb under `WIFI_AP_JOIN=adb`.
+# Captures a photo over HTTP (POST /capture — High energy is HTTP-ONLY, and by
+# this point the firmware has torn BLE down entirely: `wifi active: BLE torn
+# down (exclusive)` in the serial log) and asserts the preview renders, which
+# can only happen by fetching GET http://192.168.4.1/photos/<id> over the AP. A
+# rendered preview is therefore the end-to-end proof of the High-energy
+# pipeline: capture command in, JPEG back, no BLE involved.
 #
 #     ./tests.sh e2e android wifi-ap
 #
@@ -27,11 +27,12 @@
 #                               enables on WIFI_READY but the phone may still be
 #                               associating, so a first capture can lose the race
 #   "Latest photo from baby"  - photos.previewLabel, the <Image> a11y label
-#   "Preview needs Wi-Fi. …"  - photos.needsWifi, shown when there is no
-#                               reachable IP; its ABSENCE proves the AP path
-#   "Waiting for the device hotspot connection."
-#                             - photos.needsWifiAp, the wifi_ap variant of the
-#                               same state; also asserted ABSENT
+#   "Switch to High energy to view photos."
+#                             - photos.needsHighEnergy, the LOW-mode preview
+#                               copy; its ABSENCE proves the app is in High
+#   "Waiting for the Wi-Fi connection…"
+#                             - photos.waitingForWifi, High-but-unreachable;
+#                               also asserted ABSENT (real ellipsis)
 # Do NOT use clearState — it wipes the per-app locale pin set by tests.sh.
 appId: com.anonymous.ui
 tags:
@@ -47,18 +48,18 @@ tags:
 - assertVisible: 'Settings'
 - tapOn: 'Photos'
 
-# Capture AND preview are HTTP over the AP; BLE plays no part on wifi_ap.
+# Capture AND preview are HTTP: the device is in High energy and BLE is gone.
 - extendedWaitUntil:
     visible: 'Take a photo'
     timeout: 15000
 
 # Give the join time to land before the first tap when the app exposes a signal
 # for it: on any run with a previous photo, the preview card shows the
-# needsWifiAp copy until `wifiState === 'connected'`. On a first run the card
-# says "No photo yet…" instead and this is an instant no-op — the retry blocks
-# below own that case.
+# waitingForWifi copy until `wifiState === 'connected'`. On a first run the
+# card says "No photo yet…" instead and this is an instant no-op — the retry
+# blocks below own that case.
 - extendedWaitUntil:
-    notVisible: 'Waiting for the device hotspot connection\.'
+    notVisible: 'Waiting for the Wi-Fi connection…'
     timeout: 60000
 - tapOn: 'Take a photo'
 
@@ -107,12 +108,13 @@ tags:
 # Preview: previewState 'photo' is the ONLY state that shows none of these, so
 # asserting their absence pins it by elimination. Each names a different failed
 # leg:
-#   needsWifi(Ap) -> no reachable IP (AP join or the health check failed);
-#                    the Ap variant is the copy actually used on wifi_ap
-#   captureFailed -> POST /capture answered 409/503, or never answered inside
-#                    the HTTP budget (all three re-taps above included)
-#   loadFailed    -> GET /photos/<id> did not return a usable JPEG
-#   empty         -> no id was ever recorded for this device
+#   needsHighEnergy -> the app thinks the device is still LOW energy (the mode
+#                      flip on proven reachability never happened)
+#   waitingForWifi  -> High but no reachable IP (AP join or health failed)
+#   captureFailed   -> POST /capture answered 409/503, or never answered inside
+#                      the HTTP budget (all three re-taps above included)
+#   loadFailed      -> GET /photos/<id> did not return a usable JPEG
+#   empty           -> no id was ever recorded for this device
 - extendedWaitUntil:
     notVisible: 'Loading photo…'
     timeout: 40000
@@ -148,8 +150,8 @@ tags:
           notVisible: 'Loading photo…'
           timeout: 40000
 
-- assertNotVisible: 'Preview needs Wi-Fi\. Capture still works over Bluetooth\.'
-- assertNotVisible: 'Waiting for the device hotspot connection\.'
+- assertNotVisible: 'Switch to High energy to view photos\.'
+- assertNotVisible: 'Waiting for the Wi-Fi connection…'
 - assertNotVisible: 'Capture failed\. Try again\.'
 - assertNotVisible: 'Could not load the photo\.'
 - assertNotVisible: 'No photo yet\. Capture one to preview it here\.'

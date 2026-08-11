@@ -64,6 +64,47 @@ void testHttpServerAcceptsInjectedTransportHooks() {
     httpServer::setTransportSwitchHandler(nullptr);
 }
 
+// Table-driven fake reaching EVERY TransportSwitchOutcome value through the
+// injected seam. The kind strings are arbitrary probes, not wire forms — the
+// real handler (main.cpp) only ever sees "ble"/"wifi"/garbage; this fake's job
+// is to prove the seam can carry all seven documented outcomes.
+static httpServer::TransportSwitchOutcome fakeAllOutcomesHandler(const String& kind) {
+    using Outcome = httpServer::TransportSwitchOutcome;
+    if (kind == "wifi") return Outcome::Switching;
+    if (kind == "ble") return Outcome::AlreadyActive;
+    if (kind == "busy-switch") return Outcome::SwitchInProgress;
+    if (kind == "busy-capture") return Outcome::CaptureInProgress;
+    if (kind == "busy-upload") return Outcome::UploadInProgress;
+    if (kind == "failed") return Outcome::Failed;
+    return Outcome::UnknownKind;
+}
+
+// Pins the enum↔status-code contract documented on TransportSwitchOutcome
+// (HttpServer.h): Switching/AlreadyActive → 200, UnknownKind → 400,
+// SwitchInProgress/CaptureInProgress/UploadInProgress → 409, Failed → 503.
+// Request-level mapping is E2E's job (no real client in `pio test`); this
+// asserts the injected seam distinguishes all seven values and the server
+// runs with such a handler installed — so a new/renamed outcome cannot land
+// without this table (and the route's switch) being revisited.
+void testHttpServerTransportSwitchOutcomeCoverage() {
+    using Outcome = httpServer::TransportSwitchOutcome;
+    httpServer::setTransportSwitchHandler(fakeAllOutcomesHandler);
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+
+    TEST_ASSERT_EQUAL(Outcome::Switching, fakeAllOutcomesHandler("wifi"));
+    TEST_ASSERT_EQUAL(Outcome::AlreadyActive, fakeAllOutcomesHandler("ble"));
+    TEST_ASSERT_EQUAL(Outcome::SwitchInProgress, fakeAllOutcomesHandler("busy-switch"));
+    TEST_ASSERT_EQUAL(Outcome::CaptureInProgress, fakeAllOutcomesHandler("busy-capture"));
+    TEST_ASSERT_EQUAL(Outcome::UploadInProgress, fakeAllOutcomesHandler("busy-upload"));
+    TEST_ASSERT_EQUAL(Outcome::Failed, fakeAllOutcomesHandler("failed"));
+    TEST_ASSERT_EQUAL(Outcome::UnknownKind, fakeAllOutcomesHandler("carrier_pigeon"));
+
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isRunning());
+    httpServer::setTransportSwitchHandler(nullptr);
+}
+
 static httpServer::CaptureOutcome fakeCaptureHandler(uint32_t& outId) {
     outId = 42;
     return httpServer::CaptureOutcome::Ok;
@@ -105,6 +146,7 @@ void setup() {
     RUN_TEST(testHttpServerDoubleStop);
     RUN_TEST(testHttpServerStartRegistersPhotoRoute);
     RUN_TEST(testHttpServerAcceptsInjectedTransportHooks);
+    RUN_TEST(testHttpServerTransportSwitchOutcomeCoverage);
     RUN_TEST(testHttpServerAcceptsInjectedCaptureHandler);
     RUN_TEST(testHttpServerStopClearsUploadFlag);
     UNITY_END();

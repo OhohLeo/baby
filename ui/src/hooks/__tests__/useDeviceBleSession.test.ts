@@ -3,7 +3,7 @@ import { act, renderHook } from '@testing-library/react-native';
 // returning `{ remove: jest.fn() }`; `emitAppState` drives the most recently
 // registered 'change' handler. Shared with `useSoftApJoin.test.ts` — jscpd is a
 // hard gate and this pump is identical in both.
-import { appStateMock, emitAppState } from '@/__tests__/test-support';
+import { appStateMock, emitAppState, makeDevice as makeBaseDevice } from '@/__tests__/test-support';
 import * as ble from '@/services/ble';
 import * as networkBinding from '@/services/network-binding';
 import { BLE_HEARTBEAT_INTERVAL_MS } from '@/constants/ble';
@@ -36,15 +36,10 @@ jest.mock('@/services/ble', () => {
   };
 });
 
-jest.mock('@/services/http', () => ({
-  __esModule: true,
-  fetchStatus: jest.fn().mockResolvedValue({
-    mode: 'STA',
-    current_transport: 'wifi_sta',
-    provisioning_strategy: 'rejoin_first',
-    storage_free: 0,
-  }),
-}));
+// NO '@/services/http' mock: the hook's former HTTP `fetchStatus` sync effect
+// is deliberately GONE (exclusive-energy-modes — a BLE session never coexists
+// with a reachable HTTP surface), and with it went the import. If this suite
+// ever needs that mock again, the exclusivity invariant has regressed.
 
 // Stub the locale hook with a deterministic translator.
 jest.mock('@/contexts/LocaleContext', () => ({
@@ -91,19 +86,7 @@ interface HookProps {
 }
 
 function makeDevice(overrides: Partial<Device> = {}): Device {
-  return {
-    id: 'device-1',
-    name: 'ESP32-sleep-test',
-    short: 'esp32',
-    type: 'Generic ESP32',
-    icon: 'memory',
-    transport: 'bluetooth',
-    connected: true,
-    btState: 'connected',
-    wifiState: 'disconnected',
-    paired: true,
-    ...overrides,
-  };
+  return makeBaseDevice({ name: 'ESP32-sleep-test', short: 'esp32', ...overrides });
 }
 
 function renderSession(props: HookProps) {
@@ -561,6 +544,73 @@ describe('useDeviceBleSession — wifi_ap BLE hand-off (energy model)', () => {
   });
 });
 
+describe('useDeviceBleSession — expected BLE teardown (exclusive energy modes)', () => {
+  // Generalisation of the wifi_ap hand-off: the firmware tears BLE down on
+  // EVERY Wi-Fi bring-up, so a link-lost must be silent whenever a Low→High
+  // switch is in flight or High is already established — including the STA
+  // path, where `currentTransport` never passes through `wifi_ap` at all.
+  const highSwitching: Partial<Device> = {
+    energySwitch: { target: 'high', state: 'switching' },
+  };
+
+  it.each([
+    ['High is established', { energyMode: 'high' } as Partial<Device>],
+    ['a High switch is in flight', highSwitching],
+  ])(
+    'a disconnect while %s only flips the BLE fields — no wipe, no notification',
+    async (_label, overrides) => {
+      const updateDevice = jest.fn();
+      renderSession({ device: makeDevice(overrides), updateDevice });
+      proveLink();
+
+      await fireAndFlush(captureCallback(bleMock.subscribeDisconnect, 'subscribeDisconnect'));
+
+      expect(updateDevice).toHaveBeenCalledWith('device-1', {
+        btState: 'disconnected',
+        connected: false,
+        paired: false,
+      });
+      expect(updateDevice).not.toHaveBeenCalledWith(
+        'device-1',
+        expect.objectContaining({ currentTransport: 'idle' }),
+      );
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(networkBindingMock.releaseLocalNetwork).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a FAILED High switch does not silence the drop — the device reverted to Low', async () => {
+    // Only the 'switching' window (and established High) expects the teardown.
+    // After SWITCH_FAILED the device is back on BLE per contract, so a later
+    // drop is a real event again (here: a proven link ⇒ sleeping).
+    const updateDevice = jest.fn();
+    renderSession({
+      device: makeDevice({ energySwitch: { target: 'high', state: 'failed' } }),
+      updateDevice,
+    });
+    proveLink();
+
+    await fireAndFlush(captureCallback(bleMock.subscribeDisconnect, 'subscribeDisconnect'));
+
+    expectSleepTransition(updateDevice);
+  });
+
+  it('a Low switch in flight does not silence the drop either', async () => {
+    // High→Low runs over HTTP; BLE is being brought UP, not torn down — a
+    // drop during it is not the expected-teardown case.
+    const updateDevice = jest.fn();
+    renderSession({
+      device: makeDevice({ energySwitch: { target: 'low', state: 'switching' } }),
+      updateDevice,
+    });
+    proveLink();
+
+    await fireAndFlush(captureCallback(bleMock.subscribeDisconnect, 'subscribeDisconnect'));
+
+    expectSleepTransition(updateDevice);
+  });
+});
+
 describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
   it('maps TRANSPORT:idle onto currentTransport + wifiState', () => {
     const updateDevice = jest.fn();
@@ -599,6 +649,28 @@ describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
 
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
       provisioningStrategy: 'scan_first',
+    });
+  });
+
+  it('mirrors SWITCHING: / SWITCH_FAILED: tokens into energySwitch', () => {
+    // The device's own switch progress (SWITCH:wifi acked over BLE) drives the
+    // same `energySwitch` field the picker and the blinking glyph read — the
+    // full kind→target matrix is covered in wifi-provisioning.test.ts.
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+
+    act(() => {
+      emitStatusToken('SWITCHING:wifi')();
+    });
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      energySwitch: { target: 'high', state: 'switching' },
+    });
+
+    act(() => {
+      emitStatusToken('SWITCH_FAILED:wifi')();
+    });
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      energySwitch: { target: 'high', state: 'failed' },
     });
   });
 });

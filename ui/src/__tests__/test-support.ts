@@ -1,5 +1,6 @@
 import { act, screen } from '@testing-library/react-native';
 import { AppState } from 'react-native';
+import type { Device } from '@/types/device';
 
 /**
  * Mock factories and event pumps shared across test files.
@@ -16,6 +17,27 @@ import { AppState } from 'react-native';
  * A factory may not close over module-scope variables (babel-plugin-jest-hoist
  * hoists it above every declaration), but `require` is on its allow-list.
  */
+
+/**
+ * Baseline BLE-added device every suite starts from. One shared factory (not
+ * one per file) because the literal is ~70 tokens and jscpd flags any two
+ * copies. Suites override the fields their scenario cares about.
+ */
+export function makeDevice(overrides: Partial<Device> = {}): Device {
+  return {
+    id: 'device-1',
+    name: 'baby',
+    short: 'baby',
+    type: 'Generic ESP32',
+    icon: 'memory',
+    transport: 'bluetooth',
+    connected: true,
+    btState: 'connected',
+    wifiState: 'disconnected',
+    paired: true,
+    ...overrides,
+  };
+}
 
 /** `translate` returns the key itself, so assertions read as the i18n key. */
 export const localeContextMock = () => ({

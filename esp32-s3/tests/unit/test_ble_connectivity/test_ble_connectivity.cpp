@@ -103,6 +103,42 @@ void testParseSetPrefCommand() {
     TEST_ASSERT_EQUAL_STRING("scan_first", cmd.value.c_str());
 }
 
+void testParseSwitchBle() {
+    // `SWITCH:<kind>` splits on the FIRST ':' like the other prefixed opcodes;
+    // the kind string rides in `value` (exclusive-energy-modes wire form).
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH:ble");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SWITCH, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("ble", cmd.value.c_str());
+}
+
+void testParseSwitchWifi() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH:wifi");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SWITCH, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("wifi", cmd.value.c_str());
+}
+
+void testParseSwitchEmptyKindIsUnknown() {
+    // `SWITCH:` (empty remainder) is malformed → UNKNOWN; device stays put.
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH:");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("", cmd.value.c_str());
+}
+
+void testParseSwitchUnknownKindPassesThrough() {
+    // Kind VALIDATION is the handler's job (main.cpp SWITCH arm answers
+    // SWITCH_FAILED:<kind> for anything but ble|wifi) — the parser passes any
+    // non-empty remainder through verbatim.
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH:foo");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SWITCH, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("foo", cmd.value.c_str());
+}
+
+void testParseBareSwitchIsUnknown() {
+    // No ':' → never matches the `SWITCH:` prefix; falls through to UNKNOWN.
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+}
+
 void testParseCaptureCommand() {
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CAPTURE");
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CAPTURE, cmd.type);
@@ -355,6 +391,11 @@ void setup() {
     RUN_TEST(testParseStatusCommand);
     RUN_TEST(testParseGetPrefCommand);
     RUN_TEST(testParseSetPrefCommand);
+    RUN_TEST(testParseSwitchBle);
+    RUN_TEST(testParseSwitchWifi);
+    RUN_TEST(testParseSwitchEmptyKindIsUnknown);
+    RUN_TEST(testParseSwitchUnknownKindPassesThrough);
+    RUN_TEST(testParseBareSwitchIsUnknown);
     RUN_TEST(testParseCaptureCommand);
     RUN_TEST(testParseCaptureWithArgumentIsUnknown);
     RUN_TEST(testParseSleepExactOnly);

@@ -4,7 +4,10 @@ import { bluetoothTab, closeSheet, openAddView } from './helpers/devices-sheet';
 /**
  * Web Bluetooth stub with Wi-Fi provisioning command → Status notify simulation.
  * Handles STATUS → TRANSPORT:idle, SCAN_WIFI → NETWORKS:, CONNECT: →
- * CONNECTED:STA + WIFI_READY:<ip> (or WIFI_FAILED when failConnect), GET_PREF.
+ * CONNECTED:STA + WIFI_READY:<ip> (or WIFI_FAILED when failConnect), GET_PREF,
+ * and SWITCH:<kind> → SWITCHING:<kind> + TRANSPORT:<kind'> (the
+ * exclusive-energy-modes ack sequence; the full switch journey has its own
+ * spec — settings-transport-switch.spec.ts).
  */
 async function installProvisioningBluetoothStub(
   page: Page,
@@ -78,6 +81,15 @@ async function installProvisioningBluetoothStub(
                 } else if (cmd === 'START_AP') {
                   emit('CONNECTED:AP');
                   emit('WIFI_READY:192.168.4.1');
+                } else if (cmd.startsWith('SWITCH:')) {
+                  // Accepted-switch ack sequence (gatt-profile Command block):
+                  // SWITCHING:<kind> then TRANSPORT:<new kind>. Enough for the
+                  // session's token mapping; the full switch journey (confirm
+                  // probes, POST /transport back) lives in
+                  // settings-transport-switch.spec.ts.
+                  const kind = cmd.slice('SWITCH:'.length);
+                  emit('SWITCHING:' + kind);
+                  emit('TRANSPORT:' + (kind === 'wifi' ? 'wifi_sta' : 'ble'));
                 } else if (cmd === 'PING') {
                   emit('PONG');
                 }
@@ -204,6 +216,11 @@ test.describe('Settings Wi-Fi provisioning (v2)', () => {
     await expect(page.getByText('Set up Wi-Fi')).toBeVisible({ timeout: 10000 });
     await expect(
       page.getByText('Choose a network for this device', { exact: false }),
+    ).toBeVisible();
+
+    // exclusive-energy-modes transparency: provisioning IS a switch to High.
+    await expect(
+      page.getByText('Setting up Wi-Fi switches the device to High energy.'),
     ).toBeVisible();
 
     // SoftAP is opt-in — never auto-started; CTA is present beside the Station form.

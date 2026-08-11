@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react-native';
-import { appStateMock, emitAppState } from '@/__tests__/test-support';
+import { appStateMock, emitAppState, makeDevice as makeBaseDevice } from '@/__tests__/test-support';
 import {
   SOFTAP_BLE_RECONNECT_DELAY_MS,
   SOFTAP_HEALTH_RETRY_DELAYS_MS,
@@ -76,22 +76,29 @@ const AP_STATUS = {
 };
 
 function makeDevice(overrides: Partial<Device> = {}): Device {
-  return {
-    id: 'device-1',
-    name: 'baby',
-    short: 'baby',
-    type: 'Generic ESP32',
-    icon: 'memory',
-    transport: 'bluetooth',
-    connected: true,
-    btState: 'connected',
+  return makeBaseDevice({
     wifiState: 'connected',
-    paired: true,
     ip: DEVICE_IP,
     currentTransport: 'wifi_ap',
     ...overrides,
-  };
+  });
 }
+
+/**
+ * The full not-silent fallback patch (exclusive-energy-modes):
+ * `softApLostUpdate()` — which now carries `energyMode: 'low'` (back on BLE IS
+ * Low energy) — plus the `energySwitch: failed(high)` marker that drives the
+ * Settings dialog / inline error ("offer to switch back" affordance).
+ */
+const FALLBACK_TO_BLE_UPDATE = {
+  ip: undefined,
+  wifiState: 'disconnected',
+  currentTransport: 'ble',
+  httpRetrying: false,
+  apJoinState: undefined,
+  energyMode: 'low',
+  energySwitch: { target: 'high', state: 'failed' },
+};
 
 interface HookProps {
   device: Device | null;
@@ -260,14 +267,22 @@ describe('useSoftApJoin — health budgets', () => {
     expect(binding.joinLocalNetwork).not.toHaveBeenCalled();
   });
 
-  it('latches the AP transport and syncs /status once health passes', async () => {
+  it('latches the AP transport, flips High energy, and syncs /status once health passes', async () => {
     const { updateDevice } = await mountJoin();
 
+    // `connectedDeviceUpdate(ip,'ap')` + `energyModeHighUpdate()` in ONE patch:
+    // proven reachability over the AP means the device IS High energy, any
+    // in-flight switch is resolved, and the stale BLE-connected paint drops
+    // (exclusivity invariant — the firmware tore BLE down at bring-up).
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
       ip: DEVICE_IP,
       connected: true,
       wifiState: 'connected',
       currentTransport: 'wifi_ap',
+      energyMode: 'high',
+      energySwitch: undefined,
+      btState: 'disconnected',
+      paired: false,
     });
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
       provisioningStrategy: 'rejoin_first',
@@ -401,13 +416,7 @@ describe('useSoftApJoin — re-join', () => {
     expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(REJOIN_MAX + 1);
     expect(joinStates(updateDevice).filter((s) => s === 'rejoining')).toHaveLength(REJOIN_MAX);
     expect(joinStates(updateDevice)).not.toContain('manual');
-    expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      ip: undefined,
-      wifiState: 'disconnected',
-      currentTransport: 'ble',
-      httpRetrying: false,
-      apJoinState: undefined,
-    });
+    expect(updateDevice).toHaveBeenCalledWith('device-1', FALLBACK_TO_BLE_UPDATE);
     warn.mockRestore();
   });
 
@@ -423,7 +432,10 @@ describe('useSoftApJoin — re-join', () => {
     });
 
     expect(connectDeviceMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'device-1', transport: 'bluetooth' }),
+      // `energyMode` pinned 'low' so `connectDevice` takes its BLE branch even
+      // on a snapshot that predates the fallback patch, and the in-flight
+      // `energySwitch` marker skips the U8 boot probe.
+      expect.objectContaining({ id: 'device-1', transport: 'bluetooth', energyMode: 'low' }),
       expect.objectContaining({ updateDevice }),
     );
     warn.mockRestore();
@@ -622,13 +634,7 @@ describe('useSoftApJoin — status poll', () => {
       });
     }
 
-    expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      ip: undefined,
-      wifiState: 'disconnected',
-      currentTransport: 'ble',
-      httpRetrying: false,
-      apJoinState: undefined,
-    });
+    expect(updateDevice).toHaveBeenCalledWith('device-1', FALLBACK_TO_BLE_UPDATE);
 
     // The poll itself must have stopped — no further /status calls once the
     // fallback has fired.
@@ -638,5 +644,63 @@ describe('useSoftApJoin — status poll', () => {
     });
     expect(statusMock.mock.calls.length).toBe(callsAtFallback);
     warn.mockRestore();
+  });
+});
+
+describe('useSoftApJoin — energy switch interplay (exclusive-energy-modes)', () => {
+  const LOW_SWITCH = { energySwitch: { target: 'low', state: 'switching' } as const };
+
+  it('health failure marks an in-flight High switch failed — never a silent stall', async () => {
+    healthMock.mockResolvedValue(false);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const { updateDevice } = await mountJoin({
+      energySwitch: { target: 'high', state: 'switching' },
+    });
+
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      wifiState: 'error',
+      httpRetrying: false,
+      energySwitch: { target: 'high', state: 'failed' },
+    });
+    warn.mockRestore();
+  });
+
+  it('poll misses stand down during a Low switch — the AP vanishing IS the switch', async () => {
+    // `POST /transport {"transport":"ble"}` was accepted: the HTTP surface is
+    // going away by contract. Counting the silence toward the AP-lost verdict
+    // would clobber `switchToLow`'s outcome with failed(high).
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { updateDevice } = await mountJoin(LOW_SWITCH);
+    updateDevice.mockClear();
+    statusMock.mockRejectedValue(new Error('expected teardown'));
+
+    for (let i = 0; i < SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES * 2; i++) {
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(SOFTAP_STATUS_POLL_INTERVAL_MS);
+      });
+    }
+
+    expect(updateDevice).not.toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ currentTransport: 'ble' }),
+    );
+    expect(updateDevice).not.toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ energySwitch: { target: 'high', state: 'failed' } }),
+    );
+    warn.mockRestore();
+  });
+
+  it('onNetworkLost during a Low switch does not chase the deliberately-dropped AP', async () => {
+    await mountJoin(LOW_SWITCH);
+    expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      lastNetworkLostListener()();
+    });
+    await flush();
+
+    expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(1);
   });
 });

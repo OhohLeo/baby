@@ -1,5 +1,5 @@
 import { fetchWithTimeout, HttpTimeoutError, withHttpRetries } from '@/services/http-retry';
-import { fetchStatus, postCapture } from '@/services/http';
+import { fetchStatus, postCapture, postTransport } from '@/services/http';
 import {
   SOFTAP_HEALTH_RETRY_DELAYS_MS,
   SOFTAP_HEALTH_TIMEOUTS_MS,
@@ -256,6 +256,81 @@ describe('postCapture', () => {
     await rejection;
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('postTransport', () => {
+  // HTTP parity for the BLE SWITCH:<kind> opcode. Like postCapture, the
+  // documented non-2xx answers are RETURNED, not thrown, so withHttpRetries
+  // never blind-retries a 409 into hammering a switch already in progress.
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  function stubTransport(status: number, body: unknown): jest.Mock {
+    const fetchMock = jest.fn(async () => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    return fetchMock;
+  }
+
+  const ONE_SHOT = { timeoutMs: 1000, retryDelaysMs: [] };
+
+  it('POSTs {"transport": target} to <base>/transport', async () => {
+    const fetchMock = stubTransport(200, { transport: 'ble', state: 'switching' });
+
+    await postTransport('ble', 'http://device', ONE_SHOT);
+
+    expect(fetchMock.mock.calls[0][0]).toBe('http://device/transport');
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({ transport: 'ble' });
+  });
+
+  it.each([
+    // 200 state:switching — accepted; the connection close that follows a
+    // switch to 'ble' is the documented expected teardown.
+    [200, { transport: 'ble', state: 'switching' }, { kind: 'switching', transport: 'ble' }],
+    // 200 state:active — no-op switch to the already-active transport.
+    [200, { transport: 'wifi', state: 'active' }, { kind: 'active', transport: 'wifi' }],
+    // 400 — unknown transport string.
+    [400, { error: 'UNKNOWN_TRANSPORT' }, { kind: 'rejected', error: 'UNKNOWN_TRANSPORT' }],
+    // 409 — busy/lock; the error names the in-flight work.
+    [409, { error: 'CAPTURE_IN_PROGRESS' }, { kind: 'rejected', error: 'CAPTURE_IN_PROGRESS' }],
+    [409, { error: 'SWITCH_IN_PROGRESS' }, { kind: 'rejected', error: 'SWITCH_IN_PROGRESS' }],
+    // 503 — switch failed, device reverted to the prior active transport.
+    [503, { error: 'SWITCH_FAILED' }, { kind: 'failed' }],
+  ] as const)('maps a %s %o answer to %o without retrying', async (status, body, expected) => {
+    const fetchMock = stubTransport(status, body);
+
+    await expect(
+      postTransport('wifi', 'http://device', { timeoutMs: 1000, retryDelaysMs: [10, 10] }),
+    ).resolves.toEqual(expected);
+    // Returned, not thrown — withHttpRetries had nothing to retry even with
+    // budget left.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to UNKNOWN_TRANSPORT when a 400/409 body is not the contract shape', async () => {
+    stubTransport(400, { message: 'not-the-contract-field' });
+
+    await expect(postTransport('wifi', 'http://device', ONE_SHOT)).resolves.toEqual({
+      kind: 'rejected',
+      error: 'UNKNOWN_TRANSPORT',
+    });
+  });
+
+  it('throws on an out-of-contract status instead of inventing an outcome', async () => {
+    stubTransport(418, {});
+
+    await expect(postTransport('ble', 'http://device', ONE_SHOT)).rejects.toThrow(
+      'Unexpected /transport response: 418',
+    );
   });
 });
 

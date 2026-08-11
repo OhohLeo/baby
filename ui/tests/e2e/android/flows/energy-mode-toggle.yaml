@@ -1,0 +1,27 @@
+# Settings Energy mode picker (exclusive-energy-modes).
+# Soft assertion in the settings-wifi-provisioning.yaml style: with a device
+# remembered and selected, Settings renders the Energy mode section with BOTH
+# segments. Rendering only — no switch is driven here (that is the hardware
+# `wifi-ap` journey's job); the picker renders whenever a device is selected,
+# whatever its reachability (canEdit only disables the segments).
+#
+# Untagged: runs in the plain `./tests.sh e2e android` suite, no hardware
+# journey required. Selectors are English accessibilityLabels/text from
+# src/i18n/translations/en.ts (tests.sh pins the app locale to English):
+#   "Energy mode"  - settings.energyMode, the section label
+#   "Low energy"   - settings.energyLow segment
+#   "High energy"  - settings.energyHigh segment
+# Do NOT use clearState — it wipes the per-app locale pin set by tests.sh.
+appId: com.anonymous.ui
+---
+- launchApp
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 15000
+- tapOn: 'Settings'
+- extendedWaitUntil:
+    visible: 'Energy mode'
+    timeout: 15000
+- assertVisible: 'Energy mode'
+- assertVisible: 'Low energy'
+- assertVisible: 'High energy'

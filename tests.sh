@@ -214,7 +214,7 @@ _wifi_ap_preflight() {
     # 2. Keep the DISPLAY awake for the whole run. Maestro drives the UI through
     #    uiautomator, which does not count as user input, so the display idle
     #    timer keeps running through every extendedWaitUntil. This journey has a
-    #    long stretch with no taps at all — the hotspot tap, then the consent
+    #    long stretch with no taps at all — the High-energy tap, then the consent
     #    dialog wait, then a 60 s poll for the device IP — and a screen that dozes
     #    inside it fails in a maximally confusing way: assertions on text that IS
     #    rendered start failing (uiautomator sees nothing), and because the app is
@@ -605,23 +605,28 @@ _fallback_to_ble_phase() {
     fi
     info "Fallback phase: backgrounding the app; waiting for the AP idle timeout (~160 s + re-join churn)"
     adb shell input keyevent KEYCODE_HOME
+    # Exact greppable key from shutdownSoftApSurface() (exclusive-energy-modes
+    # F4): the AP surface is down AND advertising is back — the device is in
+    # Low energy again.
+    local fallback_line='SoftAP down: BLE advertising restored \(low energy fallback\)'
     local deadline=$((SECONDS + 600))
     while (( SECONDS < deadline )); do
-        grep -qE 'BLE advertising restored' "$log_file" && break
+        grep -qE "$fallback_line" "$log_file" && break
         sleep 10
     done
-    if ! grep -qE 'BLE advertising restored' "$log_file"; then
-        error "serial: MISSING 'BLE advertising restored' within 600 s of backgrounding"
-        error "  the AP never fell back to BLE — check the serial log for what kept"
-        error "  it alive (stations re-associating, HTTP activity) or what it did"
-        error "  instead (deep sleep would be the old, fixed behaviour)"
+    if ! grep -qE "$fallback_line" "$log_file"; then
+        error "serial: MISSING 'SoftAP down: BLE advertising restored (low energy fallback)'"
+        error "  within 600 s of backgrounding — the AP never fell back to BLE. Check the"
+        error "  serial log for what kept it alive (stations re-associating, HTTP"
+        error "  activity) or what it did instead (an immediate deep sleep would mean the"
+        error "  unconditional lastActivityMs reset in shutdownSoftApSurface regressed)"
         return 1
     fi
-    success "serial: SoftAP fell back to BLE advertising"
-    if grep -qE 'SoftAP down \(SoftAP idle timeout\)' "$log_file"; then
+    success "serial: SoftAP fell back to BLE advertising (low energy fallback)"
+    if grep -qE 'SoftAP teardown armed \(SoftAP idle timeout\)' "$log_file"; then
         success "serial: fallback reason was the idle timeout"
     else
-        info "note: fallback fired for a different reason — check the 'SoftAP down (…)' line"
+        info "note: fallback fired for a different reason — check the 'SoftAP teardown armed (…)' line"
     fi
     # Foreground WITHOUT restarting (monkey does not force-stop; launchApp
     # would): the app's own fallback path should now notice the AP is gone,
@@ -645,7 +650,7 @@ _assert_serial() {
         'HTTP server started on port 80' \
         'transport .* -> wifi_ap' \
         'SoftAP stations=1' \
-        'SoftAP active: BLE torn down' \
+        'wifi active: BLE torn down \(exclusive\)' \
         '\[SAVED\] /photos/photo_'
     do
         if grep -qE "$pattern" "$log_file"; then
@@ -662,29 +667,35 @@ _assert_serial() {
     # is the ONLY evidence the join actually happened rather than the app quietly
     # falling back to the manual instructions.
     #
-    # `SoftAP active: BLE torn down` is the energy handoff: once a station has
-    # associated AND one HTTP request has been served, the firmware drops the BLE
-    # radio entirely and the journey's capture MUST have gone over POST /capture.
-    # Its presence proves the run exercised the wifi-only pipeline, not a BLE
-    # capture that happened to precede the teardown.
+    # `wifi active: BLE torn down (exclusive)` is the exclusivity invariant
+    # (exclusive-energy-modes): EVERY successful Wi-Fi bring-up deinits NimBLE
+    # in finalizeWifiBringUp — no station-associated/HTTP-served heuristic any
+    # more. Its presence proves the run exercised the High-energy (HTTP-only)
+    # pipeline: with BLE gone, the journey's capture can ONLY have been
+    # POST /capture.
 
     # Negative assertions — revert detectors. Each names a behaviour that was
     # deliberately removed and whose return would break the journey in a way the
     # UI assertions describe only vaguely.
     #
     # Honest caveat: 'BLE central gone — disconnecting Wi-Fi' still EXISTS in the
-    # firmware (it is the correct STA/hotspot path), so its absence here is a real
-    # signal about this AP run. 'SCAN_WIFI forcing AP->STA' no longer exists in the
-    # tree at all, so that one can only fire if someone reverts the beginScan()
-    # guard — it is cheap insurance, not an active check.
+    # firmware, but under exclusivity it is defensive-only (a live central cannot
+    # coexist with active Wi-Fi; it can fire only in the establishing window), so
+    # its absence here is a real signal about this AP run. 'SCAN_WIFI forcing
+    # AP->STA' no longer exists in the tree at all, and 'SoftAP active: BLE torn
+    # down' was the deleted heuristic handoff's line (station associated + HTTP
+    # served ⇒ tear BLE) — both can only fire on a revert; cheap insurance, not
+    # an active check.
     for pattern in \
         'BLE central gone — disconnecting Wi-Fi' \
-        'SCAN_WIFI forcing AP->STA'
+        'SCAN_WIFI forcing AP->STA' \
+        'SoftAP active: BLE torn down'
     do
         if grep -qE "$pattern" "$log_file"; then
             error "serial: REGRESSION — '$pattern' should no longer happen"
-            error "  the SoftAP is meant to outlive its BLE trigger and own its"
-            error "  lifetime via cfg::SOFTAP_IDLE_TIMEOUT_MS"
+            error "  the SoftAP owns its lifetime via cfg::SOFTAP_IDLE_TIMEOUT_MS, and"
+            error "  BLE teardown is unconditional at bring-up (exclusive energy modes),"
+            error "  never a station-associated/HTTP-served heuristic"
             missing=1
         else
             success "serial: absent (as intended): $pattern"

@@ -1,6 +1,10 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { expectSoftApManualFallback, requestSoftApRejoinMock } from '@/__tests__/test-support';
+import {
+  expectSoftApManualFallback,
+  makeDevice,
+  requestSoftApRejoinMock,
+} from '@/__tests__/test-support';
 import { PHOTO_CAPTURE_TIMEOUT_MS } from '@/constants/ble';
 import type { Device } from '@/types/device';
 
@@ -43,19 +47,26 @@ jest.mock(
   () => require('@/__tests__/test-support').themeTokensMock(),
 );
 
-const mockBaseDevice: Device = {
-  id: 'device-1',
-  name: 'baby',
-  short: 'baby',
-  type: 'Generic ESP32',
-  icon: 'memory',
-  transport: 'bluetooth',
-  connected: true,
-  btState: 'connected',
-  wifiState: 'connected',
-  ip: '192.168.1.42',
-  paired: true,
-};
+// Low energy (default: a BLE-added device with no explicit `energyMode` — the
+// migration default resolves 'low'): capture goes over BLE, preview is
+// structurally impossible whatever the Wi-Fi fields say.
+const mockBaseDevice: Device = makeDevice({ wifiState: 'connected', ip: '192.168.1.42' });
+
+/**
+ * High energy: HTTP-only. `btState: 'disconnected'` is the POINT — the
+ * firmware tears BLE down on every Wi-Fi bring-up (exclusivity invariant), so
+ * a High device with no BLE must still capture and preview over HTTP.
+ */
+function makeHighDevice(overrides: Partial<Device> = {}): Device {
+  return makeDevice({
+    energyMode: 'high',
+    currentTransport: 'wifi_ap',
+    ip: '192.168.4.1',
+    wifiState: 'connected',
+    btState: 'disconnected',
+    ...overrides,
+  });
+}
 
 let mockPanelDevice: Device | null = mockBaseDevice;
 jest.mock('@/contexts/DevicesContext', () => ({
@@ -130,6 +141,15 @@ jest.mock('react-native-paper', () => {
   };
 });
 
+/** Press Capture and flush the promise chain the press started. */
+async function pressCapture(): Promise<void> {
+  await act(async () => {
+    fireEvent.press(screen.getByLabelText('photos.capture'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 describe('PhotosScreen', () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -151,146 +171,103 @@ describe('PhotosScreen', () => {
     jest.useRealTimers();
   });
 
-  it('tapping capture calls ble.capturePhoto and disables the control', async () => {
-    render(<PhotosScreen />);
-    const button = screen.getByLabelText('photos.capture');
-    await act(async () => {
-      fireEvent.press(button);
-      await Promise.resolve();
+  describe('Low energy — BLE capture', () => {
+    it('tapping capture calls ble.capturePhoto and disables the control', async () => {
+      render(<PhotosScreen />);
+      await pressCapture();
+      expect(mockCapturePhoto).toHaveBeenCalledWith('device-1');
+      expect(mockPostCapture).not.toHaveBeenCalled();
+      expect(screen.getByText('photos.capturing')).toBeTruthy();
     });
-    expect(mockCapturePhoto).toHaveBeenCalledWith('device-1');
-    expect(screen.getByText('photos.capturing')).toBeTruthy();
+
+    it('onPhoto re-enables the control', async () => {
+      render(<PhotosScreen />);
+      await pressCapture();
+      await act(async () => {
+        mockPhotoHandlers?.onPhoto(42);
+      });
+      expect(screen.getByLabelText('photos.capture')).toBeTruthy();
+    });
+
+    it('timeout expiry shows captureFailed and re-enables the control', async () => {
+      render(<PhotosScreen />);
+      await pressCapture();
+      await act(async () => {
+        jest.advanceTimersByTime(PHOTO_CAPTURE_TIMEOUT_MS);
+      });
+      expect(screen.getByText('photos.captureFailed')).toBeTruthy();
+      expect(screen.getByLabelText('photos.capture')).toBeTruthy();
+    });
+
+    it('survives a Device object identity change mid-capture', async () => {
+      // `updateDevice` rebuilds the Device object on every patch, so a
+      // TRANSPORT:/PREF: token arriving during a capture used to re-run the
+      // subscription effect. Its cleanup cleared the capture timer without
+      // re-arming it, stranding capturingRef true: the spinner stayed up
+      // forever and the Capture button never came back.
+      const { rerender } = render(<PhotosScreen />);
+      await pressCapture();
+      expect(screen.getByText('photos.capturing')).toBeTruthy();
+
+      // Same device, brand-new object identity — exactly what updateDevice does.
+      mockPanelDevice = { ...mockBaseDevice, provisioningStrategy: 'scan_first' };
+      await act(async () => {
+        rerender(<PhotosScreen />);
+      });
+
+      // The pending capture is still pending, and the timeout still fires.
+      expect(screen.getByText('photos.capturing')).toBeTruthy();
+      await act(async () => {
+        jest.advanceTimersByTime(PHOTO_CAPTURE_TIMEOUT_MS);
+      });
+      expect(screen.getByText('photos.captureFailed')).toBeTruthy();
+      expect(screen.getByLabelText('photos.capture')).toBeTruthy();
+    });
+
+    it('resubscribes and drops a pending capture when the selected device changes', async () => {
+      const { rerender } = render(<PhotosScreen />);
+      await pressCapture();
+      expect(screen.getByText('photos.capturing')).toBeTruthy();
+
+      mockPanelDevice = { ...mockBaseDevice, id: 'device-2' };
+      await act(async () => {
+        rerender(<PhotosScreen />);
+      });
+
+      expect(mockSubscribePhotoEvents).toHaveBeenLastCalledWith('device-2', expect.anything());
+      expect(screen.getByLabelText('photos.capture')).toBeTruthy();
+    });
+
+    it('a known photo id points at the mode switch — viewing structurally needs High', () => {
+      // Whatever the Wi-Fi fields say (this Low device even has an ip and a
+      // green wifiState), Low ⇒ no preview: the copy names the fix (switch to
+      // High), never vague Wi-Fi advice.
+      mockLatestByDeviceId['device-1'] = 42;
+      render(<PhotosScreen />);
+      expect(screen.getByText('photos.needsHighEnergy')).toBeTruthy();
+      expect(screen.queryByText('photos.waitingForWifi')).toBeNull();
+    });
+
+    it('shows needsBle as the capture hint when BLE is down', () => {
+      mockPanelDevice = { ...mockBaseDevice, btState: 'disconnected' };
+      render(<PhotosScreen />);
+      expect(screen.getByLabelText('photos.capture').props.disabled).toBe(true);
+      expect(screen.getByText('photos.needsBle')).toBeTruthy();
+    });
+
+    it('shows empty when no identifier is known', () => {
+      render(<PhotosScreen />);
+      expect(screen.getByText('photos.empty')).toBeTruthy();
+    });
   });
 
-  it('onPhoto re-enables the control', async () => {
-    render(<PhotosScreen />);
-    await act(async () => {
-      fireEvent.press(screen.getByLabelText('photos.capture'));
-      await Promise.resolve();
-    });
-    await act(async () => {
-      mockPhotoHandlers?.onPhoto(42);
-    });
-    expect(screen.getByLabelText('photos.capture')).toBeTruthy();
-  });
-
-  it('timeout expiry shows captureFailed and re-enables the control', async () => {
-    render(<PhotosScreen />);
-    await act(async () => {
-      fireEvent.press(screen.getByLabelText('photos.capture'));
-      await Promise.resolve();
-    });
-    await act(async () => {
-      jest.advanceTimersByTime(PHOTO_CAPTURE_TIMEOUT_MS);
-    });
-    expect(screen.getByText('photos.captureFailed')).toBeTruthy();
-    expect(screen.getByLabelText('photos.capture')).toBeTruthy();
-  });
-
-  it('survives a Device object identity change mid-capture', async () => {
-    // `updateDevice` rebuilds the Device object on every patch, so a
-    // TRANSPORT:/PREF: token or an HTTP status sync arriving during a capture
-    // used to re-run the subscription effect. Its cleanup cleared the capture
-    // timer without re-arming it, stranding capturingRef true: the spinner
-    // stayed up forever and the Capture button never came back.
-    const { rerender } = render(<PhotosScreen />);
-    await act(async () => {
-      fireEvent.press(screen.getByLabelText('photos.capture'));
-      await Promise.resolve();
-    });
-    expect(screen.getByText('photos.capturing')).toBeTruthy();
-
-    // Same device, brand-new object identity — exactly what updateDevice does.
-    mockPanelDevice = { ...mockBaseDevice, provisioningStrategy: 'scan_first' };
-    await act(async () => {
-      rerender(<PhotosScreen />);
-    });
-
-    // The pending capture is still pending, and the timeout still fires.
-    expect(screen.getByText('photos.capturing')).toBeTruthy();
-    await act(async () => {
-      jest.advanceTimersByTime(PHOTO_CAPTURE_TIMEOUT_MS);
-    });
-    expect(screen.getByText('photos.captureFailed')).toBeTruthy();
-    expect(screen.getByLabelText('photos.capture')).toBeTruthy();
-  });
-
-  it('resubscribes and drops a pending capture when the selected device changes', async () => {
-    const { rerender } = render(<PhotosScreen />);
-    await act(async () => {
-      fireEvent.press(screen.getByLabelText('photos.capture'));
-      await Promise.resolve();
-    });
-    expect(screen.getByText('photos.capturing')).toBeTruthy();
-
-    mockPanelDevice = { ...mockBaseDevice, id: 'device-2' };
-    await act(async () => {
-      rerender(<PhotosScreen />);
-    });
-
-    expect(mockSubscribePhotoEvents).toHaveBeenLastCalledWith('device-2', expect.anything());
-    expect(screen.getByLabelText('photos.capture')).toBeTruthy();
-  });
-
-  it('shows needsWifi when an id is known but preview is unreachable', () => {
-    mockLatestByDeviceId['device-1'] = 42;
-    mockPanelDevice = {
-      ...mockBaseDevice,
-      ip: undefined,
-      wifiState: 'disconnected',
-    };
-    render(<PhotosScreen />);
-    expect(screen.getByText('photos.needsWifi')).toBeTruthy();
-    expect(screen.getByLabelText('photos.capture')).toBeTruthy();
-  });
-
-  it('shows the transient re-join state instead of needsWifi', () => {
-    // A re-join is the app reattaching to a SoftAP the OS tore down while we were
-    // backgrounded. Letting it read as `needsWifi` tells the user to go and
-    // configure Wi-Fi on a device that is working and about to be reachable again.
-    mockLatestByDeviceId['device-1'] = 42;
-    mockPanelDevice = {
-      ...mockBaseDevice,
-      ip: undefined,
-      wifiState: 'disconnected',
-      apJoinState: 'rejoining',
-    };
-    render(<PhotosScreen />);
-    expect(screen.getByText('wifi.rejoiningHotspot')).toBeTruthy();
-    expect(screen.queryByText('photos.needsWifi')).toBeNull();
-  });
-
-  it('shows empty when no identifier is known', () => {
-    render(<PhotosScreen />);
-    expect(screen.getByText('photos.empty')).toBeTruthy();
-  });
-
-  describe('HTTP capture on wifi_ap', () => {
-    // Reachable over HTTP: currentTransport wifi_ap + ip + wifiState connected
-    // — deliberately with btState 'disconnected', since the whole point of the
-    // energy model is that BLE may legitimately be gone by the time this is
-    // true (the firmware tears it down once the app is provably joined).
-    function makeApDevice(overrides: Partial<Device> = {}): Device {
-      return {
-        ...mockBaseDevice,
-        currentTransport: 'wifi_ap',
-        ip: '192.168.4.1',
-        wifiState: 'connected',
-        btState: 'disconnected',
-        ...overrides,
-      };
-    }
-
-    it('captures over HTTP — not BLE — even though BLE is disconnected', async () => {
-      mockPanelDevice = makeApDevice();
+  describe('High energy — HTTP capture + preview', () => {
+    it('captures over HTTP — never BLE — even though BLE is disconnected', async () => {
+      mockPanelDevice = makeHighDevice();
       mockPostCapture.mockResolvedValue({ kind: 'captured', id: 7 });
       render(<PhotosScreen />);
 
-      await act(async () => {
-        fireEvent.press(screen.getByLabelText('photos.capture'));
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await pressCapture();
 
       expect(mockPostCapture).toHaveBeenCalledWith(
         'http://192.168.4.1',
@@ -302,19 +279,23 @@ describe('PhotosScreen', () => {
       expect(screen.getByLabelText('photos.capture')).toBeTruthy();
     });
 
+    it('never mounts the BLE photo subscription — the result is the HTTP response', () => {
+      // Even with a live BLE link this would be wrong (two racing capture-result
+      // deliveries) — and in High there IS no BLE by contract anyway.
+      mockPanelDevice = makeHighDevice({ btState: 'connected' });
+      render(<PhotosScreen />);
+      expect(mockSubscribePhotoEvents).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['in_progress (409)', { kind: 'in_progress' }],
       ['failed (503)', { kind: 'failed' }],
     ])('shows captureFailed on a %s outcome', async (_label, outcome) => {
-      mockPanelDevice = makeApDevice();
+      mockPanelDevice = makeHighDevice();
       mockPostCapture.mockResolvedValue(outcome);
       render(<PhotosScreen />);
 
-      await act(async () => {
-        fireEvent.press(screen.getByLabelText('photos.capture'));
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await pressCapture();
 
       expect(mockSetLatestPhotoId).not.toHaveBeenCalled();
       expect(screen.getByText('photos.captureFailed')).toBeTruthy();
@@ -322,15 +303,11 @@ describe('PhotosScreen', () => {
     });
 
     it('shows captureFailed when postCapture rejects (network error)', async () => {
-      mockPanelDevice = makeApDevice();
+      mockPanelDevice = makeHighDevice();
       mockPostCapture.mockRejectedValue(new Error('unreachable'));
       render(<PhotosScreen />);
 
-      await act(async () => {
-        fireEvent.press(screen.getByLabelText('photos.capture'));
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await pressCapture();
 
       expect(screen.getByText('photos.captureFailed')).toBeTruthy();
       expect(screen.getByLabelText('photos.capture')).toBeTruthy();
@@ -340,7 +317,7 @@ describe('PhotosScreen', () => {
       // Regression guard: PHOTO_CAPTURE_TIMEOUT_MS / captureTimerRef belong to
       // the async PHOTO:<id> BLE wait, which does not exist on this path —
       // postCapture's own promise is the only thing `onCapture` awaits.
-      mockPanelDevice = makeApDevice();
+      mockPanelDevice = makeHighDevice();
       let resolveCapture: (outcome: { kind: 'captured'; id: number }) => void = () => undefined;
       mockPostCapture.mockReturnValue(
         new Promise((resolve) => {
@@ -370,22 +347,38 @@ describe('PhotosScreen', () => {
       expect(screen.queryByText('photos.captureFailed')).toBeNull();
     });
 
-    it('disables capture while on wifi_ap but not yet reachable, and hides the BLE hint', () => {
-      mockPanelDevice = makeApDevice({ ip: undefined, wifiState: 'disconnected' });
+    it('disables capture while unreachable and hints waitingForWifi, not the BLE copy', () => {
+      mockPanelDevice = makeHighDevice({ ip: undefined, wifiState: 'disconnected' });
       render(<PhotosScreen />);
 
-      const button = screen.getByLabelText('photos.capture');
-      expect(button.props.disabled).toBe(true);
+      expect(screen.getByLabelText('photos.capture').props.disabled).toBe(true);
+      expect(screen.getByText('photos.waitingForWifi')).toBeTruthy();
       expect(screen.queryByText('photos.needsBle')).toBeNull();
     });
 
-    it('shows the hotspot-specific needsWifi copy in the preview card', () => {
+    it('shows waitingForWifi in the preview card while unreachable with a known id', () => {
       mockLatestByDeviceId['device-1'] = 42;
-      mockPanelDevice = makeApDevice({ ip: undefined, wifiState: 'disconnected' });
+      mockPanelDevice = makeHighDevice({ ip: undefined, wifiState: 'disconnected' });
       render(<PhotosScreen />);
 
-      expect(screen.getByText('photos.needsWifiAp')).toBeTruthy();
-      expect(screen.queryByText('photos.needsWifi')).toBeNull();
+      // Twice on purpose: once as the preview state, once as the capture hint.
+      expect(screen.getAllByText('photos.waitingForWifi').length).toBeGreaterThan(0);
+      expect(screen.queryByText('photos.needsHighEnergy')).toBeNull();
+    });
+
+    it('shows the transient re-join state instead of waitingForWifi', () => {
+      // A re-join is the app reattaching to a SoftAP the OS tore down while we
+      // were backgrounded. It is transient and self-healing, so it must not
+      // read as "waiting on the device" (or worse, as a mode problem).
+      mockLatestByDeviceId['device-1'] = 42;
+      mockPanelDevice = makeHighDevice({
+        ip: undefined,
+        wifiState: 'disconnected',
+        apJoinState: 'rejoining',
+      });
+      render(<PhotosScreen />);
+      expect(screen.getByText('wifi.rejoiningHotspot')).toBeTruthy();
+      expect(screen.queryByText('photos.needsHighEnergy')).toBeNull();
     });
   });
 
@@ -397,11 +390,7 @@ describe('PhotosScreen', () => {
     it.each(['manual', 'unsupported'] as const)(
       'shows the credentials + instructions + retry when apJoinState is %s on wifi_ap',
       (apJoinState) => {
-        mockPanelDevice = {
-          ...mockBaseDevice,
-          currentTransport: 'wifi_ap',
-          apJoinState,
-        };
+        mockPanelDevice = { ...mockBaseDevice, currentTransport: 'wifi_ap', apJoinState };
         render(<PhotosScreen />);
 
         expect(screen.getByText('photos.hotspotJoinTitle')).toBeTruthy();

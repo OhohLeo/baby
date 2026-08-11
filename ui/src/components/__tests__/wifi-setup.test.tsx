@@ -1,6 +1,10 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { expectSoftApManualFallback, requestSoftApRejoinMock } from '@/__tests__/test-support';
+import {
+  expectSoftApManualFallback,
+  makeDevice as makeBaseDevice,
+  requestSoftApRejoinMock,
+} from '@/__tests__/test-support';
 import type { Device } from '@/types/device';
 
 import WifiSetup from '@/components/WifiSetup';
@@ -103,20 +107,7 @@ jest.mock('react-native-paper', () => {
 const AP_IP = '192.168.4.1';
 
 function makeDevice(overrides: Partial<Device> = {}): Device {
-  return {
-    id: 'device-1',
-    name: 'baby',
-    short: 'baby',
-    type: 'Generic ESP32',
-    icon: 'memory',
-    transport: 'bluetooth',
-    connected: true,
-    btState: 'connected',
-    wifiState: 'disconnected',
-    paired: true,
-    currentTransport: 'idle',
-    ...overrides,
-  };
+  return makeBaseDevice({ currentTransport: 'idle', ...overrides });
 }
 
 /** Settle whatever promise chain the last interaction started. */
@@ -163,6 +154,15 @@ beforeEach(() => {
   mockFetchHealth.mockResolvedValue(true);
 });
 
+describe('WifiSetup — energy mode copy', () => {
+  it('says up front that provisioning switches the device to High energy', async () => {
+    // exclusive-energy-modes: "Set up Wi-Fi" IS a Low→High switch on success —
+    // the notice is the transparency the feature is about.
+    await renderScanned(makeDevice());
+    expect(screen.getByText('wifi.switchesToHigh')).toBeTruthy();
+  });
+});
+
 describe('WifiSetup — SoftAP hand-off', () => {
   it('writes START_AP and leaves the health probe to useSoftApJoin', async () => {
     // The probe moved to a hook mounted at AppShell level; probing here as well
@@ -173,6 +173,18 @@ describe('WifiSetup — SoftAP hand-off', () => {
     expect(mockStartAccessPoint).toHaveBeenCalledWith('device-1');
     expect(mockFetchHealth).not.toHaveBeenCalled();
     expect(mockFetchStatus).not.toHaveBeenCalled();
+  });
+
+  it('does NOT flip High on WIFI_READY — the AP path waits for proven reachability', async () => {
+    // `useSoftApJoin` owns the flip (health OK ⇒ energyModeHighUpdate); doing
+    // it here would tear the manual-join UX down while the user can still
+    // need it, and would clear the BLE paint before the AP is proven.
+    await reachSoftApPhase(makeDevice({ apJoinState: 'joining' }));
+
+    expect(mockUpdateDevice).not.toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ energyMode: 'high' }),
+    );
   });
 
   it('shows the joining copy while the automatic join is in flight', async () => {
@@ -206,7 +218,7 @@ describe('WifiSetup — SoftAP hand-off', () => {
   });
 });
 
-describe('WifiSetup — Station path is unchanged', () => {
+describe('WifiSetup — Station path', () => {
   it('still probes health itself after a CONNECT succeeds', async () => {
     // STA has no human step and no separate join session, so the probe stays here.
     await renderScanned(makeDevice());
@@ -217,5 +229,28 @@ describe('WifiSetup — Station path is unchanged', () => {
 
     expect(mockFetchHealth).toHaveBeenCalledWith('http://192.168.1.42', expect.anything());
     expect(mockFetchStatus).toHaveBeenCalledWith('http://192.168.1.42', expect.anything());
+  });
+
+  it('flips High energy in the WIFI_READY patch — BLE paint drops in the same update', async () => {
+    // exclusive-energy-modes: STA success IS the switch to High, and the
+    // firmware tears BLE down on every Wi-Fi bring-up, so `energyModeHighUpdate`
+    // rides with `connectedDeviceUpdate` in one patch (no intermediate state
+    // where the device is on Wi-Fi but still painted BLE-connected).
+    await renderScanned(makeDevice());
+    await act(async () => {
+      mockHandlers?.onReady('192.168.1.42');
+    });
+    await settle();
+
+    expect(mockUpdateDevice).toHaveBeenCalledWith('device-1', {
+      ip: '192.168.1.42',
+      connected: true,
+      wifiState: 'connected',
+      currentTransport: 'wifi_sta',
+      energyMode: 'high',
+      energySwitch: undefined,
+      btState: 'disconnected',
+      paired: false,
+    });
   });
 });

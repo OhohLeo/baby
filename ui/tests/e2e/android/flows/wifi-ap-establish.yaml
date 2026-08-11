@@ -1,8 +1,14 @@
-# Wi-Fi SoftAP: establish the device IP, and join it (part 1 of 2).
+# Wi-Fi SoftAP: switch to High energy and establish the device IP (part 1 of 2).
 #
-# Connects to the real ESP32-S3 over BLE, asks it to raise its SoftAP, approves
-# the platform's local-network consent dialog if it appears, and asserts the app
-# learned the IP from the `WIFI_READY:<ip>` Status token.
+# exclusive-energy-modes: the hotspot is no longer raised from WifiSetup's
+# "Use device hotspot" CTA — High energy is a MODE the user selects in the
+# Settings Energy picker, and on Android the High switch prefers the device
+# hotspot (SoftAP) path. This flow connects to the real ESP32-S3 over BLE,
+# drives the picker to High, approves the platform's local-network consent
+# dialog if it appears, and asserts the app learned the IP from the
+# `WIFI_READY:<ip>` Status token. Once the app proves reachability over the AP
+# the firmware has ALREADY torn BLE down (`wifi active: BLE torn down
+# (exclusive)` in this run's serial capture — asserted by tests.sh, not here).
 #
 # Tagged `wifi-ap` because this flow is HALF a journey: it deliberately leaves
 # the app in the foreground, joined to the device's AP, for
@@ -28,11 +34,13 @@
 #   "Devices"                  - NavRail button that opens the sheet
 #   "Bluetooth"                - discovery segment tab (common.bluetooth)
 #   "baby"                     - the device's BLE advertising name
-#   "Connected · baby"         - devicesSheet.connectedMessage
-#   "Set up Wi-Fi"             - wifi.setUp, the WifiSetup section header
-#   "Use device hotspot"       - wifi.useHotspot, the SoftAP CTA
-#   "Starting device hotspot…" - wifi.startingHotspot (note: real ellipsis)
-#   "IP address"               - wifi.ipAddress
+#   "Set up Wi-Fi"             - wifi.setUp; used only as the BLE-connected
+#                                sentinel (it mounts once btState is connected
+#                                on a Low device with idle transport)
+#   "Energy mode"              - settings.energyMode, the picker's SectionLabel
+#   "High energy"              - settings.energyHigh, the segment driven here
+#   "Device hotspot failed"    - settings.hotspotFailedTitle (retry dialog)
+#   "Retry hotspot"            - settings.retryHotspot
 # Do NOT use clearState — it wipes the per-app locale pin set by tests.sh.
 appId: com.anonymous.ui
 tags:
@@ -82,63 +90,77 @@ tags:
 - tapOn: 'Add'
 - tapOn: 'Close devices'
 
-# --- Raise the SoftAP -------------------------------------------------------
-# WifiSetup mounts only once btState is 'connected' AND the device reports
-# transport idle/ble. Budget for the whole GATT bring-up: connect, service
-# discovery, Status CCCD subscribe, LINK_READY.
-#
-# Note: "Connected · baby" is NOT asserted — devicesSheet.connectedMessage goes
-# to the notification store, not to durable on-screen text.
+# --- Drive the Energy mode picker to High ------------------------------------
+# A BLE-added device starts Low. WifiSetup mounting is the BLE-connected
+# sentinel (it needs btState 'connected' + transport idle/ble), and the picker's
+# canEdit gate needs the same link — so wait for the section before tapping.
+# Budget covers the whole GATT bring-up: connect, service discovery, Status
+# CCCD subscribe, LINK_READY.
 - extendedWaitUntil:
     visible: 'Set up Wi-Fi'
     timeout: 60000
-# The hotspot CTA is gated on phase 'selecting'|'failed' — i.e. it only appears
-# after WifiSetup's automatic one-shot SCAN_WIFI has returned NETWORKS:, which
-# is a real Wi-Fi scan on the device plus the triple NETWORKS notify burst.
 - extendedWaitUntil:
-    visible: 'Use device hotspot'
-    timeout: 90000
-# Wait for the scan to actually FINISH before asking for the hotspot. The CTA
-# becomes visible as soon as the phase allows it, but the device serialises
-# radio work: queueWifiOp refuses START_AP while the SCAN_WIFI it triggered is
-# still in flight, and the firmware answers WIFI_FAILED with no retry. Observed
-# on the serial log as `START_AP command` immediately followed by
+    visible: 'Energy mode'
+    timeout: 15000
+- extendedWaitUntil:
+    visible: 'High energy'
+    timeout: 15000
+# Wait for WifiSetup's automatic one-shot SCAN_WIFI to actually FINISH before
+# asking for High. The device serialises radio work: queueWifiOp refuses the
+# START_AP that the High switch writes while the SCAN_WIFI it triggered is
+# still in flight, and the firmware answers WIFI_FAILED with no retry.
+# Observed on the serial log as `START_AP command` immediately followed by
 # `BLE notify: WIFI_FAILED`, with no `START_AP executing` in between.
 - extendedWaitUntil:
     notVisible: 'Scanning for nearby networks…'
     timeout: 90000
-- tapOn: 'Use device hotspot'
-# Deliberately not asserting 'Starting device hotspot…': SoftAP bring-up is
-# synchronous in the firmware, so that phase can be over within a frame.
+# Android High is SoftAP-priority: this single tap runs subscribe → START_AP →
+# WIFI_READY:<ip> → the always-mounted useSoftApJoin performs the in-app join.
+- tapOn: 'High energy'
+# Deliberately not asserting 'Switching to High energy…': the optimistic row
+# appears within a frame of the tap and can be gone again before Maestro polls.
 
 # --- Approve the platform's local-network consent dialog ---------------------
 # This MUST come before the IP assertion below, not after it. In the default
-# in-app join mode the app calls requestNetwork as soon as TRANSPORT:wifi_ap
-# lands — milliseconds after the WIFI_READY:<ip> that the IP assertion waits on.
-# Android then draws its consent dialog OVER the app, and a dialog on top is
-# enough to keep '192\.168\.4\.1' out of the view hierarchy Maestro polls, so
-# asserting the IP first would time out with a completely misleading symptom.
+# in-app join mode the app calls requestNetwork as soon as the WIFI_READY:<ip>
+# patch lands (connectedDeviceUpdate arms useSoftApJoin). Android then draws
+# its consent dialog OVER the app, and a dialog on top is enough to keep
+# '192\.168\.4\.1' out of the view hierarchy Maestro polls, so asserting the
+# IP first would time out with a completely misleading symptom.
 #
 # Every tap inside is conditional, so this is a no-op under WIFI_AP_JOIN=adb
 # (nothing requests a network, no dialog ever appears) and on any run where the
 # AP was already approved for this app.
 - runFlow: wifi-ap-dialog.yaml
 
+# --- Bounded retry through the app's own failure surface ----------------------
+# A failed High switch is never silent: it lands as the "Device hotspot failed"
+# dialog (Retry hotspot / Use home Wi-Fi / Cancel). The one legitimate cause on
+# this bench is the radio-serialisation refusal documented above losing a race
+# the scan-finish wait did not cover. Retry ONCE through the app's own
+# affordance — same conditional style as wifi-ap-dialog.yaml; a second failure
+# is a real failure and the IP assertion below reports it.
+- runFlow:
+    when:
+      visible: 'Device hotspot failed'
+    commands:
+      - tapOn: 'Retry hotspot'
+      - runFlow: wifi-ap-dialog.yaml
+
 # --- The IP is established --------------------------------------------------
 # Device side: START_AP -> CONNECTED:AP -> WIFI_READY:<ip> -> TRANSPORT:wifi_ap,
-# all in one loop() tick.
+# all in one loop() tick — then `wifi active: BLE torn down (exclusive)`.
 #
-# Do NOT assert on anything inside WifiSetup here (the credentials card, the
-# "Join the device hotspot…" hint, the "IP address" row). `handleReady` passes
-# omitTransport for SoftAP so WifiSetup *would* stay mounted — but the
-# TRANSPORT:wifi_ap notify lands milliseconds later on a different subscription
-# (useDeviceBleSession -> applyBleV2StatusToken), which sets currentTransport
-# and makes deviceNeedsWifiProvisioning false, so SettingsScreen unmounts the
-# whole section. Those strings are on screen for a few frames at most.
+# Do NOT assert on anything inside WifiSetup here: the TRANSPORT:wifi_ap notify
+# lands milliseconds after WIFI_READY on the session subscription
+# (useDeviceBleSession -> applyBleV2StatusToken), and once useSoftApJoin proves
+# reachability it applies energyModeHighUpdate() — deviceNeedsWifiProvisioning
+# flips false and SettingsScreen unmounts the whole section. Those strings are
+# on screen for a few frames at most.
 #
 # The durable witness is the IP on the DeviceCard, which renders `device.ip` as
-# soon as handleReady applies connectedDeviceUpdate. Text selectors are regex —
-# the dots are escaped.
+# soon as connectedDeviceUpdate applies. Text selectors are regex — the dots
+# are escaped.
 - extendedWaitUntil:
     visible: '192\.168\.4\.1'
     timeout: 60000
