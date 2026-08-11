@@ -1,16 +1,17 @@
 # Settings Energy mode picker (exclusive-energy-modes).
-# Soft assertion in the settings-wifi-provisioning.yaml style: with a device
-# remembered and selected, Settings renders the Energy mode section with BOTH
-# segments. Rendering only — no switch is driven here (that is the hardware
-# `wifi-ap` journey's job); the picker renders whenever a device is selected,
-# whatever its reachability (canEdit only disables the segments).
+# State-conditional: the picker renders only when a device is selected, and a
+# stateless bench (fresh install) legitimately has none — so this flow asserts
+# the CORRECT rendering for whichever state the bench is in:
+#   - no device remembered  → the empty-state card copy is visible and the
+#     Energy mode section is absent;
+#   - device remembered     → the Energy mode section renders BOTH segments.
+# Rendering only — no switch is driven here (that is the hardware `wifi-ap`
+# journey's job, which also owns the hard end-to-end assertions after it adds
+# a real device).
 #
 # Untagged: runs in the plain `./tests.sh e2e android` suite, no hardware
 # journey required. Selectors are English accessibilityLabels/text from
-# src/i18n/translations/en.ts (tests.sh pins the app locale to English):
-#   "Energy mode"  - settings.energyMode, the section label
-#   "Low energy"   - settings.energyLow segment
-#   "High energy"  - settings.energyHigh segment
+# src/i18n/translations/en.ts (tests.sh pins the app locale to English).
 # Do NOT use clearState — it wipes the per-app locale pin set by tests.sh.
 appId: com.anonymous.ui
 ---
@@ -20,8 +21,25 @@ appId: com.anonymous.ui
     timeout: 15000
 - tapOn: 'Settings'
 - extendedWaitUntil:
-    visible: 'Energy mode'
+    visible: 'Selected device'
     timeout: 15000
-- assertVisible: 'Energy mode'
-- assertVisible: 'Low energy'
-- assertVisible: 'High energy'
+
+# Stateless bench: no device → empty-state copy, and no Energy mode section.
+- runFlow:
+    when:
+      visible: 'No device selected'
+    commands:
+      - assertVisible: 'Open Devices from the sidebar to add or select equipment.'
+      - assertNotVisible: 'Energy mode'
+
+# Device remembered: the picker renders with both segments.
+- runFlow:
+    when:
+      notVisible: 'No device selected'
+    commands:
+      - extendedWaitUntil:
+          visible: 'Energy mode'
+          timeout: 15000
+      - assertVisible: 'Energy mode'
+      - assertVisible: 'Low energy'
+      - assertVisible: 'High energy'

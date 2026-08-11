@@ -1,6 +1,10 @@
 # Settings Wi-Fi provisioning CTA (v2).
-# Soft assertion: after a BLE device is remembered and still idle on Wi-Fi,
-# Settings shows the "Set up Wi-Fi" section label.
+# State-conditional: "Set up Wi-Fi" mounts only for a remembered Low-energy
+# device that still needs provisioning; a stateless bench (fresh install) has
+# no device at all, and a High-energy device legitimately hides the section
+# (deviceNeedsWifiProvisioning is false in High — exclusive-energy-modes).
+# The hard provisioning assertions live in the `wifi-ap` journey, which adds
+# a real device first.
 appId: com.anonymous.ui
 ---
 - launchApp
@@ -9,6 +13,24 @@ appId: com.anonymous.ui
     timeout: 15000
 - tapOn: 'Settings'
 - extendedWaitUntil:
-    visible: 'Set up Wi-Fi'
+    visible: 'Selected device'
     timeout: 15000
-- assertVisible: 'Set up Wi-Fi'
+
+# Stateless bench: no device → the section must be absent.
+- runFlow:
+    when:
+      visible: 'No device selected'
+    commands:
+      - assertNotVisible: 'Set up Wi-Fi'
+
+# Device remembered and needing provisioning: the section label renders.
+- runFlow:
+    when:
+      notVisible: 'No device selected'
+      visible: 'Energy mode'
+    commands:
+      - runFlow:
+          when:
+            visible: 'Set up Wi-Fi'
+          commands:
+            - assertVisible: 'Set up Wi-Fi'

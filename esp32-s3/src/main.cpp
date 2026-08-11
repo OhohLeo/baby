@@ -1723,6 +1723,67 @@ void setup() {
 }
 
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+// Shared long-press action, also reachable from the serial bench escape
+// below: open/renew the BLE advertising window, or — when a Wi-Fi transport
+// is active — force Low energy through the same internal path as
+// `POST /transport {"ble"}` (exclusivity invariant: a bare
+// startAdvertising() would no-op against a deinit'd stack and leave a mixed
+// state). Safe from loopTask only — the same context the HTTP handler calls
+// it from; the NimBLE host task must not queue Wi-Fi work directly.
+static void openBleWindowOrForceLow(const char* origin) {
+    if (isWifiTransport(s_activeTransport)) {
+        LOG_INFO(TAG_SYS, "%s: forcing Low energy (BLE) from %s", origin, activeTransportKind());
+        const httpServer::TransportSwitchOutcome outcome = handleTransportSwitchRequest("ble");
+        if (outcome != httpServer::TransportSwitchOutcome::Switching) {
+            // Busy (capture/upload/switch in flight) — rejected without
+            // aborting the in-flight work, same contract as HTTP/BLE.
+            LOG_WARNING(TAG_SYS, "%s: switch to BLE rejected (outcome=%d)", origin,
+                        static_cast<int>(outcome));
+        }
+    } else if (bleConnectivity::isAdvertising()) {
+        LOG_INFO(TAG_BLE, "%s: BLE already advertising, nothing to do", origin);
+    } else {
+        LOG_INFO(TAG_BLE, "%s: starting BLE advertising", origin);
+        bleConnectivity::startAdvertising();
+        rgbLed::onBleAdvertisingStart();  // LED → advertising blink (§4.5.3)
+    }
+    // Re-anchor the window so the user gets a full budget from this press.
+    // Only meaningful in LongPressWindow mode; the ColdBoot / PhotoWake
+    // idle timeout is longer and must not be shortened by a long press.
+    if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
+        s_modeStartMs = millis();
+    }
+}
+
+// Bench escape: a `BLE_WINDOW` line on the USB serial acts exactly like a
+// physical long press. Host-driven e2e (bleak / tests.sh) needs the device
+// advertising without an operator: a DTR/RTS toggle resets even a
+// deep-sleeping board into cold boot (which stays awake for IDLE_TIMEOUT_MS
+// but never advertises on its own), and this token then opens the window.
+// Line-oriented, bounded buffer, unknown lines discarded silently — the
+// port also carries humans typing and log followers.
+static void handleSerialBenchWake() {
+    static char buf[16];
+    static size_t len = 0;
+    while (Serial.available() > 0) {
+        const char c = static_cast<char>(Serial.read());
+        if (c == '\n' || c == '\r') {
+            buf[len] = '\0';
+            const bool match = strcmp(buf, "BLE_WINDOW") == 0;
+            len = 0;
+            if (match) {
+                LOG_INFO(TAG_SYS, "Serial bench wake: BLE_WINDOW received");
+                openBleWindowOrForceLow("Serial bench wake");
+                lastActivityMs = millis();
+            }
+        } else if (len < sizeof(buf) - 1) {
+            buf[len++] = c;
+        } else {
+            len = 0;  // overlong line: discard until the next terminator
+        }
+    }
+}
+
 // Serve the button while the device is awake. EXT1 only fires from deep sleep,
 // so without this the button is dead for the whole IDLE_TIMEOUT_MS window that
 // follows every wake — press #1 works, presses #2..n do nothing until the
@@ -1758,40 +1819,7 @@ void handleButtonWhileAwake() {
     }
 
     if (phase == buttonPress::PressPhase::Long) {
-        if (isWifiTransport(s_activeTransport)) {
-            // Exclusivity invariant: Wi-Fi active means BLE is torn down, so
-            // a bare startAdvertising() would both no-op (stack deinit'd) and
-            // leave a mixed state. Route through the SAME internal path as
-            // `POST /transport {"ble"}` so the established machinery runs:
-            // for a SoftAP with no central that is the graceful surface
-            // teardown (s_pendingApStop → shutdownSoftApSurface restores
-            // advertising); otherwise PendingSwitch::BleWaiting tears Wi-Fi
-            // down, re-inits BLE and runs the bounded LINK_READY ladder.
-            // Safe from here: this runs on loopTask (button poll in loop()),
-            // the same context the HTTP handler calls it from — only the
-            // NimBLE host task is forbidden to queue Wi-Fi work directly.
-            LOG_INFO(TAG_SYS, "Long press: forcing Low energy (BLE) from %s",
-                     activeTransportKind());
-            const httpServer::TransportSwitchOutcome outcome = handleTransportSwitchRequest("ble");
-            if (outcome != httpServer::TransportSwitchOutcome::Switching) {
-                // Busy (capture/upload/switch in flight) — rejected without
-                // aborting the in-flight work, same contract as HTTP/BLE.
-                LOG_WARNING(TAG_SYS, "Long press: switch to BLE rejected (outcome=%d)",
-                            static_cast<int>(outcome));
-            }
-        } else if (bleConnectivity::isAdvertising()) {
-            LOG_INFO(TAG_BLE, "Long press: BLE already advertising, nothing to do");
-        } else {
-            LOG_INFO(TAG_BLE, "Long press: starting BLE advertising");
-            bleConnectivity::startAdvertising();
-            rgbLed::onBleAdvertisingStart();  // LED → advertising blink (§4.5.3)
-        }
-        // Re-anchor the window so the user gets a full budget from this press.
-        // Only meaningful in LongPressWindow mode; the ColdBoot / PhotoWake
-        // idle timeout is longer and must not be shortened by a long press.
-        if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
-            s_modeStartMs = millis();
-        }
+        openBleWindowOrForceLow("Long press");
     } else {
         LOG_INFO(TAG_SYS, "Short press: capturing photo");
         (void)requestCapture(/*waitForDone=*/false);
@@ -1859,6 +1887,7 @@ void loop() {
     rgbLed::tick();  // pump non-blocking animations (advertising blink /
                      // command-flash auto-revert) — esp32_spec.md §4.3 / §4.4
     handleButtonWhileAwake();
+    handleSerialBenchWake();  // `BLE_WINDOW` over USB serial == long press
     httpServer::handleClient();
     // BLE central left → drop Wi-Fi before processing a queued CONNECT that
     // belonged to the departed session.

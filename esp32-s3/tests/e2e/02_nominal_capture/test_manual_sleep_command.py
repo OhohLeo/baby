@@ -53,7 +53,7 @@ async def test_manual_sleep_command(real_ble_device, status_collector):
 
             # Optional link sanity ping before the destructive command.
             await client.write_gatt_char(CHAR_COMMAND, PAYLOAD_PING)
-            pong = await status_collector.wait_for_next()
+            pong = await status_collector.wait_for_token((PAYLOAD_PONG,))
             assert pong == PAYLOAD_PONG, (
                 f"Expected '{PAYLOAD_PONG}' after PING, got '{pong}'"
             )
@@ -64,7 +64,7 @@ async def test_manual_sleep_command(real_ble_device, status_collector):
 
             # GOING_TO_SLEEP must arrive within the notice window.
             notice = await asyncio.wait_for(
-                status_collector.wait_for_next(timeout=_NOTICE_TIMEOUT_S),
+                status_collector.wait_for_token((PAYLOAD_GOING_TO_SLEEP,), timeout=_NOTICE_TIMEOUT_S),
                 timeout=_NOTICE_TIMEOUT_S,
             )
             assert notice == PAYLOAD_GOING_TO_SLEEP, (

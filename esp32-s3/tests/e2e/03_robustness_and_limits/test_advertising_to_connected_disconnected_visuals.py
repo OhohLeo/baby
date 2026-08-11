@@ -82,7 +82,7 @@ async def test_advertising_to_connected_disconnected_visuals(
             #    white flash), but the visual is not captured here — see module
             #    docstring.
             await client.write_gatt_char(CHAR_COMMAND, PAYLOAD_PING)
-            pong = await status_collector.wait_for_next()
+            pong = await status_collector.wait_for_token((PAYLOAD_PONG,))
             assert pong == PAYLOAD_PONG, (
                 f"Expected '{PAYLOAD_PONG}' after PING, got '{pong}'"
             )

@@ -107,6 +107,17 @@ e2e_android() {
     if [[ "$TEST_FILTER" == "wifi-ap" ]]; then
         e2e_android_wifi_ap "$flows_dir" || code=$?
     else
+        # bluetooth-permission.yaml asserts the PermissionBanner, which only
+        # renders while the runtime permissions are NOT granted. Grants persist
+        # across `adb install -r`, so revoke them for a deterministic state
+        # (revoking kills the app process — flows launchApp anyway). The
+        # wifi-ap path is excluded: it needs the grants and pre-grants its own.
+        for perm in android.permission.BLUETOOTH_SCAN \
+                    android.permission.BLUETOOTH_CONNECT \
+                    android.permission.ACCESS_FINE_LOCATION \
+                    android.permission.NEARBY_WIFI_DEVICES; do
+            adb shell pm revoke "$app_id" "$perm" >/dev/null 2>&1 || true
+        done
         # The `wifi-ap` flows need real hardware (an ESP32 in AP mode) and a
         # phone joined to its hotspot; the sub-flows are also half-journeys that
         # only compose via wifi-ap-journey.yaml. Running any of them here fails.

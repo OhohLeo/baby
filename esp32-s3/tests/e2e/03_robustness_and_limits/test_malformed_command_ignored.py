@@ -65,7 +65,7 @@ async def test_malformed_command_ignored(real_ble_device, status_collector):
         # A subsequent valid PING must still produce PONG.
         status_collector.reset()
         await client.write_gatt_char(CHAR_COMMAND, PAYLOAD_PING)
-        pong = await status_collector.wait_for_next()
+        pong = await status_collector.wait_for_token((PAYLOAD_PONG,))
         assert pong == PAYLOAD_PONG, (
             f"Expected PONG after PING, got '{pong}' — device state not clean"
         )

@@ -12,6 +12,8 @@ The `bleak` marker itself is registered in `conftest.py` (top-level
 """
 
 import asyncio
+import glob
+import time
 from typing import List, Tuple
 
 import pytest
@@ -21,6 +23,11 @@ try:
 except ImportError:  # pragma: no cover - bleak is optional in sim-only CI
     BleakClient = None  # type: ignore[assignment]
     BleakScanner = None  # type: ignore[assignment]
+
+try:
+    import serial as pyserial
+except ImportError:  # pragma: no cover - pyserial is optional
+    pyserial = None  # type: ignore[assignment]
 
 # Contract UUIDs — must match contracts/ble/gatt-profile.yaml exactly.
 DEVICE_NAME = "baby"
@@ -50,45 +57,103 @@ PAYLOAD_GOING_TO_SLEEP = "GOING_TO_SLEEP"
 DEFAULT_SCAN_TIMEOUT = 10.0
 DEFAULT_NOTIFY_TIMEOUT = 5.0
 
+# Bench wake (serial escape). The firmware treats a `BLE_WINDOW` line on the
+# USB serial exactly like a physical long press (opens/renews the BLE
+# advertising window). A DTR/RTS toggle resets even a deep-sleeping board
+# into cold boot, after which the token lands during the awake window — so
+# the suite can run unattended: no operator pressing the button between
+# tests that deliberately let the device sleep.
+SERIAL_BAUD = 115200
+SERIAL_BOOT_DELAY_S = 3.5  # ROM + app boot before loop() drains Serial
+SERIAL_WAKE_TOKEN = b"BLE_WINDOW\n"
+
 
 def _bleak_available() -> bool:
     return BleakClient is not None and BleakScanner is not None
+
+
+def serial_bench_wake() -> bool:
+    """Reset the board over DTR/RTS and send the BLE_WINDOW escape.
+
+    Returns True when the token was written to a serial port, False when no
+    port / no pyserial / port busy. Never raises: the caller falls back to
+    the scan-and-skip behavior when the bench has no serial access.
+    """
+    if pyserial is None:  # pragma: no cover
+        return False
+    for port in sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*")):
+        try:
+            with pyserial.Serial(port, SERIAL_BAUD, timeout=1) as ser:
+                # Classic ESP32 auto-reset: EN follows RTS. Pulse it with DTR
+                # released so the chip reboots into the app (not the ROM
+                # bootloader), then let the app reach loop() before writing.
+                ser.dtr = False
+                ser.rts = True
+                time.sleep(0.1)
+                ser.rts = False
+                time.sleep(SERIAL_BOOT_DELAY_S)
+                ser.write(SERIAL_WAKE_TOKEN)
+                ser.flush()
+                # The window opens within one loop() iteration; give the
+                # NimBLE stack a beat to start advertising before rescanning.
+                time.sleep(1.0)
+            return True
+        except (OSError, pyserial.SerialException):
+            continue
+    return False
+
+
+def _scan_for_device():
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(
+            BleakScanner.find_device_by_name(DEVICE_NAME, timeout=DEFAULT_SCAN_TIMEOUT)
+        )
+    finally:
+        loop.close()
 
 
 @pytest.fixture
 def real_ble_device():
     """Discover the real ESP32-S3 advertising as `baby`.
 
-    Yields a `bleak.backends.device.BLEDevice` or `None` if the device was
-    not found within the scan window. The caller should `pytest.skip()` if
-    `None` is returned (the `bleak` marker already gates these tests, but
-    a missing physical device is a skip, not a failure).
+    When the first scan misses (device asleep or its advertising window
+    expired), the fixture wakes it through the serial bench escape and
+    rescans, so an attended button press is never required. Skips only when
+    the device stays undiscoverable after a successful wake attempt failed —
+    i.e. when the bench genuinely has no reachable board.
     """
     if not _bleak_available():
         pytest.skip("bleak library not installed — install with: pip install bleak")
 
-    loop = asyncio.new_event_loop()
-    try:
-        device = loop.run_until_complete(
-            BleakScanner.find_device_by_name(DEVICE_NAME, timeout=DEFAULT_SCAN_TIMEOUT)
-        )
-    finally:
-        loop.close()
+    device = _scan_for_device()
+    if device is None and serial_bench_wake():
+        device = _scan_for_device()
 
     if device is None:
         pytest.skip(
-            f"Device '{DEVICE_NAME}' not found within {DEFAULT_SCAN_TIMEOUT}s — "
-            "ensure the ESP32-S3 is powered on and advertising."
+            f"Device '{DEVICE_NAME}' not found within {DEFAULT_SCAN_TIMEOUT}s "
+            "(including after a serial bench wake) — ensure the ESP32-S3 is "
+            "connected over USB or wake it with a long press."
         )
 
     yield device
 
 
 class StatusNotificationCollector:
-    """Thread-safe collector for Status characteristic notifications."""
+    """Thread-safe collector for Status characteristic notifications.
+
+    Consumption is CURSOR-based and lossless. The previous implementation
+    cleared an event and returned `notifications[-1]`, which dropped every
+    notification that landed while the caller was still awaiting its GATT
+    write — and the exclusive-energy-modes firmware now interleaves a
+    `TRANSPORT:ble` promotion notify ~20 ms before the reply to the first
+    command of a session, which made that race a deterministic failure.
+    """
 
     def __init__(self) -> None:
         self._notifications: List[str] = []
+        self._cursor = 0
         self._event = asyncio.Event()
 
     def __call__(self, sender: int, data: bytearray) -> None:
@@ -102,15 +167,60 @@ class StatusNotificationCollector:
 
     def reset(self) -> None:
         self._notifications.clear()
+        self._cursor = 0
         self._event.clear()
 
+    def _pop_unconsumed(self) -> str | None:
+        if self._cursor < len(self._notifications):
+            token = self._notifications[self._cursor]
+            self._cursor += 1
+            return token
+        return None
+
     async def wait_for_next(self, timeout: float = DEFAULT_NOTIFY_TIMEOUT) -> str:
-        self._event.clear()
-        try:
-            await asyncio.wait_for(self._event.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
-            pytest.fail(f"No Status notification within {timeout}s")
-        return self._notifications[-1]
+        """Return the next unconsumed notification (waiting if none pending)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            token = self._pop_unconsumed()
+            if token is not None:
+                return token
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                pytest.fail(f"No Status notification within {timeout}s")
+            self._event.clear()
+            try:
+                await asyncio.wait_for(self._event.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                pytest.fail(f"No Status notification within {timeout}s")
+
+    async def wait_for_token(
+        self, prefixes: Tuple[str, ...], timeout: float = DEFAULT_NOTIFY_TIMEOUT
+    ) -> str:
+        """Return the next notification starting with any of `prefixes`.
+
+        Skips (and consumes) non-matching tokens on the way — per the Status
+        contract the app MUST ignore tokens it does not recognise, so tests
+        awaiting a specific reply must tolerate interleaved state notifies
+        (e.g. `TRANSPORT:ble` before the first command's reply). Fails the
+        test on timeout.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            token = self._pop_unconsumed()
+            if token is not None:
+                if token.startswith(prefixes):
+                    return token
+                continue
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                pytest.fail(f"No {'/'.join(prefixes)} Status notification within {timeout}s")
+            self._event.clear()
+            try:
+                await asyncio.wait_for(self._event.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                pytest.fail(f"No {'/'.join(prefixes)} Status notification within {timeout}s")
 
 
 @pytest.fixture
