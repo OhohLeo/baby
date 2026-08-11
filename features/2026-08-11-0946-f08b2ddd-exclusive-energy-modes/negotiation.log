@@ -1,0 +1,12 @@
+# Negotiation Log — 2026-08-11-0946-f08b2ddd-exclusive-energy-modes
+# Append-only. One line per action. Never edit or delete prior lines.
+# Created and used ONLY during the implementation phase — not during scaffolding or negotiation.
+# (Negotiation state lives in the status / objection_count frontmatter of the spec files.)
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = esp32 | ui | main | hitl
+#   action = issue | resolved | implemented | tested | resumed
+[2026-08-11T10:05:00Z] main implemented: contracts exclusivity invariant comment — validate-all clean
+[2026-08-11T10:40:00Z] main implemented: F1-F4 feat(transport) exclusive energy modes — pio run -e wokwi + -e realhw SUCCESS, pio check 0 HIGH
+[2026-08-11T12:20:00Z] ui issue: task said to gate DeviceBleSession mounting in AppShell on energyMode !== 'high', but unmounting it would also unmount useSoftApJoin, whose cleanup releases the SoftAP network binding High-via-hotspot depends on — gated the BLE hook INSIDE DeviceBleSession instead (null device when High); AppShell filter unchanged
+[2026-08-11T12:20:30Z] ui issue: hotspot idle timeout (device leaves High on its own) is surfaced through the same energySwitch failed(high) path as a failed switch — the Android dialog doubles as the "offer to switch back" affordance; recorded as accepted trade-off in ui_spec.md §2
+[2026-08-11T12:21:00Z] ui implemented: U1-U8 exclusive energy modes in ui/ — ui_spec.md authored (status: agreed); unit tests NOT touched (e2e agent owns adapting them to the new predicates/keys/props)

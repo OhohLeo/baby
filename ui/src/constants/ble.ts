@@ -50,6 +50,14 @@ export const BLE_COMMANDS = {
    * silently ignored by the device (feature.md §2).
    */
   CAPTURE: 'CAPTURE',
+  /**
+   * `SWITCH:<kind>` — request the device designate <kind> (ble | wifi) as the
+   * active control channel (gatt-profile.yaml Command block). Ack sequence:
+   * `SWITCHING:<kind>` then `TRANSPORT:<kind>` on success, or
+   * `SWITCH_FAILED:<kind>` (device reverts) on failure. `SWITCH:wifi` reuses
+   * the stored NVS STA credentials (503-parity failure if none).
+   */
+  SWITCH: (kind: 'ble' | 'wifi') => `SWITCH:${kind}`,
 };
 
 export const BLE_PAYLOAD_TOKENS = {
@@ -108,6 +116,18 @@ export const BLE_PAYLOAD_TOKENS = {
   PHOTO: 'PHOTO',
   /** Capture attempt failed; no identifier exists. */
   PHOTO_FAILED: 'PHOTO_FAILED',
+  /**
+   * `SWITCHING:<kind>` — switch request accepted, new link being established
+   * (exclusive-energy-modes). Maps to `energySwitch: {target, 'switching'}`
+   * and drives the blinking transport glyph.
+   */
+  SWITCHING: 'SWITCHING',
+  /**
+   * `SWITCH_FAILED:<kind>` — switch failed; the device reverted to the prior
+   * active transport (re-emits `TRANSPORT:<old_kind>`). Maps to
+   * `energySwitch: {target, 'failed'}` — surfaced, never silent.
+   */
+  SWITCH_FAILED: 'SWITCH_FAILED',
 } as const;
 
 /**
@@ -283,5 +303,44 @@ export const SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES = 2;
  * wasting the whole attempt on a device that is not advertising yet.
  */
 export const SOFTAP_BLE_RECONNECT_DELAY_MS = 2_000;
+
+/**
+ * Per-attempt budgets for the Low→High (STA) confirm loop — after a
+ * `SWITCH:wifi` write the device joins the stored home network with a bounded
+ * association window, registers mDNS, and only then answers
+ * `GET http://baby.local/status`. ~60 s wall clock total: generous enough for
+ * a slow association, short enough that a `SWITCH_FAILED:wifi` (surfaced over
+ * BLE well before this expires) does not leave the user staring at a blink.
+ */
+export const ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS = [
+  5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000,
+] as const;
+
+/**
+ * Back-off between STA confirm attempts. Length = TIMEOUTS.length - 1.
+ * Sized so the chain still spans ~35 s of wall clock even when every attempt
+ * fails INSTANTLY (no route yet → immediate TypeError, not a timeout — the
+ * exact collapse documented on `SOFTAP_HEALTH_TIMEOUTS_MS`).
+ */
+export const ENERGY_SWITCH_STA_CONFIRM_RETRY_DELAYS_MS = [
+  3_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000,
+] as const;
+
+/**
+ * BLE reconnect attempts after a High→Low `POST /transport` was accepted. The
+ * firmware re-advertises and waits ≤30 s for a central before reverting to
+ * Wi-Fi; 3 attempts spaced `SOFTAP_BLE_RECONNECT_DELAY_MS` apart (plus the
+ * pair attempts' own duration) stay inside that window.
+ */
+export const ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS = 3;
+
+/**
+ * Single-attempt budget for the U8 boot-reconciliation probe: BLE
+ * discovery/connect failed for a Low device, so ask `http://baby.local/status`
+ * ONCE whether the device woke into High via boot rejoin. Deliberately short
+ * and retry-free — a genuinely sleeping device must not stall the connect
+ * failure path.
+ */
+export const BOOT_STATUS_PROBE_TIMEOUT_MS = 3_000;
 
 export const BLE_FIRMWARE_REVISION_E2E = 'baby-fw-1.0.0';

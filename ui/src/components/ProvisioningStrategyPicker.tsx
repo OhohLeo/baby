@@ -7,6 +7,7 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import * as ble from '@/services/ble';
 import { putPrefs } from '@/services/http';
+import { energyModeOf } from '@/utils/device-helpers';
 import { httpRetryDeviceHooks } from '@/utils/wifi-provisioning';
 
 type ProvisioningStrategyPickerProps = {
@@ -14,8 +15,9 @@ type ProvisioningStrategyPickerProps = {
 };
 
 /**
- * Boot Wi-Fi policy (`rejoin_first` | `scan_first`). Prefers HTTP PUT /prefs
- * when the host can reach the device; otherwise BLE SET_PREF.
+ * Boot Wi-Fi policy (`rejoin_first` | `scan_first`). The write channel is
+ * chosen by ENERGY MODE (exclusive-energy-modes): High ⇒ HTTP `PUT /prefs`
+ * (BLE does not exist), Low ⇒ BLE `SET_PREF` (HTTP does not exist).
  */
 const ProvisioningStrategyPicker: React.FC<ProvisioningStrategyPickerProps> = ({ device }) => {
   const t = useThemeTokens();
@@ -34,6 +36,10 @@ const ProvisioningStrategyPicker: React.FC<ProvisioningStrategyPickerProps> = ({
   }
   const shown: ProvisioningStrategy = pending ?? value;
 
+  const isHigh = energyModeOf(device) === 'high';
+  const canHttp = isHigh && device.ip != null && device.wifiState === 'connected';
+  const canBle = !isHigh && device.btState === 'connected';
+
   const apply = useCallback(
     async (next: ProvisioningStrategy) => {
       if (next === shown || saving) {
@@ -43,7 +49,7 @@ const ProvisioningStrategyPicker: React.FC<ProvisioningStrategyPickerProps> = ({
       setSaving(true);
       try {
         const retryHooks = httpRetryDeviceHooks(device.id, updateDevice);
-        if (device.ip && device.wifiState === 'connected') {
+        if (canHttp) {
           const prefs = await putPrefs(
             { provisioning_strategy: next },
             `http://${device.ip}`,
@@ -52,7 +58,7 @@ const ProvisioningStrategyPicker: React.FC<ProvisioningStrategyPickerProps> = ({
           updateDevice(device.id, {
             provisioningStrategy: prefs.provisioning_strategy,
           });
-        } else if (device.btState === 'connected') {
+        } else if (canBle) {
           await ble.setPref(device.id, next);
           updateDevice(device.id, { provisioningStrategy: next });
         } else {
@@ -62,18 +68,17 @@ const ProvisioningStrategyPicker: React.FC<ProvisioningStrategyPickerProps> = ({
         console.warn('ProvisioningStrategyPicker: save failed', { err });
         setPending(null);
         // HTTP path failed while device reports Wi-Fi — paint red glyph.
-        if (device.ip && device.wifiState === 'connected') {
+        if (canHttp) {
           updateDevice(device.id, { wifiState: 'error', httpRetrying: false });
         }
       } finally {
         setSaving(false);
       }
     },
-    [device.btState, device.id, device.ip, device.wifiState, saving, shown, updateDevice],
+    [canBle, canHttp, device.id, device.ip, saving, shown, updateDevice],
   );
 
-  const canEdit =
-    (device.ip != null && device.wifiState === 'connected') || device.btState === 'connected';
+  const canEdit = canHttp || canBle;
 
   if (!canEdit) {
     return null;

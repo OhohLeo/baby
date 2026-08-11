@@ -2,6 +2,7 @@ import React from 'react';
 import type { Device } from '@/types/device';
 import { useDeviceBleSession } from '@/hooks/useDeviceBleSession';
 import { useSoftApJoin } from '@/hooks/useSoftApJoin';
+import { energyModeOf } from '@/utils/device-helpers';
 
 type DeviceBleSessionProps = {
   device: Device;
@@ -22,7 +23,11 @@ type DeviceBleSessionProps = {
  * there is no route.
  */
 const DeviceBleSession: React.FC<DeviceBleSessionProps> = ({ device, updateDevice }) => {
-  useDeviceBleSession(device, updateDevice);
+  // Exclusive energy model: no BLE session at all in High energy (the device
+  // has no BLE stack up). Gated HERE, not by unmounting this component in
+  // AppShell — `useSoftApJoin` must survive High, because its effect cleanup
+  // releases the SoftAP network binding that High-via-hotspot depends on.
+  useDeviceBleSession(energyModeOf(device) === 'high' ? null : device, updateDevice);
   useSoftApJoin(device, updateDevice);
   return null;
 };

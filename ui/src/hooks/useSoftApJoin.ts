@@ -24,10 +24,11 @@ import {
   joinedSsid,
   releaseLocalNetwork,
 } from '@/services/network-binding';
-import type { ApJoinState, Device } from '@/types/device';
+import type { ApJoinState, Device, EnergySwitch } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
   connectedDeviceUpdate,
+  energyModeHighUpdate,
   httpRetryDeviceHooks,
   softApLostUpdate,
   statusSyncUpdate,
@@ -141,6 +142,17 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
     deviceRef.current = device;
   }, [device]);
 
+  // Energy-mode switch in flight (exclusive-energy-modes). Read inside the
+  // long-lived poll/rejoin closures: while a HIGH switch is running this hook
+  // owns the resolution (health OK ⇒ High, failure ⇒ surfaced), and while a
+  // LOW switch is running the AP going away is the EXPECTED teardown — the
+  // fallback/poll-miss machinery must stand down instead of declaring the AP
+  // lost and clobbering `switchToLow`'s outcome.
+  const energySwitchRef = useRef<EnergySwitch | undefined>(device?.energySwitch);
+  useEffect(() => {
+    energySwitchRef.current = device?.energySwitch;
+  }, [device?.energySwitch]);
+
   useEffect(() => {
     if (deviceId === null || deviceIp === null || !isSoftAp) {
       return;
@@ -173,12 +185,25 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       if (cancelled) {
         return;
       }
+      // A Low switch tearing the AP down lands here via racing listeners —
+      // that teardown is expected and `switchToLow` owns the outcome.
+      if (energySwitchRef.current?.target === 'low') {
+        return;
+      }
       console.warn('useSoftApJoin: SoftAP appears to be gone, falling back to BLE', {
         deviceId,
         trigger,
       });
       stopStatusPoll();
-      updateDevice(deviceId, softApLostUpdate());
+      // NOT silent (exclusive-energy-modes): losing the AP is either a failed
+      // High switch or the hotspot idle timeout ending High on its own. Both
+      // must be surfaced — `energySwitch: failed(high)` drives the Settings
+      // dialog (Android: Retry hotspot / Use home Wi-Fi) or inline error,
+      // which doubles as the "offer to switch back" affordance.
+      updateDevice(deviceId, {
+        ...softApLostUpdate(),
+        energySwitch: { target: 'high', state: 'failed' },
+      });
 
       const current = deviceRef.current;
       if (!current) {
@@ -188,13 +213,16 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
         if (cancelled) {
           return;
         }
-        // `connectionFailedMessage` is only read on `connectDevice`'s Wi-Fi
-        // branch; this device's `transport` is `'bluetooth'`, so it is dead
-        // code here — kept only to satisfy the shared helper's signature.
-        return connectDevice(current, {
-          updateDevice,
-          connectionFailedMessage: 'SoftAP fallback: BLE reconnect failed',
-        }).catch((err: unknown) => {
+        // `energyMode` pinned 'low' so `connectDevice` takes its BLE branch
+        // even if the snapshot pre-dates the softApLostUpdate above; the
+        // in-flight `energySwitch` marker skips the U8 boot probe.
+        return connectDevice(
+          { ...current, energyMode: 'low', energySwitch: { target: 'high', state: 'failed' } },
+          {
+            updateDevice,
+            connectionFailedMessage: 'SoftAP fallback: BLE reconnect failed',
+          },
+        ).catch((err: unknown) => {
           console.warn('useSoftApJoin: BLE reconnect nudge failed', { deviceId, err });
         });
       });
@@ -214,6 +242,12 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
         })
         .catch((err: unknown) => {
           if (cancelled) {
+            return;
+          }
+          // Expected silence during a High→Low switch: `POST /transport` was
+          // accepted and the HTTP surface is going away by contract. Do not
+          // count it toward the AP-lost verdict — `switchToLow` owns this.
+          if (energySwitchRef.current?.target === 'low') {
             return;
           }
           statusPollFailures += 1;
@@ -283,10 +317,25 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       }
       if (!ok) {
         console.warn('useSoftApJoin: GET /health failed', { deviceIp, joined });
-        updateDevice(deviceId, wifiReachabilityErrorUpdate());
+        const sw = energySwitchRef.current;
+        // A High switch in flight must not fail silently: mark it so the
+        // Settings surface (dialog / inline error) can offer the choices.
+        updateDevice(deviceId, {
+          ...wifiReachabilityErrorUpdate(),
+          ...(sw?.state === 'switching' && sw.target === 'high'
+            ? { energySwitch: { target: 'high', state: 'failed' } as const }
+            : {}),
+        });
         return;
       }
-      updateDevice(deviceId, connectedDeviceUpdate(deviceIp, 'ap'));
+      // Proven reachable over the AP ⇒ the device IS in High energy: flip the
+      // mode, clear any in-flight `energySwitch` (this resolves the SoftAP
+      // path of `switchToHigh` AND the WifiSetup hotspot flow), and drop the
+      // stale BLE-connected paint (exclusivity invariant).
+      updateDevice(deviceId, {
+        ...connectedDeviceUpdate(deviceIp, 'ap'),
+        ...energyModeHighUpdate(),
+      });
       try {
         const status = await fetchStatus(baseUrl, retryHooks);
         if (cancelled) {
@@ -387,6 +436,12 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
      */
     const attemptRejoin = (): void => {
       if (cancelled || inFlight) {
+        return;
+      }
+      // The AP disappearing during a High→Low switch is the expected teardown
+      // — chasing it would rejoin a network the device is deliberately
+      // dropping. `switchToLow` owns the outcome.
+      if (energySwitchRef.current?.target === 'low') {
         return;
       }
       if (rejoins >= SOFTAP_REJOIN_MAX) {

@@ -49,8 +49,21 @@ const fr: TranslationDictionary = {
     openDevicesHint:
       'Ouvrez Appareils depuis la barre latérale pour ajouter ou sélectionner un équipement.',
     appVersion: "Version de l'application",
-    transport: 'Transport',
-    transportValue: 'Découverte BLE · Liaison Wi-Fi',
+    energyMode: 'Mode d’énergie',
+    energyModeHint:
+      'Basse énergie communique uniquement en Bluetooth (capture). Haute énergie communique uniquement en Wi-Fi (capture et affichage des photos).',
+    energyLow: 'Basse énergie',
+    energyHigh: 'Haute énergie',
+    energySwitchingLow: 'Passage en Basse énergie…',
+    energySwitchingHigh: 'Passage en Haute énergie…',
+    energySwitchFailed: 'Impossible de changer de mode d’énergie. L’appareil a conservé son mode.',
+    energyLowUnavailable:
+      'La Basse énergie est indisponible pour les appareils ajoutés en Wi-Fi — l’application n’a pas d’identité Bluetooth pour eux.',
+    hotspotFailedTitle: 'Échec du point d’accès de l’appareil',
+    hotspotFailedBody:
+      'L’application n’a pas pu joindre l’appareil via son point d’accès. Réessayez le point d’accès, ou passez par votre Wi-Fi domestique.',
+    retryHotspot: 'Réessayer le point d’accès',
+    useHomeWifi: 'Utiliser le Wi-Fi domestique',
   },
   ble: {
     deviceName: "Nom de l'appareil",
@@ -109,6 +122,7 @@ const fr: TranslationDictionary = {
       'Choisissez le comportement au démarrage : rejoindre le dernier réseau, ou scanner d’abord.',
     rejoinFirst: 'Rejoindre',
     scanFirst: 'Scanner',
+    switchesToHigh: 'Configurer le Wi-Fi fait passer l’appareil en Haute énergie.',
   },
   devicesSheet: {
     title: 'Appareils',
@@ -179,8 +193,8 @@ const fr: TranslationDictionary = {
     loadFailed: 'Impossible de charger la photo.',
     retry: 'Réessayer',
     empty: "Pas encore de photo. Capturez-en une pour l'afficher ici.",
-    needsWifi: 'L’aperçu nécessite le Wi-Fi. La capture fonctionne encore en Bluetooth.',
-    needsWifiAp: 'En attente de la connexion au point d’accès de l’appareil.',
+    needsHighEnergy: 'Passez en Haute énergie pour afficher les photos.',
+    waitingForWifi: 'En attente de la connexion Wi-Fi…',
     needsBle: 'Connectez-vous en Bluetooth pour capturer.',
     hotspotJoinTitle: 'L’aperçu photo nécessite le point d’accès de l’appareil',
     previewLabel: 'Dernière photo de {{name}}',

@@ -38,3 +38,5 @@ __pycache__/
 
 # NOTE: negotiation.log and the blackboard files (feature.md, *_spec.md)
 # are intentionally tracked per feature branch — do not ignore them.
+# (**/*.log above would otherwise swallow them.)
+!features/**/negotiation.log

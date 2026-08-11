@@ -17,9 +17,11 @@ import { requestSoftApRejoin } from '@/hooks/useSoftApJoin';
 import * as ble from '@/services/ble';
 import { postCapture } from '@/services/http';
 import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
+import { energyModeOf } from '@/utils/device-helpers';
 import { PHOTO_PREVIEW_TIMEOUT_MS, photoUrl } from '@/utils/photos';
 
-type PreviewState = 'empty' | 'needsWifi' | 'rejoining' | 'loading' | 'photo' | 'error';
+type PreviewState =
+  'empty' | 'needsHighEnergy' | 'waitingForWifi' | 'rejoining' | 'loading' | 'photo' | 'error';
 
 const PhotosScreen = () => {
   const t = useThemeTokens();
@@ -32,18 +34,16 @@ const PhotosScreen = () => {
   );
   const setLatestPhotoId = usePhotosStore((state) => state.setLatestPhotoId);
 
-  // Capture is a strict split by transport, not by "whichever link happens to
-  // still be up": once `currentTransport` is `wifi_ap`, BLE may legitimately
-  // be GONE (the firmware tears it down once the app is provably joined), and
-  // even during the brief window before that teardown, capture already goes
-  // over HTTP exclusively — mixing the two paths would race two different
-  // capture-result deliveries (a synchronous HTTP response vs. an async
-  // `PHOTO:<id>` token) during the hand-off.
-  const isAp = device?.currentTransport === 'wifi_ap';
-  const canCaptureHttp = isAp && device?.ip != null && device.wifiState === 'connected';
-  const canCaptureBle = !isAp && device?.btState === 'connected';
+  // Capture is a STRICT split by energy mode (exclusive-energy-modes): Low ⇒
+  // BLE `CAPTURE` (result via `PHOTO:<id>` token), High ⇒ `POST /capture`
+  // (synchronous, id in the response). Never by "whichever link happens to be
+  // up" — mixing the paths would race two different capture-result deliveries,
+  // and in High there IS no BLE by contract. Preview exists only in High.
+  const isHigh = device != null && energyModeOf(device) === 'high';
+  const canCaptureHttp = isHigh && device?.ip != null && device.wifiState === 'connected';
+  const canCaptureBle = !isHigh && device?.btState === 'connected';
   const canCapture = canCaptureHttp || canCaptureBle;
-  const canPreview = device?.ip != null && device.wifiState === 'connected';
+  const canPreview = isHigh && device?.ip != null && device.wifiState === 'connected';
 
   const [capturing, setCapturing] = useState(false);
   const [captureFailed, setCaptureFailed] = useState(false);
@@ -94,7 +94,9 @@ const PhotosScreen = () => {
   // capturingRef stuck true: a permanent 'photos.capturing' spinner with a
   // Capture button that no-ops forever.
   const deviceId = device?.id ?? null;
-  const bleConnected = device?.btState === 'connected';
+  // BLE photo tokens exist only in Low energy — in High the capture result is
+  // the HTTP response body and there is no BLE central to subscribe with.
+  const bleConnected = !isHigh && device?.btState === 'connected';
 
   useEffect(() => {
     if (deviceId === null || !bleConnected) {
@@ -147,15 +149,19 @@ const PhotosScreen = () => {
     if (latestId === undefined) {
       return 'empty';
     }
+    // Low energy: viewing photos structurally needs High — say so and point
+    // at the switch, instead of vague Wi-Fi advice.
+    if (!isHigh) {
+      return 'needsHighEnergy';
+    }
     // A re-join is the app reattaching to a SoftAP the OS tore down (usually
-    // because we were backgrounded). It is transient and self-healing, so it must
-    // NOT fall through to `needsWifi` — that copy tells the user to go and
-    // configure Wi-Fi, which would be wrong advice about a working device.
+    // because we were backgrounded). It is transient and self-healing, so it
+    // must NOT fall through to the waiting copy as if nothing were happening.
     if (device?.apJoinState === 'rejoining') {
       return 'rejoining';
     }
     if (!canPreview) {
-      return 'needsWifi';
+      return 'waitingForWifi';
     }
     if (resolvedPreview === 'error') {
       return 'error';
@@ -281,13 +287,14 @@ const PhotosScreen = () => {
                 {translate('photos.empty')}
               </Text>
             )}
-            {previewState === 'needsWifi' && (
+            {previewState === 'needsHighEnergy' && (
               <Text style={[styles.body, { color: t.onSurfaceVar }]}>
-                {/* on wifi_ap, BLE capture is off the table by design (see
-                    `canCaptureBle`) the moment the transport flips, so the
-                    "capture still works over Bluetooth" claim in
-                    `photos.needsWifi` would be wrong here. */}
-                {translate(isAp ? 'photos.needsWifiAp' : 'photos.needsWifi')}
+                {translate('photos.needsHighEnergy')}
+              </Text>
+            )}
+            {previewState === 'waitingForWifi' && (
+              <Text style={[styles.body, { color: t.onSurfaceVar }]}>
+                {translate('photos.waitingForWifi')}
               </Text>
             )}
             {previewState === 'rejoining' && (
@@ -356,9 +363,9 @@ const PhotosScreen = () => {
             </Text>
           )}
 
-          {!canCapture && !isAp && (
+          {!canCapture && (
             <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
-              {translate('photos.needsBle')}
+              {translate(isHigh ? 'photos.waitingForWifi' : 'photos.needsBle')}
             </Text>
           )}
 

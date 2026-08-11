@@ -49,8 +49,22 @@ const en = {
     noDeviceSelected: 'No device selected',
     openDevicesHint: 'Open Devices from the sidebar to add or select equipment.',
     appVersion: 'App version',
-    transport: 'Transport',
-    transportValue: 'BLE discovery · Wi-Fi link',
+    // Exclusive energy modes (Low = BLE-only, High = Wi-Fi/HTTP-only).
+    energyMode: 'Energy mode',
+    energyModeHint:
+      'Low energy talks over Bluetooth only (capture). High energy talks over Wi-Fi only (capture and view photos).',
+    energyLow: 'Low energy',
+    energyHigh: 'High energy',
+    energySwitchingLow: 'Switching to Low energy…',
+    energySwitchingHigh: 'Switching to High energy…',
+    energySwitchFailed: 'Could not switch energy mode. The device kept its current mode.',
+    energyLowUnavailable:
+      'Low energy is unavailable for devices added over Wi-Fi — the app has no Bluetooth identity for them.',
+    hotspotFailedTitle: 'Device hotspot failed',
+    hotspotFailedBody:
+      'The app could not reach the device over its hotspot. Retry the hotspot, or switch using your home Wi-Fi instead.',
+    retryHotspot: 'Retry hotspot',
+    useHomeWifi: 'Use home Wi-Fi',
   },
   ble: {
     deviceName: 'Device name',
@@ -114,6 +128,8 @@ const en = {
       'Choose what the device does on boot: rejoin the last network, or scan first.',
     rejoinFirst: 'Rejoin first',
     scanFirst: 'Scan first',
+    // Exclusive energy modes: provisioning IS a switch to High on success.
+    switchesToHigh: 'Setting up Wi-Fi switches the device to High energy.',
   },
   devicesSheet: {
     title: 'Devices',
@@ -184,11 +200,12 @@ const en = {
     loadFailed: 'Could not load the photo.',
     retry: 'Retry',
     empty: 'No photo yet. Capture one to preview it here.',
-    needsWifi: 'Preview needs Wi-Fi. Capture still works over Bluetooth.',
-    // Device hotspot variant of `needsWifi`: on `wifi_ap` capture goes over
-    // HTTP exclusively (BLE is torn down by the device's energy model), so the
-    // "capture still works over Bluetooth" claim above does not hold here.
-    needsWifiAp: 'Waiting for the device hotspot connection.',
+    // Exclusive energy modes: in Low the photo screen captures over BLE and
+    // viewing needs a mode switch — this replaces the old `needsWifi` copy.
+    needsHighEnergy: 'Switch to High energy to view photos.',
+    // High energy but the HTTP surface is not reachable yet (hotspot join /
+    // STA confirm still in flight).
+    waitingForWifi: 'Waiting for the Wi-Fi connection…',
     needsBle: 'Connect over Bluetooth to capture.',
     // Manual SoftAP fallback banner — shown when `useSoftApJoin` gave up on the
     // automatic join (declined/unsupported/out of retries) while this screen,
@@ -250,8 +267,18 @@ export type TranslationDictionary = {
     noDeviceSelected: string;
     openDevicesHint: string;
     appVersion: string;
-    transport: string;
-    transportValue: string;
+    energyMode: string;
+    energyModeHint: string;
+    energyLow: string;
+    energyHigh: string;
+    energySwitchingLow: string;
+    energySwitchingHigh: string;
+    energySwitchFailed: string;
+    energyLowUnavailable: string;
+    hotspotFailedTitle: string;
+    hotspotFailedBody: string;
+    retryHotspot: string;
+    useHomeWifi: string;
   };
   ble: {
     deviceName: string;
@@ -303,6 +330,7 @@ export type TranslationDictionary = {
     provisioningStrategyHint: string;
     rejoinFirst: string;
     scanFirst: string;
+    switchesToHigh: string;
   };
   devicesSheet: {
     title: string;
@@ -370,8 +398,8 @@ export type TranslationDictionary = {
     loadFailed: string;
     retry: string;
     empty: string;
-    needsWifi: string;
-    needsWifiAp: string;
+    needsHighEnergy: string;
+    waitingForWifi: string;
     needsBle: string;
     hotspotJoinTitle: string;
     previewLabel: string;

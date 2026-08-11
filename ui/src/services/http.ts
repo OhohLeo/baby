@@ -49,6 +49,33 @@ const UploadResultSchema = z.object({
 
 const CaptureSuccessSchema = z.object({ id: z.number() });
 
+const TransportSwitchResultSchema = z.object({
+  transport: z.enum(['ble', 'wifi']),
+  state: z.enum(['switching', 'active']),
+});
+
+const HttpErrorSchema = z.object({ error: z.string() });
+
+/**
+ * Outcome of `POST /transport` (exclusive-energy-modes). Like `postCapture`,
+ * the documented non-2xx answers are RETURNED, not thrown — `withHttpRetries`
+ * only retries thrown (timeout/network) errors, so a 409
+ * `SWITCH_IN_PROGRESS` / `CAPTURE_IN_PROGRESS` is never blind-retried.
+ * - `'switching'` — accepted; for `transport:'ble'` the connection close that
+ *   follows is the documented EXPECTED teardown (the body settles this call
+ *   before the close, so no special casing is needed here).
+ * - `'active'` — no-op switch to the already-active transport.
+ * - `'rejected'` — 400 (unknown transport) or 409 (busy/lock); `error` carries
+ *   the contract string (`SWITCH_IN_PROGRESS` / `CAPTURE_IN_PROGRESS` /
+ *   `UPLOAD_IN_PROGRESS` / `UNKNOWN_TRANSPORT` fallback).
+ * - `'failed'` — 503; the device reverted to the prior active transport.
+ */
+export type TransportSwitchOutcome =
+  | { kind: 'switching'; transport: 'ble' | 'wifi' }
+  | { kind: 'active'; transport: 'ble' | 'wifi' }
+  | { kind: 'rejected'; error: string }
+  | { kind: 'failed' };
+
 /**
  * Outcome of `POST /capture` over the SoftAP HTTP path. `'captured'` carries
  * the id straight from the response — there is no `PHOTO:<id>` BLE token on
@@ -148,6 +175,46 @@ export async function postCapture(
     const data = await response.json();
     const { id } = CaptureSuccessSchema.parse(data);
     return { kind: 'captured', id };
+  }, options);
+}
+
+/**
+ * `POST /transport {"transport": target}` — HTTP parity for the BLE
+ * `SWITCH:<kind>` opcode. See {@link TransportSwitchOutcome} for the
+ * returned-not-thrown mapping of the documented 200/400/409/503 answers.
+ */
+export async function postTransport(
+  target: 'ble' | 'wifi',
+  baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
+): Promise<TransportSwitchOutcome> {
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(
+      `${baseUrl}/transport`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transport: target }),
+      },
+      timeoutMs,
+    );
+    if (response.status === 400 || response.status === 409) {
+      const parsed = HttpErrorSchema.safeParse(await response.json().catch(() => null));
+      return {
+        kind: 'rejected',
+        error: parsed.success ? parsed.data.error : 'UNKNOWN_TRANSPORT',
+      };
+    }
+    if (response.status === 503) {
+      return { kind: 'failed' };
+    }
+    if (!response.ok) {
+      // Out of contract — a genuine fault, not one of the documented outcomes.
+      throw new Error(`Unexpected /transport response: ${response.status}`);
+    }
+    const data = await response.json();
+    const { transport, state } = TransportSwitchResultSchema.parse(data);
+    return state === 'active' ? { kind: 'active', transport } : { kind: 'switching', transport };
   }, options);
 }
 

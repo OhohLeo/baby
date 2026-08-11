@@ -36,6 +36,10 @@ export function useDevices() {
               connected: false,
               btState: 'disconnected',
               wifiState: 'disconnected',
+              // A mode switch in flight never survives a relaunch — clearing
+              // it here is what guarantees "no stuck in-progress state".
+              // `energyMode` itself IS persisted (normalizeDevice defaults it).
+              energySwitch: undefined,
             }),
           );
           setDevices(normalized);

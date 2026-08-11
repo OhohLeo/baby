@@ -8,6 +8,7 @@ import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import * as ble from '@/services/ble';
 import { connectDeviceWithSnackbar } from '@/utils/connect-device';
+import { energyModeOf } from '@/utils/device-helpers';
 import type { NotifyPayload } from '@/types/notification';
 import DeviceRow from './DeviceRow';
 
@@ -22,8 +23,13 @@ const DevicesList: React.FC<DevicesListProps> = ({ onSelect, onNotify }) => {
   const { devices, selectedDevice, removeDevice, updateDevice } = useDevicesPanel();
 
   const handleSelect = (device: Device) => {
+    // Keyed on energy mode (exclusive-energy-modes): High devices are judged
+    // by their HTTP link, Low by the BLE session — matching the branch
+    // `connectDevice` itself will take. (`handleRemove`/`handleDisconnect`
+    // below stay on the `transport` identity axis on purpose: whether a BLE
+    // handle ever existed is about how the device was added, not its mode.)
     const needsConnect =
-      device.transport === 'wifi'
+      energyModeOf(device) === 'high'
         ? !device.connected
         : device.btState !== 'connected' && device.btState !== 'connecting';
 

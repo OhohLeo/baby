@@ -16,6 +16,7 @@ import {
   autoRescanDelayMs,
   clearedProvisionedState,
   connectedDeviceUpdate,
+  energyModeHighUpdate,
   httpRetryDeviceHooks,
   statusSyncUpdate,
   wifiReachabilityErrorUpdate,
@@ -184,8 +185,15 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
       clearConnectTimeout();
       const mode = pendingModeRef.current;
       // Device associated: green Wi-Fi glyph immediately. SoftAP omits
-      // currentTransport so WifiSetup (credentials) stays mounted.
-      updateDevice(device.id, connectedDeviceUpdate(ip, mode, { omitTransport: mode === 'ap' }));
+      // currentTransport so WifiSetup (credentials) stays mounted, and defers
+      // the High-energy flip to `useSoftApJoin` (proven reachability) so the
+      // manual-join UX stays mounted meanwhile. STA flips to High energy HERE
+      // (exclusive-energy-modes: provisioning IS a switch to High, and the
+      // device tears BLE down on every Wi-Fi bring-up — the drop is expected).
+      updateDevice(device.id, {
+        ...connectedDeviceUpdate(ip, mode, { omitTransport: mode === 'ap' }),
+        ...(mode === 'sta' ? energyModeHighUpdate() : {}),
+      });
       onNotify({
         kind: 'connected',
         message: translate('wifi.connectedWithIp', { name: device.short, ip }),
@@ -332,6 +340,10 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
 
   return (
     <View style={styles.container}>
+      <Text style={[styles.failText, { color: t.onSurfaceVar }]}>
+        {translate('wifi.switchesToHigh')}
+      </Text>
+
       {phase === 'scanning' && (
         <View style={styles.row}>
           <ActivityIndicator size={18} color={surfacePrimary} />

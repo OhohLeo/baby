@@ -10,6 +10,7 @@ import InfoRow from '@/components/InfoRow';
 import PermissionBanner from '@/components/PermissionBanner';
 import LogsSection from '@/components/LogsSection';
 import WifiSetup from '@/components/WifiSetup';
+import EnergyModePicker from '@/components/EnergyModePicker';
 import ProvisioningStrategyPicker from '@/components/ProvisioningStrategyPicker';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { usePermissions } from '@/hooks/use-permissions';
@@ -18,6 +19,7 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { mapIcon } from '@/constants/icons';
 import type { NotifyPayload } from '@/types/notification';
+import { energyModeOf } from '@/utils/device-helpers';
 import { deviceNeedsWifiProvisioning } from '@/utils/wifi-provisioning';
 
 const SettingsScreen = () => {
@@ -33,9 +35,14 @@ const SettingsScreen = () => {
   // inside WifiSetup.
   const needsWifiSetup = device != null && deviceNeedsWifiProvisioning(device);
 
+  // Mirror the picker's own mode-keyed canEdit gate (exclusive-energy-modes):
+  // High edits over HTTP, Low over BLE — never "whichever link is up".
+  const deviceIsHigh = device != null && energyModeOf(device) === 'high';
   const showProvisioningStrategy =
     device != null &&
-    ((device.ip != null && device.wifiState === 'connected') || device.btState === 'connected');
+    (deviceIsHigh
+      ? device.ip != null && device.wifiState === 'connected'
+      : device.btState === 'connected');
 
   const handleNotify = ({ kind, message }: NotifyPayload) => {
     push(kind, message);
@@ -96,6 +103,13 @@ const SettingsScreen = () => {
           </View>
         </M3Card>
       )}
+
+      {device ? (
+        <>
+          <SectionLabel>{translate('settings.energyMode')}</SectionLabel>
+          <EnergyModePicker device={device} />
+        </>
+      ) : null}
 
       {needsWifiSetup && device ? (
         <>

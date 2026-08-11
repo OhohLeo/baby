@@ -10,6 +10,24 @@ export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 
 
 export type ProvisioningStrategy = 'rejoin_first' | 'scan_first';
 
+/**
+ * Exclusive energy modes (feature: exclusive-energy-modes).
+ * - `'low'` — BLE-only: capture + status notifications; no photo preview.
+ * - `'high'` — HTTP-only: capture + preview; BLE fully torn down.
+ * App-side label over the wire `TRANSPORT:<kind>` / `current_transport`
+ * reporting; no new wire concept.
+ */
+export type EnergyMode = 'low' | 'high';
+
+/**
+ * In-flight or failed energy-mode switch. Cleared (set `undefined`) once the
+ * target mode is confirmed. `state: 'failed'` drives the Settings failure
+ * surface (Android hotspot dialog / inline error) — a failed switch is never
+ * silent. Also doubles as the `expectingBleTeardown` flag: while
+ * `{target:'high', state:'switching'}` the BLE central drop is EXPECTED.
+ */
+export type EnergySwitch = { target: EnergyMode; state: 'switching' | 'failed' };
+
 export type ConnectionPhase = 'idle' | 'detecting' | 'wifi' | 'done' | 'error';
 
 /** In-app SoftAP join progress — see `Device.apJoinState`. */
@@ -42,6 +60,14 @@ export interface Device {
   currentTransport?: DeviceTransport;
   /** NVS-backed boot provisioning policy (from PREF: / HTTP). */
   provisioningStrategy?: ProvisioningStrategy;
+  /**
+   * Exclusive energy mode. Always populated by `normalizeDevice` (defaults:
+   * Wi-Fi-added devices are `'high'` from the start — and can never go
+   * `'low'`, they have no BLE identity — BLE-added devices start `'low'`).
+   */
+  energyMode?: EnergyMode;
+  /** In-flight/failed mode switch — see {@link EnergySwitch}. Per-session. */
+  energySwitch?: EnergySwitch;
   /**
    * Progress of the in-app SoftAP join (`useSoftApJoin`), independent of the
    * device-side `currentTransport`.

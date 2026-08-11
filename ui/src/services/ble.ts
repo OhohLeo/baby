@@ -292,6 +292,19 @@ export function subscribeStatusTokens(
       onToken(payload);
       return;
     }
+    // Energy-mode switch progress (exclusive-energy-modes) — forwarded so the
+    // session can mirror `energySwitch` state (blink / failure surface). This
+    // allowlist exists ONCE: the Web Bluetooth arm shares it via
+    // `subscribeStatus` → `subscribeStatusWeb`, so both platforms get these.
+    // NOTE: SWITCH_FAILED is checked before SWITCHING would not matter — the
+    // prefixes are disjoint — but keep them together for readability.
+    if (
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.SWITCHING}:`) ||
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.SWITCH_FAILED}:`)
+    ) {
+      onToken(payload);
+      return;
+    }
     // Photo capture tokens — forwarded so the always-mounted session can
     // persist the latest id and push a Notification Center entry, and so
     // capture traffic counts toward `linkProven`.
@@ -354,6 +367,16 @@ export async function startAccessPoint(deviceId: string): Promise<void> {
 /** Capture one photo now; result arrives as `PHOTO:<id>` or `PHOTO_FAILED`. */
 export async function capturePhoto(deviceId: string): Promise<void> {
   await sendCommand(deviceId, BLE_COMMANDS.CAPTURE);
+}
+
+/**
+ * Request an active-transport switch (`SWITCH:<kind>`, exclusive-energy-modes).
+ * Progress arrives on Status: `SWITCHING:<kind>`, then `TRANSPORT:<kind>` on
+ * success (after which, for `'wifi'`, the device fully tears BLE down — the
+ * central disconnect is EXPECTED) or `SWITCH_FAILED:<kind>` on failure.
+ */
+export async function switchTransport(deviceId: string, kind: 'ble' | 'wifi'): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.SWITCH(kind));
 }
 
 export interface PhotoEventHandlers {

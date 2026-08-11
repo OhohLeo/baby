@@ -1,21 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import * as ble from '@/services/ble';
-import { fetchStatus } from '@/services/http';
 import { releaseLocalNetwork } from '@/services/network-binding';
-import {
-  BLE_HEARTBEAT_INTERVAL_MS,
-  BLE_PAYLOAD_TOKENS,
-  SOFTAP_HEALTH_RETRY_DELAYS_MS,
-  SOFTAP_HEALTH_TIMEOUTS_MS,
-} from '@/constants/ble';
+import { BLE_HEARTBEAT_INTERVAL_MS, BLE_PAYLOAD_TOKENS } from '@/constants/ble';
 import type { Device } from '@/types/device';
-import {
-  applyBleV2StatusToken,
-  clearedProvisionedState,
-  httpRetryDeviceHooks,
-  statusSyncUpdate,
-} from '@/utils/wifi-provisioning';
+import { applyBleV2StatusToken, clearedProvisionedState } from '@/utils/wifi-provisioning';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { usePhotosStore } from '@/stores/photos-store';
@@ -79,10 +68,14 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
 
   const deviceId = device?.id ?? null;
   const btState = device?.btState ?? 'disconnected';
-  const deviceIp = device?.ip;
-  // SoftAP means the phone has to leave the app and join the device's hotspot
-  // before HTTP can work — see the status-sync effect at the bottom.
   const isSoftAp = device?.currentTransport === 'wifi_ap';
+  // Exclusive energy model: the firmware fully tears BLE down on EVERY Wi-Fi
+  // bring-up, so a BLE drop is EXPECTED whenever a Low→High switch is in
+  // flight (`energySwitch` is the `expectingBleTeardown` flag) or High is
+  // already established. Generalizes the `wifi_ap` silent-drop below.
+  const expectingBleTeardown =
+    device?.energyMode === 'high' ||
+    (device?.energySwitch?.state === 'switching' && device.energySwitch.target === 'high');
 
   const btStateRef = useRef(btState);
   useEffect(() => {
@@ -98,6 +91,13 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
   useEffect(() => {
     isSoftApRef.current = isSoftAp;
   }, [isSoftAp]);
+
+  // Ref for the same reason as `isSoftApRef`: an energySwitch/energyMode patch
+  // must not tear the BLE session down/up on its own.
+  const expectingBleTeardownRef = useRef(expectingBleTeardown);
+  useEffect(() => {
+    expectingBleTeardownRef.current = expectingBleTeardown;
+  }, [expectingBleTeardown]);
 
   useEffect(() => {
     if (deviceId === null || btState !== 'connected') {
@@ -134,9 +134,9 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       // notification. `useSoftApJoin` is the sole owner of `ip` / `wifiState` /
       // `currentTransport` / `apJoinState` from here (including detecting the
       // AP actually going away later — see its FALLBACK EDGE note).
-      if (reason === 'link-lost' && isSoftApRef.current) {
+      if (reason === 'link-lost' && (isSoftApRef.current || expectingBleTeardownRef.current)) {
         updateDevice(deviceId, { btState: 'disconnected', connected: false, paired: false });
-        console.info('useDeviceBleSession: BLE torn down after SoftAP hand-off (expected)', {
+        console.info('useDeviceBleSession: BLE torn down after Wi-Fi hand-off (expected)', {
           deviceId,
         });
         return;
@@ -284,55 +284,9 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
     device?.short,
   ]);
 
-  // Once the device has an IP (wifi-transport path), sync transport + strategy
-  // over HTTP so Settings gating stays accurate without another BLE STATUS.
-  useEffect(() => {
-    if (!deviceIp || btState !== 'connected') {
-      return;
-    }
-    let cancelled = false;
-    // On the SoftAP path the device is unreachable until the user has left the
-    // app and joined the hotspot by hand, so this fires long before there is
-    // any route to it. With the default budget (which collapses to ~3.5 s on an
-    // unreachable host — the failure is an instant TypeError, not a timeout) it
-    // always failed and latched wifiState:'error'. Nothing re-runs this effect
-    // when the user later joins, so that error was permanent for the session
-    // and PhotosScreen showed "Preview needs Wi-Fi" over a working AP.
-    void fetchStatus(`http://${deviceIp}`, {
-      ...(deviceId ? httpRetryDeviceHooks(deviceId, updateDevice) : {}),
-      ...(isSoftAp
-        ? {
-            timeoutsMs: SOFTAP_HEALTH_TIMEOUTS_MS,
-            retryDelaysMs: SOFTAP_HEALTH_RETRY_DELAYS_MS,
-          }
-        : {}),
-    })
-      .then((status) => {
-        if (cancelled) {
-          return;
-        }
-        if (deviceId) {
-          updateDevice(deviceId, statusSyncUpdate(status));
-        }
-      })
-      .catch((err: unknown) => {
-        // Log only — do NOT paint a reachability error from here.
-        //
-        // This is a background convenience sync. WifiSetup owns the
-        // user-facing reachability verdict for the provisioning flow, and it
-        // probes the same host with a budget sized for the transport. On
-        // SoftAP the two race: this effect fires the moment WIFI_READY lands,
-        // while WifiSetup is still retrying and about to succeed. Writing
-        // wifiState:'error' here overwrote that success, leaving PhotosScreen
-        // showing "Preview needs Wi-Fi" over a device the app could reach —
-        // and nothing re-ran to correct it.
-        console.warn('useDeviceBleSession: fetchStatus failed', { deviceIp, err });
-      });
-    return () => {
-      cancelled = true;
-    };
-    // `isSoftAp` is a dependency on purpose: TRANSPORT:wifi_ap lands a moment
-    // after WIFI_READY, so this re-runs with the long budget once the device
-    // tells us it is on SoftAP.
-  }, [deviceId, deviceIp, btState, updateDevice, isSoftAp]);
+  // The former HTTP `fetchStatus` sync effect is deliberately GONE
+  // (exclusive-energy-modes): a BLE session never coexists with a reachable
+  // HTTP surface any more — while BLE is up the device's HTTP server is down
+  // by contract. High-mode status freshness is owned by `useSoftApJoin`'s
+  // 20 s foreground poll (hotspot) and the switch-confirm probes (STA).
 }

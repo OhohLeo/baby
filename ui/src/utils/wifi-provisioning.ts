@@ -63,6 +63,26 @@ export function softApLostUpdate(): Partial<Device> {
     currentTransport: 'ble',
     httpRetrying: false,
     apJoinState: undefined,
+    // Exclusive energy model: the device being back on BLE IS Low energy.
+    // Callers decide whether an `energySwitch` failure marker goes with it
+    // (a lost/failed High switch is surfaced; a completed Low switch clears it).
+    energyMode: 'low',
+  };
+}
+
+/**
+ * The device has (or is about to have) an active Wi-Fi transport — under the
+ * exclusivity invariant that ALSO means the BLE side is gone (the firmware
+ * tears BLE down on every Wi-Fi bring-up), so arriving in High clears the
+ * stale BLE-connected paint in the same patch. Clears any in-flight
+ * `energySwitch` — reaching High resolves a `target:'high'` switch.
+ */
+export function energyModeHighUpdate(): Partial<Device> {
+  return {
+    energyMode: 'high',
+    energySwitch: undefined,
+    btState: 'disconnected',
+    paired: false,
   };
 }
 
@@ -115,14 +135,31 @@ export function statusSyncUpdate(status: {
  */
 export function deviceNeedsWifiProvisioning(device: Device): boolean {
   const transport = device.currentTransport ?? 'idle';
+  // Keyed on energy mode, not the legacy `transport` axis: only a Low-energy
+  // device with a live BLE link can be provisioned (High is HTTP-only and
+  // already on Wi-Fi by definition; provisioning itself switches to High).
   return (
-    device.transport === 'bluetooth' &&
+    device.energyMode !== 'high' &&
     device.btState === 'connected' &&
     (transport === 'idle' || transport === 'ble')
   );
 }
 
-/** Map a BLE Status token (`TRANSPORT:` / `PREF:`) onto Device field updates. */
+/** `SWITCH:<kind>` targets (ble|wifi) → app-side energy mode. */
+function energyTargetOf(kind: string): 'low' | 'high' | null {
+  if (kind === 'ble') {
+    return 'low';
+  }
+  if (kind === 'wifi') {
+    return 'high';
+  }
+  return null;
+}
+
+/**
+ * Map a BLE Status token (`TRANSPORT:` / `PREF:` / `SWITCHING:` /
+ * `SWITCH_FAILED:`) onto Device field updates.
+ */
 export function applyBleV2StatusToken(token: string): Partial<Device> | null {
   const transportPrefix = `${BLE_PAYLOAD_TOKENS.TRANSPORT}:`;
   if (token.startsWith(transportPrefix)) {
@@ -134,6 +171,21 @@ export function applyBleV2StatusToken(token: string): Partial<Device> | null {
     if (value === 'rejoin_first' || value === 'scan_first') {
       return { provisioningStrategy: value };
     }
+    return null;
+  }
+  // Energy-mode switch progress (exclusive-energy-modes). `SWITCHING:<kind>`
+  // mirrors the in-flight state (blinking target glyph, disabled picker);
+  // `SWITCH_FAILED:<kind>` surfaces the failure — the device reverts and
+  // re-emits `TRANSPORT:<old_kind>` on its own.
+  const switchFailedPrefix = `${BLE_PAYLOAD_TOKENS.SWITCH_FAILED}:`;
+  if (token.startsWith(switchFailedPrefix)) {
+    const target = energyTargetOf(token.slice(switchFailedPrefix.length));
+    return target ? { energySwitch: { target, state: 'failed' } } : null;
+  }
+  const switchingPrefix = `${BLE_PAYLOAD_TOKENS.SWITCHING}:`;
+  if (token.startsWith(switchingPrefix)) {
+    const target = energyTargetOf(token.slice(switchingPrefix.length));
+    return target ? { energySwitch: { target, state: 'switching' } } : null;
   }
   return null;
 }
