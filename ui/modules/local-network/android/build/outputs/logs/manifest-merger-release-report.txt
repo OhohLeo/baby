@@ -1,0 +1,32 @@
+-- Merging decision tree log ---
+manifest
+ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:1:1-27:12
+INJECTED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:1:1-27:12
+	package
+		INJECTED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml
+	xmlns:android
+		ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:1:11-69
+uses-permission#android.permission.ACCESS_WIFI_STATE
+ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:22:5-76
+	android:name
+		ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:22:22-73
+uses-permission#android.permission.CHANGE_WIFI_STATE
+ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:23:5-76
+	android:name
+		ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:23:22-73
+uses-permission#android.permission.ACCESS_NETWORK_STATE
+ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:24:5-79
+	android:name
+		ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:24:22-76
+uses-permission#android.permission.CHANGE_NETWORK_STATE
+ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:25:5-79
+	android:name
+		ADDED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml:25:22-76
+uses-sdk
+INJECTED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml reason: use-sdk injection requested
+INJECTED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml
+INJECTED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml
+	android:targetSdkVersion
+		INJECTED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml
+	android:minSdkVersion
+		INJECTED from /home/lmartin/git/baby/ui/modules/local-network/android/src/main/AndroidManifest.xml

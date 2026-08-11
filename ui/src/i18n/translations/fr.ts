@@ -91,6 +91,15 @@ const fr: TranslationDictionary = {
     failed: 'Échec de la connexion Wi-Fi',
     startingHotspot: 'Démarrage du point d’accès…',
     useHotspot: 'Utiliser le point d’accès',
+    joiningHotspot: 'Connexion au point d’accès de l’appareil…',
+    rejoiningHotspot: 'Reconnexion au point d’accès de l’appareil…',
+    joinAutomatically: 'Connecter automatiquement',
+    joinDeclinedHint:
+      'L’application n’a pas pu rejoindre automatiquement le point d’accès. Rejoignez-le depuis vos réglages Wi-Fi, ou réessayez.',
+    joinPermissionHint:
+      'Autorisez l’accès aux appareils Wi-Fi à proximité pour que l’application rejoigne le point d’accès à votre place.',
+    joinWifiOffHint:
+      'Activez le Wi-Fi pour que l’application puisse rejoindre le point d’accès de l’appareil.',
     hotspotInstructions:
       'Rejoignez le point d’accès de l’appareil sur votre téléphone, puis revenez ici. SSID et mot de passe ci-dessous.',
     hotspotReachabilityHint:
@@ -171,7 +180,9 @@ const fr: TranslationDictionary = {
     retry: 'Réessayer',
     empty: "Pas encore de photo. Capturez-en une pour l'afficher ici.",
     needsWifi: 'L’aperçu nécessite le Wi-Fi. La capture fonctionne encore en Bluetooth.',
+    needsWifiAp: 'En attente de la connexion au point d’accès de l’appareil.',
     needsBle: 'Connectez-vous en Bluetooth pour capturer.',
+    hotspotJoinTitle: 'L’aperçu photo nécessite le point d’accès de l’appareil',
     previewLabel: 'Dernière photo de {{name}}',
     notification: 'Nouvelle photo sur {{name}} (#{{id}})',
   },

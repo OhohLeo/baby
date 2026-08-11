@@ -1,8 +1,12 @@
 #include "Logger.h"
+
 #include <Arduino.h>
+
+#include <array>
 #include <cstdarg>
 #include <cstdio>
-#include <array>
+
+#include "Config.h"
 
 // BLE log-streaming sink: Logger stays BLE-agnostic by calling a registered
 // function pointer (set via `logger::setBleLogSink`); the BleConnectivity lib
@@ -13,14 +17,15 @@
 static void (*s_bleSinkOrNull)(const char*, size_t) = nullptr;
 // Optional SD lock hooks (Storage registers storage::lockSd/unlockSd) so
 // flush() serialises against Core-1 capture and HTTP without a Storage dep.
-static void (*s_sdLockOrNull)() = nullptr;
+static bool (*s_sdLockOrNull)() = nullptr;
 static void (*s_sdUnlockOrNull)() = nullptr;
 
 #if LOG_ENABLE_FILE
 #include <SD_MMC.h>
 #include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
+
 #include <cstring>
 #endif
 
@@ -46,13 +51,20 @@ static volatile bool s_initialized = false;
 // cppcheck-suppress unusedFunction
 static auto level_to_name(int level) -> const char* {
     switch (level) {
-        case static_cast<int>(LogLevel::TRACE): return "trace";
-        case static_cast<int>(LogLevel::DEBUG): return "debug";
-        case static_cast<int>(LogLevel::INFO):  return "info";
-        case static_cast<int>(LogLevel::WARN):  return "warn";
-        case static_cast<int>(LogLevel::ERROR): return "error";
-        case static_cast<int>(LogLevel::FATAL): return "fatal";
-        default:           return "info";
+        case static_cast<int>(LogLevel::TRACE):
+            return "trace";
+        case static_cast<int>(LogLevel::DEBUG):
+            return "debug";
+        case static_cast<int>(LogLevel::INFO):
+            return "info";
+        case static_cast<int>(LogLevel::WARN):
+            return "warn";
+        case static_cast<int>(LogLevel::ERROR):
+            return "error";
+        case static_cast<int>(LogLevel::FATAL):
+            return "fatal";
+        default:
+            return "info";
     }
 }
 
@@ -64,11 +76,21 @@ static void escape_json_string(char* dst, const char* src, size_t dst_size) {
             if (j + 2 >= dst_size - 1) break;
             dst[j++] = '\\';
             switch (c) {
-                case '"':  dst[j++] = '"'; break;
-                case '\\': dst[j++] = '\\'; break;
-                case '\n': dst[j++] = 'n'; break;
-                case '\r': dst[j++] = 'r'; break;
-                case '\t': dst[j++] = 't'; break;
+                case '"':
+                    dst[j++] = '"';
+                    break;
+                case '\\':
+                    dst[j++] = '\\';
+                    break;
+                case '\n':
+                    dst[j++] = 'n';
+                    break;
+                case '\r':
+                    dst[j++] = 'r';
+                    break;
+                case '\t':
+                    dst[j++] = 't';
+                    break;
             }
         } else {
             dst[j++] = c;
@@ -80,22 +102,22 @@ static void escape_json_string(char* dst, const char* src, size_t dst_size) {
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 void log(LogLevel level, const char* tag, const char* fmt, ...) {
     if (!s_initialized) return;
-    
+
     std::array<char, 256> msg_buf{};
     va_list args;
     va_start(args, fmt);
     vsnprintf(msg_buf.data(), msg_buf.size(), fmt, args);
     va_end(args);
-    
+
     std::array<char, 300> escaped_msg{};
     escape_json_string(escaped_msg.data(), msg_buf.data(), escaped_msg.size());
-    
+
     std::array<char, 400> json_line{};
     int len = snprintf(json_line.data(), json_line.size(),
-        "{\"name\":\"esp32\",\"hostname\":\"esp32-s3\",\"pid\":1,"
-        "\"level\":%d,\"tag\":\"%s\",\"msg\":\"%s\",\"time\":%lu,\"v\":0}\n",
-        static_cast<int>(level), tag, escaped_msg.data(), millis());
-    
+                       "{\"name\":\"esp32\",\"hostname\":\"esp32-s3\",\"pid\":1,"
+                       "\"level\":%d,\"tag\":\"%s\",\"msg\":\"%s\",\"time\":%lu,\"v\":0}\n",
+                       static_cast<int>(level), tag, escaped_msg.data(), millis());
+
 #if LOG_ENABLE_SERIAL
     if (len > 0 && len < static_cast<int>(json_line.size())) {
         Serial.print(json_line.data());
@@ -109,7 +131,8 @@ void log(LogLevel level, const char* tag, const char* fmt, ...) {
     // the caller or partially writing. Serial output above is unaffected.
     if (s_sd_ready && !s_is_flushing && s_ring_buffer.mutex) {
         if (xSemaphoreTake(s_ring_buffer.mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-            size_t available = (s_ring_buffer.head - s_ring_buffer.tail + LOG_RING_BUFFER_SIZE) % LOG_RING_BUFFER_SIZE;
+            size_t available = (s_ring_buffer.head - s_ring_buffer.tail + LOG_RING_BUFFER_SIZE) %
+                               LOG_RING_BUFFER_SIZE;
             size_t free_space = LOG_RING_BUFFER_SIZE - available - 1;
 
             if (free_space >= static_cast<size_t>(len)) {
@@ -134,8 +157,7 @@ void log(LogLevel level, const char* tag, const char* fmt, ...) {
     // The ring buffer's drop counter emits a Serial-only WARNING at 100-line
     // boundaries — never a `LOG_WARNING`, to avoid recursing back through
     // this enqueue path.
-    if (s_bleSinkOrNull != nullptr && len > 0 &&
-        len < static_cast<int>(json_line.size())) {
+    if (s_bleSinkOrNull != nullptr && len > 0 && len < static_cast<int>(json_line.size())) {
         s_bleSinkOrNull(json_line.data(), static_cast<size_t>(len));
     }
 }
@@ -154,20 +176,33 @@ void flush() {
     if (!s_sd_ready || s_is_flushing) {
         return;
     }
-    
+
     // Take the SD lock BEFORE raising s_is_flushing: log() drops file entries
     // while the flag is up, so blocking on a Core-1 capture holding the SD bus
     // with the flag already set would silently discard every log line written
     // during the capture. With this ordering the ring keeps filling while we
     // wait for the bus.
+    //
+    // The hook is bounded (cfg::SD_LOCK_TIMEOUT_MS). On a timeout we return
+    // WITHOUT setting s_is_flushing and without touching the ring: the lines
+    // stay queued and the next flush tick retries. Writing anyway would race
+    // whichever task is holding the bus.
+    bool sdLocked = false;
     if (s_sdLockOrNull != nullptr) {
-        s_sdLockOrNull();
+        sdLocked = s_sdLockOrNull();
+        if (!sdLocked) {
+            Serial.printf(
+                "{\"level\":40,\"tag\":\"LOGGER\",\"msg\":\"SD bus busy — "
+                "deferring flush\",\"time\":%lu}\n",
+                millis());
+            return;
+        }
     }
     s_is_flushing = true;
-    
+
     std::array<char, 1024> buffer{};
     size_t bytes_read = 0;
-    
+
     if (s_ring_buffer.mutex && xSemaphoreTake(s_ring_buffer.mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         size_t available = ring_buffer_available();
         bytes_read = (available < buffer.size() - 1) ? available : buffer.size() - 1;
@@ -181,27 +216,32 @@ void flush() {
         }
         xSemaphoreGive(s_ring_buffer.mutex);
     }
-    
+
     if (bytes_read > 0) {
         buffer[bytes_read] = '\0';
-        
+
         File file = SD_MMC.open(LOG_FILE_PATH, FILE_APPEND);
         if (file) {
-            size_t written = file.write(reinterpret_cast<const uint8_t*>(buffer.data()), bytes_read);
+            size_t written =
+                file.write(reinterpret_cast<const uint8_t*>(buffer.data()), bytes_read);
             file.close();
-            
+
             if (written != bytes_read) {
                 // Use direct Serial output to avoid recursion
-                Serial.printf("{\"level\":50,\"tag\":\"LOGGER\",\"msg\":\"SD write incomplete: %zu/%zu bytes\",\"time\":%lu}\n", 
-                             written, bytes_read, millis());
+                Serial.printf(
+                    "{\"level\":50,\"tag\":\"LOGGER\",\"msg\":\"SD write incomplete: %zu/%zu "
+                    "bytes\",\"time\":%lu}\n",
+                    written, bytes_read, millis());
             }
         } else {
-            Serial.printf("{\"level\":50,\"tag\":\"LOGGER\",\"msg\":\"Failed to open %s for append\",\"time\":%lu}\n",
-                         LOG_FILE_PATH, millis());
+            Serial.printf(
+                "{\"level\":50,\"tag\":\"LOGGER\",\"msg\":\"Failed to open %s for "
+                "append\",\"time\":%lu}\n",
+                LOG_FILE_PATH, millis());
         }
     }
 
-    if (s_sdUnlockOrNull != nullptr) {
+    if (sdLocked && s_sdUnlockOrNull != nullptr) {
         s_sdUnlockOrNull();
     }
     s_is_flushing = false;
@@ -252,29 +292,21 @@ void init() {
     s_ring_buffer.head = 0;
     s_ring_buffer.tail = 0;
     s_ring_buffer.mutex = xSemaphoreCreateMutex();
-    
+
     if (!s_ring_buffer.mutex) {
         Serial.println("{\"level\":60,\"tag\":\"LOGGER\",\"msg\":\"Failed to create mutex\"}");
         return;
     }
-    
+
     s_sd_ready = false;
-    
-    xTaskCreatePinnedToCore(
-        flush_task,
-        "log_flush",
-        4096,
-        nullptr,
-        1,
-        &s_flush_task_handle,
-        0
-    );
-    
+
+    xTaskCreatePinnedToCore(flush_task, "log_flush", 4096, nullptr, 1, &s_flush_task_handle, 0);
+
     if (!s_flush_task_handle) {
         Serial.println("{\"level\":60,\"tag\":\"LOGGER\",\"msg\":\"Failed to create flush task\"}");
     }
 #endif
-    
+
     s_initialized = true;
 }
 
@@ -291,10 +323,23 @@ void shutdown() {
     // Ask the background flush task to stop and wait for it to exit. After this
     // loop we are the only context touching the SD/SPI bus (H3), so the
     // synchronous drain below cannot race an async write.
+    // Bounded: the flush task can be parked on the SD lock behind a wedged
+    // Core-1 write, and an unbounded spin here would keep the device awake
+    // (and out of deep sleep) forever instead of just losing the tail of the
+    // log. cfg::SD_LOCK_TIMEOUT_MS is that task's own worst case; allow one
+    // full window plus a tick of slack.
     if (s_flush_task_handle != nullptr) {
         s_stop_flush_task = true;
-        while (s_flush_task_handle != nullptr) {
+        const uint32_t deadline = millis() + cfg::SD_LOCK_TIMEOUT_MS + 100;
+        while (s_flush_task_handle != nullptr && static_cast<int32_t>(millis() - deadline) < 0) {
             vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        if (s_flush_task_handle != nullptr) {
+            Serial.printf(
+                "{\"level\":40,\"tag\":\"LOGGER\",\"msg\":\"flush task did not "
+                "exit in time — skipping final drain\",\"time\":%lu}\n",
+                millis());
+            return;
         }
     }
 
@@ -319,7 +364,7 @@ void setBleLogSink(BleLogSinkFn sink) {
     s_bleSinkOrNull = sink;
 }
 
-void setSdLockHooks(SdLockFn lockFn, SdLockFn unlockFn) {
+void setSdLockHooks(SdLockFn lockFn, SdUnlockFn unlockFn) {
     s_sdLockOrNull = lockFn;
     s_sdUnlockOrNull = unlockFn;
 }

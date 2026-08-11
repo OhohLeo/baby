@@ -105,6 +105,60 @@ void testProvisioningStrategyRejectsUnknown() {
     TEST_ASSERT_EQUAL_STRING("rejoin_first", wifiManager::provisioningStrategyString());
 }
 
+// ---------------------------------------------------------------------------
+// SoftAP lifecycle. `deadlineReached` is pure and is the ONLY deadline
+// comparison in the AP idle / teardown-grace / sleep-stagger chain, so its
+// rollover behaviour is worth pinning here rather than discovering it 49.7 days
+// into a deployment. The remaining cases assert the idle-mode contract: nothing
+// in this API may arm state or touch the radio while no AP is up.
+// ---------------------------------------------------------------------------
+
+void testDeadlineNotReachedBefore() {
+    TEST_ASSERT_FALSE(wifiManager::deadlineReached(1000, 2000));
+}
+
+void testDeadlineReachedExactlyOnDeadline() {
+    TEST_ASSERT_TRUE(wifiManager::deadlineReached(2000, 2000));
+}
+
+void testDeadlineReachedAfter() {
+    TEST_ASSERT_TRUE(wifiManager::deadlineReached(2001, 2000));
+}
+
+void testDeadlineReachedAcrossMillisRollover() {
+    // now has wrapped past the deadline: 0x10 - 0xFFFFFFF0 == 0x20 as a signed
+    // difference, so the deadline IS reached. A naive `now > deadline` reports
+    // false here and would hold the AP (and the device) up for ~49 days.
+    TEST_ASSERT_TRUE(wifiManager::deadlineReached(0x10, 0xFFFFFFF0));
+}
+
+void testDeadlineNotReachedJustBeforeRollover() {
+    TEST_ASSERT_FALSE(wifiManager::deadlineReached(0xFFFFFFF0, 0x10));
+}
+
+void testTickSoftApReportsNoApWhenIdle() {
+    TEST_ASSERT_EQUAL(wifiManager::ApTick::NoAp, wifiManager::tickSoftAp());
+}
+
+void testStopSoftApFalseWhenNotAp() {
+    TEST_ASSERT_FALSE(wifiManager::stopSoftAp());
+}
+
+void testNoteApActivityIsNoOpWhenIdle() {
+    // No AP → no deadline armed, so the next tick must still say NoAp (an armed
+    // deadline would make a later AP-less tick claim Expired).
+    wifiManager::noteApActivity();
+    TEST_ASSERT_EQUAL(wifiManager::ApTick::NoAp, wifiManager::tickSoftAp());
+}
+
+void testIsSoftApActiveFalseWhenIdle() {
+    TEST_ASSERT_FALSE(wifiManager::isSoftApActive());
+}
+
+void testSoftApStationCountZeroWhenIdle() {
+    TEST_ASSERT_EQUAL_UINT8(0, wifiManager::softApStationCount());
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -130,6 +184,17 @@ void setup() {
     RUN_TEST(testProvisioningStrategyDefaultsToRejoinFirst);
     RUN_TEST(testProvisioningStrategyRoundTrip);
     RUN_TEST(testProvisioningStrategyRejectsUnknown);
+    // SoftAP lifecycle (deadlineReached is pure; the rest pin the idle contract)
+    RUN_TEST(testDeadlineNotReachedBefore);
+    RUN_TEST(testDeadlineReachedExactlyOnDeadline);
+    RUN_TEST(testDeadlineReachedAfter);
+    RUN_TEST(testDeadlineReachedAcrossMillisRollover);
+    RUN_TEST(testDeadlineNotReachedJustBeforeRollover);
+    RUN_TEST(testTickSoftApReportsNoApWhenIdle);
+    RUN_TEST(testStopSoftApFalseWhenNotAp);
+    RUN_TEST(testNoteApActivityIsNoOpWhenIdle);
+    RUN_TEST(testIsSoftApActiveFalseWhenIdle);
+    RUN_TEST(testSoftApStationCountZeroWhenIdle);
     UNITY_END();
 }
 

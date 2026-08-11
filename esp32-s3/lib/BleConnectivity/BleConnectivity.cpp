@@ -1,10 +1,13 @@
 #include "BleConnectivity.h"
+
+#include <NimBLEDevice.h>
+
+#include <atomic>
+
 #include "BleLogStreaming.h"
 #include "Config.h"
 #include "Logger.h"
 #include "RgbLed.h"
-
-#include <NimBLEDevice.h>
 
 static NimBLEServer* pServer = nullptr;
 static NimBLECharacteristic* pCommandChar = nullptr;
@@ -29,26 +32,76 @@ static bool s_inTeardown = false;
 static bool advertising = false;
 static bool advertisingConfigured = false;
 
+// --- Cross-core notify gate --------------------------------------------------
+// The characteristic pointers above are read from THREE contexts: loop()
+// (Core 0), the NimBLE host task (Command writes), and the Core-1 photo task
+// (PHOTO:/PHOTO_FAILED). Only teardown() frees them, via
+// NimBLEDevice::deinit(true) — which destroys NimBLEServer and every
+// NimBLECharacteristic. A bare `if (pStatusChar)` null check is TOCTOU against
+// that: the pointers are nulled only AFTER deinit returns, so a notifier can
+// pass the check and then dereference freed heap.
+//
+// The gate makes the two orderings mutually exclusive with sequentially
+// consistent atomics:
+//   * a notifier increments s_notifyInFlight and THEN reads s_shuttingDown;
+//   * teardown() stores s_shuttingDown and THEN waits for s_notifyInFlight==0.
+// So a notifier either registered before the flag was set (teardown waits for
+// it) or observes the flag and bails without touching a pointer. No mutex,
+// therefore no way to deadlock nimble_port_stop() against a host task parked
+// on our own lock.
+static std::atomic<bool> s_shuttingDown{false};
+static std::atomic<int> s_notifyInFlight{0};
+
+namespace {
+class NotifyGate {
+   public:
+    NotifyGate() {
+        s_notifyInFlight.fetch_add(1);
+        open_ = !s_shuttingDown.load();
+        if (!open_) {
+            s_notifyInFlight.fetch_sub(1);
+        }
+    }
+    ~NotifyGate() {
+        if (open_) {
+            s_notifyInFlight.fetch_sub(1);
+        }
+    }
+    bool open() const { return open_; }
+    NotifyGate(const NotifyGate&) = delete;
+    NotifyGate& operator=(const NotifyGate&) = delete;
+
+   private:
+    bool open_;
+};
+}  // namespace
+
 class CommandCallbackHandler : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo) override {
         std::string value = pCharacteristic->getValue();
         LOG_INFO(TAG_BLE, "Command received: %s", value.c_str());
 
+        // EVERY Command write is BLE activity, not just the PING keep-alive.
+        // The hook does two things for the owner: it defers the inactivity
+        // timeout, and it promotes the active transport Idle → BleActive so
+        // `TRANSPORT:ble` (and HTTP `current_transport`) describe the channel
+        // the app is actually talking on. Gating it on PING alone left a
+        // freshly-provisioned session reporting `idle` for up to a full
+        // heartbeat period, and made the SWITCH:ble no-op guard miss.
+        //
+        // It stays deliberately separate from commandCallback: only the
+        // latter carries app-level side effects (LongPressWindow → PhotoWake
+        // promotion), which a link-level heartbeat must not trigger.
+        if (activityCallback) {
+            activityCallback();
+        }
+
         if (bleConnectivity::isPingPayload(value)) {
-            // A PING is activity: it must reset the inactivity timer
-            // (feature.md §2 — "a steady heartbeat keeps the device awake"),
-            // but it must NOT reach commandCallback, whose app-level handling
-            // promotes LongPressWindow → PhotoWake. Hence a dedicated hook
-            // rather than falling through to the command path.
-            //
-            // PING also short-circuits before handleBleCommand, so its LED
-            // flash is emitted here (non-PING commands flash once via
-            // handleBleCommand's entry hook). One flash per write — matches
-            // esp32_spec.md §6 ("rgb: command flash exactly once per write").
+            // PING short-circuits before handleBleCommand, so its LED flash is
+            // emitted here (non-PING commands flash once via handleBleCommand's
+            // entry hook). One flash per write — matches esp32_spec.md §6
+            // ("rgb: command flash exactly once per write").
             rgbLed::flashCommand();
-            if (activityCallback) {
-                activityCallback();
-            }
             if (pStatusChar) {
                 pStatusChar->setValue(cfg::BLE_PAYLOAD_PONG);
                 pStatusChar->notify();
@@ -104,15 +157,11 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         // Wi-Fi-friendly link params from the first connection event: 100–200 ms
         // interval, slave latency 4 (skip up to 4 events), 4 s supervision.
         // Units match NimBLE updateConnParams (interval = 1.25 ms, timeout = 10 ms).
-        pServer->updateConnParams(connHandle,
-                                  cfg::BLE_WIFI_COEX_CONN_INTERVAL_MIN,
-                                  cfg::BLE_WIFI_COEX_CONN_INTERVAL_MAX,
-                                  cfg::BLE_WIFI_COEX_LATENCY,
+        pServer->updateConnParams(connHandle, cfg::BLE_WIFI_COEX_CONN_INTERVAL_MIN,
+                                  cfg::BLE_WIFI_COEX_CONN_INTERVAL_MAX, cfg::BLE_WIFI_COEX_LATENCY,
                                   cfg::BLE_CONN_SUPERVISION_TIMEOUT);
-        LOG_INFO(TAG_BLE,
-                 "Central connected, MTU=%u (conn_handle=%u) coex params %u-%u lat=%u",
-                 static_cast<unsigned int>(mtu),
-                 static_cast<unsigned int>(connHandle),
+        LOG_INFO(TAG_BLE, "Central connected, MTU=%u (conn_handle=%u) coex params %u-%u lat=%u",
+                 static_cast<unsigned int>(mtu), static_cast<unsigned int>(connHandle),
                  static_cast<unsigned int>(cfg::BLE_WIFI_COEX_CONN_INTERVAL_MIN),
                  static_cast<unsigned int>(cfg::BLE_WIFI_COEX_CONN_INTERVAL_MAX),
                  static_cast<unsigned int>(cfg::BLE_WIFI_COEX_LATENCY));
@@ -124,8 +173,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         // canonical update point for the refuse-below-256 START guard and
         // for the per-notify fragment cap `min(MTU,512)-3`.
         bleLogStreaming::onNegotiatedMtu(mtu);
-        LOG_INFO(TAG_BLE, "Negotiated MTU updated=%u",
-                 static_cast<unsigned int>(mtu));
+        LOG_INFO(TAG_BLE, "Negotiated MTU updated=%u", static_cast<unsigned int>(mtu));
     }
 
     void onDisconnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo, int reason) override {
@@ -148,8 +196,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         // Wi-Fi-active on purpose); the central should observe a clean
         // disconnect (analogous to GOING_TO_SLEEP).
         if (s_inTeardown) {
-            LOG_INFO(TAG_BLE,
-                     "Central disconnected during transport teardown, reason=0x%04x",
+            LOG_INFO(TAG_BLE, "Central disconnected during transport teardown, reason=0x%04x",
                      static_cast<unsigned int>(reason));
             return;
         }
@@ -182,8 +229,7 @@ static ServerCallbacks serverCallbacks;
 // under Bluedroid. `subValue` bit 0 = notifications, bit 1 = indications;
 // enabling either counts as "central subscribed" for a NOTIFY-only char.
 class StatusCharCallbacks : public NimBLECharacteristicCallbacks {
-    void onSubscribe(NimBLECharacteristic* pCharacteristic,
-                     NimBLEConnInfo& connInfo,
+    void onSubscribe(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo,
                      uint16_t subValue) override {
         // Mirror the original Status CCCD handler: emit LINK_READY when the
         // central enables notifications (Status is NOTIFY-only, so subValue
@@ -194,14 +240,12 @@ class StatusCharCallbacks : public NimBLECharacteristicCallbacks {
         }
     }
 
-    void onStatus(NimBLECharacteristic* pCharacteristic,
-                  int code) override {
+    void onStatus(NimBLECharacteristic* pCharacteristic, int code) override {
         // NimBLE calls this after a notify/indicate attempt. Non-zero usually
         // means the PDU never left (CCCD off, link busy, length > MTU-3) —
         // the LOG_DEBUG in notifyStatus alone cannot see that failure.
         if (code != 0) {
-            LOG_WARNING(TAG_BLE, "Status notify failed status=%d len=%u",
-                        code,
+            LOG_WARNING(TAG_BLE, "Status notify failed status=%d len=%u", code,
                         static_cast<unsigned int>(pCharacteristic->getValue().size()));
         }
     }
@@ -214,8 +258,7 @@ static StatusCharCallbacks statusCharCallbacks;
 // onSubscribe. The stream task gates `notify()` on this flag so notifications
 // never go into an unsubscribed peer.
 class LogStreamCharCallbacks : public NimBLECharacteristicCallbacks {
-    void onSubscribe(NimBLECharacteristic* pCharacteristic,
-                     NimBLEConnInfo& connInfo,
+    void onSubscribe(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo,
                      uint16_t subValue) override {
         // bit 0 = notifications, bit 1 = indications; enabling either counts
         // as "central subscribed" for Log Stream's NOTIFY-only characteristic.
@@ -249,19 +292,14 @@ void init() {
 
     NimBLEService* pBabyControl = pServer->createService(cfg::BLE_SERVICE_BABY_CONTROL);
 
-    pCommandChar = pBabyControl->createCharacteristic(
-        cfg::BLE_CHAR_COMMAND,
-        NIMBLE_PROPERTY::WRITE
-    );
+    pCommandChar =
+        pBabyControl->createCharacteristic(cfg::BLE_CHAR_COMMAND, NIMBLE_PROPERTY::WRITE);
     pCommandChar->setCallbacks(&commandHandler);
 
     // Status — device→app notifications. NimBLE auto-creates the 0x2902 CCCD;
     // the onSubscribe handler above emits LINK_READY when the central
     // subscribes, mirroring the Bluedroid BLE2902 + descriptor-callback path.
-    pStatusChar = pBabyControl->createCharacteristic(
-        cfg::BLE_CHAR_STATUS,
-        NIMBLE_PROPERTY::NOTIFY
-    );
+    pStatusChar = pBabyControl->createCharacteristic(cfg::BLE_CHAR_STATUS, NIMBLE_PROPERTY::NOTIFY);
     pStatusChar->setCallbacks(&statusCharCallbacks);
 
     // Log Control — app→device Start/Stop for log streaming (uint8 opcode).
@@ -277,26 +315,20 @@ void init() {
     // those writes and START/STOP never reach the device. WRITE stays
     // advertised so a with-response client also works.
     pLogControlChar = pBabyControl->createCharacteristic(
-        cfg::BLE_CHAR_LOG_CONTROL,
-        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR
-    );
+        cfg::BLE_CHAR_LOG_CONTROL, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
     pLogControlChar->setCallbacks(&logControlHandler);
 
     // Log Stream — device→app notifications of UTF-8 log lines. NimBLE
     // auto-creates the 0x2902 CCCD; the onSubscribe handler flips the
     // `bleLogStreaming::s_centralSubscribed` flag so the `log_ble_stream`
     // task gates `notify()` on subscription state.
-    pLogStreamChar = pBabyControl->createCharacteristic(
-        cfg::BLE_CHAR_LOG_STREAM,
-        NIMBLE_PROPERTY::NOTIFY
-    );
+    pLogStreamChar =
+        pBabyControl->createCharacteristic(cfg::BLE_CHAR_LOG_STREAM, NIMBLE_PROPERTY::NOTIFY);
     pLogStreamChar->setCallbacks(&logStreamCharCallbacks);
 
     NimBLEService* pDeviceInfo = pServer->createService("0000180a-0000-1000-8000-00805f9b34fb");
     NimBLECharacteristic* pFirmwareRevision = pDeviceInfo->createCharacteristic(
-        "00002a26-0000-1000-8000-00805f9b34fb",
-        NIMBLE_PROPERTY::READ
-    );
+        "00002a26-0000-1000-8000-00805f9b34fb", NIMBLE_PROPERTY::READ);
     pFirmwareRevision->setValue(cfg::FIRMWARE_REVISION);
 
     // NimBLE 2.x auto-starts all services when the GATT server starts; the
@@ -323,19 +355,55 @@ void init() {
     LOG_INFO(TAG_BLE, "BLE GATT server initialized");
 }
 
+// Wait for every in-flight notifier to leave the characteristic pointers.
+// Bounded: a stuck notifier must not wedge a transport switch forever, so on
+// expiry we log and proceed (the residual exposure is strictly smaller than
+// not waiting at all, which is what the pre-fix code did).
+static void quiesceNotifiers() {
+    const uint32_t deadline = millis() + cfg::BLE_TEARDOWN_QUIESCE_MS;
+    while (s_notifyInFlight.load() > 0 && static_cast<int32_t>(millis() - deadline) < 0) {
+        delay(1);
+    }
+    const int stragglers = s_notifyInFlight.load();
+    if (stragglers > 0) {
+        LOG_WARNING(TAG_BLE, "BLE teardown: %d notifier(s) still in flight after %lu ms",
+                    stragglers, static_cast<unsigned long>(cfg::BLE_TEARDOWN_QUIESCE_MS));
+    }
+}
+
 void teardown() {
     // R2 #1 inactive-radio full teardown (esp32_spec §4.3). Called from
     // finalizeWifiBringUp AFTER setActiveTransport(Wifi*) emits
-    // TRANSPORT:wifi_*. Idempotent — a no-op if BLE was never initialised.
+    // TRANSPORT:wifi_*, and from the pre-deep-sleep radio shutdown.
+    // Idempotent — a no-op if BLE was never initialised (or already torn down).
     if (!s_initialized) {
         return;
     }
     s_inTeardown = true;  // suppress onDisconnect's Wi-Fi teardown + ad resume
     stopAdvertising();
-    // Stop the BLE log stream (idempotent). Safe to invoke directly: the
-    // helper flips streaming off + clears central-subscribed + drops the ring;
-    // the log_ble_stream task is not deleted (per its own NOTE), only gated.
-    bleLogStreaming::onDisconnect();
+
+    // 1. Close the notify gate, then drain notifiers that are already inside
+    //    a setValue()/notify() pair. Without this the Core-1 photo task and
+    //    the NimBLE host task can be mid-dereference when deinit() frees the
+    //    characteristics below.
+    s_shuttingDown.store(true);
+    quiesceNotifiers();
+
+    // 2. Let the PDUs the caller queued immediately before this call
+    //    (CONNECTED:<mode>, WIFI_READY:<ip>, TRANSPORT:wifi_*) reach the air.
+    //    notify() is fire-and-forget: the controller ships on the next
+    //    connection event, which at the coex params is up to
+    //    (1 + latency) * intervalMax away — so without this window all three
+    //    die inside nimble_port_stop() and the app never learns the IP.
+    delay(cfg::BLE_NOTIFY_FLUSH_MS);
+
+    // 3. Stop the BLE log stream AND drop the cached Log Stream
+    //    characteristic, waiting for the `log_ble_stream` task to leave its
+    //    notify batch. `onDisconnect()` alone clears only the gating flags —
+    //    the task can already be past them, holding the raw pointer that
+    //    deinit() is about to free.
+    bleLogStreaming::clearStreamCharacteristic();
+
     linkReadyEmitted = false;
     s_statusSubscribed = false;
     // NimBLEDevice::deinit(true) releases the BLE controller + host task; it
@@ -351,11 +419,24 @@ void teardown() {
     advertisingConfigured = false;
     s_initialized = false;  // so a subsequent init() rebuilds the GATT server.
     s_inTeardown = false;
-    LOG_INFO(TAG_BLE,
-             "BLE torn down after transport switch (central disconnected)");
+    // Re-open the gate last: the pointers are null now, so notifiers take the
+    // cheap null check and a later init() finds a usable stack.
+    s_shuttingDown.store(false);
+    LOG_INFO(TAG_BLE, "BLE torn down after transport switch (central disconnected)");
 }
 
 void startAdvertising() {
+    // The NimBLE stack must be up. After teardown() the host is de-inited and
+    // m_synced is false: getAdvertising() would heap-allocate a fresh
+    // NimBLEAdvertising against a dead stack (leaked), start() would bail at
+    // "Host not synced!", and the old code still latched advertising = true —
+    // so isAdvertising() lied, every later long press took the "already
+    // advertising" branch, and nothing was ever on the air again. Callers that
+    // legitimately want BLE back (processPendingSwitch) call init() first.
+    if (!s_initialized) {
+        LOG_WARNING(TAG_BLE, "startAdvertising ignored — BLE stack is down (call init() first)");
+        return;
+    }
     NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
     // The payload setup is additive — addServiceUUID() appends to the
     // advertisement data every call, so repeating it would grow the packet
@@ -375,12 +456,23 @@ void startAdvertising() {
         pAdvertising->setName(cfg::BLE_DEVICE_NAME);
         advertisingConfigured = true;
     }
-    pAdvertising->start();
+    // Honour the return: a failed start must NOT leave isAdvertising() true,
+    // or the "start it if it isn't already" callers permanently believe the
+    // advertiser is up.
+    if (!pAdvertising->start()) {
+        LOG_ERROR(TAG_BLE, "BLE advertising failed to start");
+        advertising = false;
+        return;
+    }
     advertising = true;
     LOG_INFO(TAG_BLE, "BLE advertising started");
 }
 
 void stopAdvertising() {
+    if (!s_initialized) {
+        advertising = false;
+        return;  // stack already down; nothing to stop
+    }
     NimBLEDevice::getAdvertising()->stop();
     advertising = false;
     LOG_INFO(TAG_BLE, "BLE advertising stopped");
@@ -389,20 +481,18 @@ void stopAdvertising() {
 bool isAdvertising() { return advertising; }
 
 void notifyStatus(const String& payload) {
-    if (pStatusChar) {
-        pStatusChar->setValue(payload.c_str());
-        pStatusChar->notify();
-        LOG_DEBUG(TAG_BLE, "BLE notify: %s", payload.c_str());
+    NotifyGate gate;
+    if (!gate.open() || pStatusChar == nullptr) {
+        return;
     }
+    pStatusChar->setValue(payload.c_str());
+    pStatusChar->notify();
+    LOG_DEBUG(TAG_BLE, "BLE notify: %s", payload.c_str());
 }
 
-void notifyConnected(const String& mode) {
-    notifyStatus("CONNECTED:" + mode);
-}
+void notifyConnected(const String& mode) { notifyStatus("CONNECTED:" + mode); }
 
-void notifyWifiFailed() {
-    notifyStatus(cfg::BLE_PAYLOAD_WIFI_FAILED);
-}
+void notifyWifiFailed() { notifyStatus(cfg::BLE_PAYLOAD_WIFI_FAILED); }
 
 void notifyWifiReady(const String& ip) {
     notifyStatus(String(cfg::BLE_PAYLOAD_WIFI_READY) + ":" + ip);
@@ -427,25 +517,36 @@ void notifySwitchFailed(const String& kind) {
     notifyStatus(String(cfg::BLE_PAYLOAD_SWITCH_FAILED) + ":" + kind);
 }
 
-void notifyPref(const String& value) {
-    notifyStatus(String(cfg::BLE_PAYLOAD_PREF) + ":" + value);
-}
+void notifyPref(const String& value) { notifyStatus(String(cfg::BLE_PAYLOAD_PREF) + ":" + value); }
 
 void notifyPhoto(uint32_t id) {
     // String(uint32_t) renders unpadded decimal — the canonical wire form.
     notifyStatus(String(cfg::BLE_PAYLOAD_PHOTO) + ":" + String(id));
 }
 
-void notifyPhotoFailed() {
-    notifyStatus(cfg::BLE_PAYLOAD_PHOTO_FAILED);
+void notifyPhotoFailed() { notifyStatus(cfg::BLE_PAYLOAD_PHOTO_FAILED); }
+
+void notifyPhotoResult(bool ok, uint32_t id) {
+    // Single entry point for the Core-1 photo task. The subscribed check and
+    // the notify happen under ONE gate acquisition: doing them as separate
+    // calls (isCentralConnected() && isStatusSubscribed(), then notifyPhoto())
+    // leaves a window where Core 0 tears the stack down in between, so the
+    // notify lands on freed characteristics.
+    NotifyGate gate;
+    if (!gate.open() || pStatusChar == nullptr || !s_statusSubscribed) {
+        return;
+    }
+    const String payload = ok ? (String(cfg::BLE_PAYLOAD_PHOTO) + ":" + String(id))
+                              : String(cfg::BLE_PAYLOAD_PHOTO_FAILED);
+    pStatusChar->setValue(payload.c_str());
+    pStatusChar->notify();
+    LOG_DEBUG(TAG_BLE, "BLE notify: %s", payload.c_str());
 }
 
-bool isStatusSubscribed() {
-    return s_statusSubscribed;
-}
+bool isStatusSubscribed() { return s_statusSubscribed; }
 
-static void renegotiateConnParams(uint16_t intervalMin, uint16_t intervalMax,
-                                  uint16_t latency, const char* reason) {
+static void renegotiateConnParams(uint16_t intervalMin, uint16_t intervalMax, uint16_t latency,
+                                  const char* reason) {
     if (pServer == nullptr) {
         return;
     }
@@ -456,18 +557,11 @@ static void renegotiateConnParams(uint16_t intervalMin, uint16_t intervalMax,
     for (uint8_t i = 0; i < n; ++i) {
         NimBLEConnInfo info = pServer->getPeerInfo(i);
         const uint16_t handle = info.getConnHandle();
-        pServer->updateConnParams(handle,
-                                  intervalMin,
-                                  intervalMax,
-                                  latency,
+        pServer->updateConnParams(handle, intervalMin, intervalMax, latency,
                                   cfg::BLE_CONN_SUPERVISION_TIMEOUT);
-        LOG_INFO(TAG_BLE,
-                 "Renegotiated BLE conn_handle=%u for %s (%u-%u lat=%u)",
-                 static_cast<unsigned int>(handle),
-                 reason,
-                 static_cast<unsigned int>(intervalMin),
-                 static_cast<unsigned int>(intervalMax),
-                 static_cast<unsigned int>(latency));
+        LOG_INFO(TAG_BLE, "Renegotiated BLE conn_handle=%u for %s (%u-%u lat=%u)",
+                 static_cast<unsigned int>(handle), reason, static_cast<unsigned int>(intervalMin),
+                 static_cast<unsigned int>(intervalMax), static_cast<unsigned int>(latency));
     }
 }
 
@@ -475,17 +569,14 @@ void onWifiUp() {
     // 100–200 ms + latency 4: peripheral may skip up to 4 connection events,
     // freeing RF for STA DHCP/ARP/HTTP while keeping the GATT link.
     renegotiateConnParams(cfg::BLE_WIFI_COEX_CONN_INTERVAL_MIN,
-                          cfg::BLE_WIFI_COEX_CONN_INTERVAL_MAX,
-                          cfg::BLE_WIFI_COEX_LATENCY,
+                          cfg::BLE_WIFI_COEX_CONN_INTERVAL_MAX, cfg::BLE_WIFI_COEX_LATENCY,
                           "Wi-Fi coex");
 }
 
 void onWifiDown() {
     // Wi-Fi gone — drop latency so Status/PING stay responsive.
-    renegotiateConnParams(cfg::BLE_ADV_CONN_INTERVAL_MIN,
-                          cfg::BLE_ADV_CONN_INTERVAL_MAX,
-                          0 /*latency*/,
-                          "Wi-Fi down");
+    renegotiateConnParams(cfg::BLE_ADV_CONN_INTERVAL_MIN, cfg::BLE_ADV_CONN_INTERVAL_MAX,
+                          0 /*latency*/, "Wi-Fi down");
 }
 
 size_t maxNotifyPayload() {
@@ -494,31 +585,25 @@ size_t maxNotifyPayload() {
     // (fed from onConnect / onMTUChange). Returns `size_t` so budget
     // arithmetic in `main.cpp`'s `SCAN_WIFI` case stays unsigned.
     uint16_t mtu = bleLogStreaming::getNegotiatedMtu();
-    uint16_t clamped = (mtu < 23u) ? 23u : (mtu > cfg::BLE_MTU_TARGET
-                                                ? cfg::BLE_MTU_TARGET
-                                                : mtu);
+    uint16_t clamped = (mtu < 23u) ? 23u : (mtu > cfg::BLE_MTU_TARGET ? cfg::BLE_MTU_TARGET : mtu);
     return static_cast<size_t>(clamped) - 3u;
 }
 
-NimBLECharacteristic* getCommandCharacteristic() {
-    return pCommandChar;
-}
+NimBLECharacteristic* getCommandCharacteristic() { return pCommandChar; }
 
-void setActivityCallback(ActivityCallback callback) {
-    activityCallback = callback;
-}
+void setActivityCallback(ActivityCallback callback) { activityCallback = callback; }
 
-void setDisconnectCallback(DisconnectCallback callback) {
-    disconnectCallback = callback;
-}
+void setDisconnectCallback(DisconnectCallback callback) { disconnectCallback = callback; }
 
 bool isCentralConnected() {
-    return pServer != nullptr && pServer->getConnectedCount() > 0;
+    // Same gate as the notify path: pServer is destroyed by deinit() before it
+    // is nulled, so an unguarded read can call getConnectedCount() on a
+    // destroyed object from Core 1.
+    NotifyGate gate;
+    return gate.open() && pServer != nullptr && pServer->getConnectedCount() > 0;
 }
 
-void setCommandCallback(CommandCallback callback) {
-    commandCallback = callback;
-}
+void setCommandCallback(CommandCallback callback) { commandCallback = callback; }
 
 void emitLinkReady() {
     if (!linkReadyEmitted) {
@@ -531,13 +616,9 @@ void emitLinkReady() {
     }
 }
 
-bool isLinkReadyEmitted() {
-    return linkReadyEmitted;
-}
+bool isLinkReadyEmitted() { return linkReadyEmitted; }
 
-void resetLinkReadyForTest() {
-    linkReadyEmitted = false;
-}
+void resetLinkReadyForTest() { linkReadyEmitted = false; }
 
 bool trySetLinkReadyForTest() {
     if (!linkReadyEmitted) {
@@ -547,8 +628,6 @@ bool trySetLinkReadyForTest() {
     return false;
 }
 
-bool isPingPayload(const std::string& value) {
-    return value == cfg::BLE_PAYLOAD_PING;
-}
+bool isPingPayload(const std::string& value) { return value == cfg::BLE_PAYLOAD_PING; }
 
 }  // namespace bleConnectivity

@@ -53,7 +53,12 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
               key={item.key}
               style={styles.navItem}
               onPress={() => {
-                router.push(item.href);
+                // `push` on the already-active item stacks a duplicate entry,
+                // so Back walks through repeats of the same screen. Rail items
+                // are top-level destinations: replace, and no-op when active.
+                if (!active) {
+                  router.replace(item.href);
+                }
               }}
               accessibilityLabel={translate(item.labelKey)}
             >

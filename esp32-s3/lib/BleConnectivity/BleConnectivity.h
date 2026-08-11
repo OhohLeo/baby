@@ -48,6 +48,12 @@ void notifyPref(const String& value);
 void notifyPhoto(uint32_t id);
 // PHOTO_FAILED — capture attempt failed; no identifier exists.
 void notifyPhotoFailed();
+// Emit exactly one capture outcome (`PHOTO:<id>` or `PHOTO_FAILED`), and only
+// when a central has the Status CCCD enabled. Callers on the Core-1 photo task
+// MUST use this rather than the isStatusSubscribed() + notifyPhoto*() pair:
+// the check and the notify run under one teardown gate, closing the window
+// where Core 0 frees the characteristics between the two calls.
+void notifyPhotoResult(bool ok, uint32_t id);
 // True while a central has the Status CCCD enabled (notifications/indications).
 bool isStatusSubscribed();
 // After Wi-Fi STA/AP is connecting or up: renegotiate toward
@@ -94,6 +100,6 @@ bool isPingPayload(const std::string& value);
 // TU only wires the characteristics and their callbacks to it. Callers and
 // tests include BleLogStreaming.h and use `bleLogStreaming::*` directly.
 
-}
+}  // namespace bleConnectivity
 
 #endif

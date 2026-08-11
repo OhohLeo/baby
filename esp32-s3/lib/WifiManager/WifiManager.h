@@ -5,18 +5,10 @@
 
 namespace wifiManager {
 
-enum class WifiMode : uint8_t {
-    IDLE,
-    STA,
-    AP,
-    HOTSPOT
-};
+enum class WifiMode : uint8_t { IDLE, STA, AP, HOTSPOT };
 
 // Boot Wi-Fi provisioning policy (NVS-backed). Default is REJOIN_FIRST.
-enum class ProvisioningStrategy : uint8_t {
-    REJOIN_FIRST,
-    SCAN_FIRST
-};
+enum class ProvisioningStrategy : uint8_t { REJOIN_FIRST, SCAN_FIRST };
 
 // Non-blocking connect / scan poll results. Call from loop() each tick.
 enum class AsyncPoll : uint8_t {
@@ -35,6 +27,45 @@ AsyncPoll pollConnect();
 
 // SoftAP bring-up is short; kept synchronous (one loop iteration).
 bool startSoftAP();
+
+// ---------------------------------------------------------------------------
+// SoftAP lifecycle. The AP is NOT a slave of the BLE link: BLE is only the
+// trigger that raises it, and once it is up it is the app's only route to the
+// device. So it gets its own inactivity deadline here rather than in main.cpp
+// — src/ is not compiled into `pio test`, so policy left there is untestable
+// (same reason buildNetworksCsv lives in this library).
+// ---------------------------------------------------------------------------
+enum class ApTick : uint8_t {
+    NoAp,     // not in AP mode — no deadline to enforce
+    Alive,    // AP up, inside cfg::SOFTAP_IDLE_TIMEOUT_MS
+    Expired,  // AP up, deadline passed — the owner should tear it down
+};
+
+// Reset the AP inactivity deadline. No-op unless mode == AP, so HTTP/BLE
+// activity on a STA link cannot arm a phantom AP deadline.
+void noteApActivity();
+
+// Once per loop() tick. Consumes any pending AP station connect/disconnect
+// event (logging `SoftAP stations=<n>` and refreshing the deadline), then
+// reports whether the deadline has passed.
+ApTick tickSoftAp();
+
+// AP-only teardown: drops the radio, mode → IDLE, coex → BALANCE. Returns
+// false if no AP was up. `disconnect()` delegates its AP branch here so there
+// is exactly one implementation.
+bool stopSoftAp();
+
+bool isSoftApActive();
+
+// WiFi.softAPgetStationNum(), 0 when not in AP mode. Logging/diagnostics only:
+// an associated-but-silent client must not keep the device awake.
+uint8_t softApStationCount();
+
+// Rollover-safe deadline comparison — the signed-difference idiom already used
+// by pollScan()'s settle wait. Every deadline in the SoftAP lifecycle (AP idle,
+// teardown grace, sleep stagger) goes through this one pure, unit-testable
+// function instead of open-coding `millis() - x > y` per site.
+bool deadlineReached(uint32_t nowMs, uint32_t deadlineMs);
 
 // Prepare radio + kick off an async scan. Returns false if busy.
 bool beginScan();
@@ -81,6 +112,6 @@ bool setProvisioningStrategy(const String& value);
 // Canonical string for the current strategy (rejoin_first | scan_first).
 const char* provisioningStrategyString();
 
-}
+}  // namespace wifiManager
 
 #endif

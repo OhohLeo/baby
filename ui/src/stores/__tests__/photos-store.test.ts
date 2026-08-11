@@ -1,3 +1,5 @@
+import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
+
 const mockMemory = new Map<string, string>();
 
 jest.mock('@/utils/mmkv', () => ({
@@ -11,8 +13,6 @@ jest.mock('@/utils/mmkv', () => ({
     },
   },
 }));
-
-import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
 
 describe('photos-store', () => {
   beforeEach(() => {

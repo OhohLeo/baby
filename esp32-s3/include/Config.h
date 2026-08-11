@@ -95,6 +95,12 @@ constexpr uint16_t WIFI_SCAN_ASYNC_MS_PER_CHANNEL = 500;
 // Inactivity window (device-side autonomous sleep). feature.md §2 pins the
 // target at 120 s. Was 300000 (5 min) before the heartbeat feature; lowered
 // so the device sleeps within ~2 min of the app abandoning the link.
+//
+// Anchored on the same "last HTTP request / last BLE write" instant as
+// SOFTAP_IDLE_TIMEOUT_MS, and the sleep check is additionally gated behind
+// SOFTAP_TEARDOWN_GRACE_MS (see both, below): a live SoftAP suppresses the
+// sleep check, so lowering this without lowering SOFTAP_IDLE_TIMEOUT_MS just
+// moves the effective sleep point out to the AP's timeout.
 constexpr uint32_t IDLE_TIMEOUT_MS = 120000;
 
 // Long-press threshold: hold >= this many ms to enter the BLE advertising
@@ -140,6 +146,62 @@ constexpr char SOFTAP_PASSWORD[] = "babypassword";
 constexpr uint8_t SOFTAP_CHANNEL = 1;
 constexpr uint8_t SOFTAP_MAX_CLIENTS = 1;
 
+// Inactivity window for an ESTABLISHED SoftAP. BLE is only the trigger that
+// raises the AP, so the AP needs a lifetime of its own — a BLE central
+// disconnect no longer tears it down (the phone is on the AP's subnet by then,
+// hence off whatever network its BLE central shared). Reset by every HTTP
+// request (noteActivity → noteHttpActivity → wifiManager::noteApActivity) and
+// by AP station connect/disconnect events.
+//
+// Anchored on the same "last HTTP request" instant as IDLE_TIMEOUT_MS —
+// lowering one without the other lets a joined-but-silent client hold the
+// device awake for the difference. Override for an E2E build that wants to
+// prove the timeout cheaply with `-DSOFTAP_IDLE_TIMEOUT_MS_DEFAULT=<ms>`
+// (the macro is separate from the constant so `cfg::SOFTAP_IDLE_TIMEOUT_MS`
+// stays a namespaced constant rather than expanding to `cfg::<number>`).
+//
+// Must comfortably exceed the app's worst-case SoftAP-join window (retry
+// audit, 2026-08-11): the app retries the Android WifiNetworkSpecifier join
+// up to 3 times on 'unavailable', each bounded by
+// ui/src/constants/ble.ts SOFTAP_JOIN_TIMEOUT_MS (30 000 ms) plus a ~1-1.5 s
+// inter-attempt delay — worst case 3*30000 + 2*1500 = 93 000 ms before any
+// station even associates — followed by the post-join programmatic health
+// probe (SOFTAP_JOINED_HEALTH_TIMEOUTS_MS + SOFTAP_JOINED_HEALTH_RETRY_
+// DELAYS_MS = 20 000 + 10 000 = 30 000 ms). Summed flat that is 123 000 ms,
+// which exceeded the old 120 000 ms default with NO margin (in fact a 3 s
+// deficit) — the AP could idle-timeout while the app was still legitimately
+// retrying. (In practice a real join attempt fires an AP station
+// connect/disconnect event, which noteApActivity() uses to reset this
+// deadline before the health probe even starts — but the primary timeout
+// should not depend on that coincidence for its margin.) 160 000 ms restores
+// a ~37 s / ~30% margin over the flat worst case.
+#ifndef SOFTAP_IDLE_TIMEOUT_MS_DEFAULT
+#define SOFTAP_IDLE_TIMEOUT_MS_DEFAULT 160000
+#endif
+constexpr uint32_t SOFTAP_IDLE_TIMEOUT_MS = SOFTAP_IDLE_TIMEOUT_MS_DEFAULT;
+
+// Flush window between "the AP must go down" and actually dropping the radio.
+// httpServer::stop() DELETES the WebServer and with it the client socket, so an
+// explicit POST /transport {"ble"} teardown would otherwise race its own 200 OK
+// to the phone. loop() keeps pumping handleClient() through this window, and
+// deep sleep is held off for the same span afterwards so final ACKs/FINs get
+// out. Deliberately staggered from SOFTAP_IDLE_TIMEOUT_MS rather than
+// coincident with it.
+constexpr uint32_t SOFTAP_TEARDOWN_GRACE_MS = 2000;
+
+// How long a station must stay associated with the SoftAP before that alone is
+// proof enough to tear BLE down (the energy handoff, main.cpp
+// processSoftApBleHandoff()). Association requires the WPA2 passphrase, which
+// only the app has — but RF coexistence is WHY this exists as an alternative
+// to waiting for a served HTTP request: with a BLE central connected and the
+// AP up, the shared 2.4 GHz radio is time-sliced and TCP through the AP mostly
+// blackholes (hardware-observed: 0-1 requests served in ~40 s), so an
+// HTTP-only gate deadlocks — BLE stays up because HTTP cannot land, and HTTP
+// cannot land because BLE is up. 5 s filters out a brief associate-and-leave
+// while keeping the handoff well inside the app's ~30 s post-join health
+// budget.
+constexpr uint32_t SOFTAP_BLE_HANDOFF_GRACE_MS = 5000;
+
 constexpr char BLE_SERVICE_BABY_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def012345678";
 constexpr char BLE_CHAR_COMMAND[] = "a1b2c3d4-1234-5678-9abc-def012345679";
 constexpr char BLE_CHAR_STATUS[] = "a1b2c3d4-1234-5678-9abc-def01234567a";
@@ -165,12 +227,14 @@ constexpr uint16_t BLE_LOG_APP_BUFFER_MAX = 512;
 constexpr uint16_t BLE_ADV_CONN_INTERVAL_MIN = 80;   // 100 ms
 constexpr uint16_t BLE_ADV_CONN_INTERVAL_MAX = 160;  // 200 ms
 
-// Applied on connect and again when Wi-Fi is connecting / up. Same interval
-// window as advertising preferred params; slave latency lets the peripheral
-// skip connection events so Wi-Fi gets ARP/DHCP/HTTP airtime without tearing
-// BLE down. Supervision timeout is 10 ms units (400 → 4000 ms).
-constexpr uint16_t BLE_WIFI_COEX_CONN_INTERVAL_MIN = 80;   // 100 ms
-constexpr uint16_t BLE_WIFI_COEX_CONN_INTERVAL_MAX = 160;  // 200 ms
+// Applied on connect and again when Wi-Fi is connecting / up. Deliberately the
+// SAME interval window as the advertising preferred params (aliases, not a
+// second pair of magic numbers — two independently-edited copies of 80/160 is
+// how they silently drift apart); only the slave latency differs, letting the
+// peripheral skip connection events so Wi-Fi gets ARP/DHCP/HTTP airtime
+// without tearing BLE down. Supervision timeout is 10 ms units (400 → 4000 ms).
+constexpr uint16_t BLE_WIFI_COEX_CONN_INTERVAL_MIN = BLE_ADV_CONN_INTERVAL_MIN;
+constexpr uint16_t BLE_WIFI_COEX_CONN_INTERVAL_MAX = BLE_ADV_CONN_INTERVAL_MAX;
 constexpr uint16_t BLE_WIFI_COEX_LATENCY = 4;
 // Must exceed (1 + latency) * intervalMax * 2 = (1+4)*200ms*2 = 2000 ms.
 constexpr uint16_t BLE_CONN_SUPERVISION_TIMEOUT = 400;  // 4000 ms
@@ -253,16 +317,51 @@ constexpr uint32_t PHOTO_CAPTURE_TASK_STACK = 12288;
 constexpr uint32_t PHOTO_CAPTURE_TASK_PRIORITY = 2;
 constexpr int PHOTO_CAPTURE_TASK_CORE = 1;
 
-// Bounded pre-sleep flush window (feature.md §2). NimBLE notify() is async:
-// the controller ships the GOING_TO_SLEEP PDU on the next BLE connection
-// event. The advertising preferred params set a 30–50 ms connection interval,
-// so 200 ms = ~4–7 connection events — ample headroom for the notify to reach
-// the air before `NimBLEDevice::deinit(true)` tears the controller down.
-// Blocking `delay()` is acceptable here: this runs in the shutdown path only,
-// the task watchdog is already de-initialized (`deinitWatchdogIfActive` in
-// `setup()`), and the BLE controller ships the queued PDU from a separate
-// host-task/core regardless of the main task blocking on `delay()`.
-constexpr uint32_t SLEEP_NOTIFY_FLUSH_MS = 200;
+// Bounded flush window before `NimBLEDevice::deinit(true)` (feature.md §2).
+// NimBLE notify() is async: the controller ships the queued PDU on the next
+// BLE connection event, so anything queued right before a deinit is lost
+// unless we wait for that event.
+//
+// Sizing: a connected link runs at BLE_WIFI_COEX_CONN_INTERVAL_MAX (200 ms)
+// with BLE_WIFI_COEX_LATENCY = 4, so the peripheral may legally skip 4 events
+// and the next guaranteed transmit opportunity is (1 + 4) * 200 ms = 1000 ms
+// away. 1200 ms covers that worst case with margin. (The old 200 ms value was
+// sized against a 30–50 ms interval and no latency — both stale since the
+// coex params landed, which silently made GOING_TO_SLEEP droppable.)
+//
+// Blocking `delay()` is acceptable here: both callers are teardown paths, the
+// loopTask watchdog budget (LOOP_TASK_WDT_TIMEOUT_S) is far larger, and the
+// BLE controller ships the queued PDU from its own host task regardless of
+// the main task blocking.
+constexpr uint32_t BLE_NOTIFY_FLUSH_MS = 1200;
+
+// Bounded wait for in-flight `notifyStatus()` callers (NimBLE host task,
+// Core-1 photo task) to leave the characteristic pointers alone before
+// `teardown()` frees them, and for the `log_ble_stream` task to leave its
+// notify batch. Exceeding it is logged and the teardown proceeds — a stuck
+// notifier must not wedge the transport switch forever.
+constexpr uint32_t BLE_TEARDOWN_QUIESCE_MS = 300;
+
+// Bounded acquisition for the cross-core SD mutex. SD_MMC work is serialised
+// across the Core-1 capture task, the Core-0 HTTP handlers and the logger
+// flush; an unbounded `portMAX_DELAY` take turns one wedged SD op (card pulled
+// mid-write, bad card) into a permanent deadlock that survives every recovery
+// path. Callers check `SdLock::held()` and fail the request instead.
+constexpr uint32_t SD_LOCK_TIMEOUT_MS = 10000;
+
+// Bounded wait in `requestCapture(waitForDone=true)` for the Core-1 worker.
+// Covers camera::capture() + a full-resolution SD write with headroom; on
+// expiry the caller gives up rather than blocking loopTask forever.
+constexpr uint32_t CAPTURE_WAIT_TIMEOUT_MS = 20000;
+
+// Task-watchdog budget for loopTask while in connectivity mode. loopTask is
+// pinned to Core 0 with the WiFi/BLE stacks, so the IDLE0 subscription is
+// dropped (a busy loop starves IDLE0 and panics on the *idle* task, which is
+// not the fault we want to catch) — but the TWDT itself stays ARMED on
+// loopTask, because a wedged loop() is exactly the failure that needs a
+// reboot. The budget must exceed the longest legitimate blocking stretch:
+// waitForCaptureIdle() (15 s) > SD_LOCK_TIMEOUT_MS (10 s) > the notify flush.
+constexpr uint32_t LOOP_TASK_WDT_TIMEOUT_S = 30;
 
 }  // namespace cfg
 

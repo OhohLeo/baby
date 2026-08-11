@@ -1,6 +1,6 @@
 import { BLE_PAYLOAD_TOKENS } from '@/constants/ble';
 import type { Device, DeviceTransport, ProvisioningStrategy } from '@/types/device';
-import { applyDeviceTransport } from '@/utils/device-transport';
+import { applyDeviceTransport, isWifiTransport } from '@/utils/device-transport';
 
 /**
  * Device-side Wi-Fi association (`WIFI_READY:<ip>`).
@@ -45,6 +45,28 @@ export function clearedProvisionedState(): Partial<Device> {
 }
 
 /**
+ * The SoftAP has gone away without the device ever reporting a transport
+ * change (`onNetworkLost` + re-join budget exhausted, or the `/status` poll
+ * missing `SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES` in a row) — the
+ * firmware's own `SOFTAP_IDLE_TIMEOUT_MS` most likely already dropped the AP
+ * and restored BLE advertising. Move the device off `wifi_ap` toward `'ble'`
+ * so `useSoftApJoin` releases the binding (its cleanup fires once
+ * `currentTransport` leaves `'wifi_ap'`) and `useDeviceBleSession` /
+ * `deviceNeedsWifiProvisioning` treat it like any other BLE-only device again,
+ * instead of leaving the UI pointed at a `'manual join'` banner for an AP that
+ * can never be joined again.
+ */
+export function softApLostUpdate(): Partial<Device> {
+  return {
+    ip: undefined,
+    wifiState: 'disconnected',
+    currentTransport: 'ble',
+    httpRetrying: false,
+    apJoinState: undefined,
+  };
+}
+
+/**
  * Hooks for `fetchHealth` / `fetchStatus` / `putPrefs` so ConnectionIcons can
  * show a green spinner beside Wi-Fi while timeout retries are in flight.
  */
@@ -73,22 +95,30 @@ export function statusSyncUpdate(status: {
   if (mapped) {
     Object.assign(updates, mapped);
   }
-  if (status.current_transport !== 'idle' && status.current_transport !== 'ethernet_reserved') {
+  // Only an actual Wi-Fi kind paints the glyph green. The old
+  // "anything that isn't idle/ethernet_reserved" test made `current_transport:
+  // "ble"` — which means the device tore Wi-Fi DOWN — show a green Wi-Fi glyph.
+  if (isWifiTransport(status.current_transport)) {
     updates.wifiState = 'connected';
   }
   return updates;
 }
 
 /**
- * Show WifiSetup while BLE is up and the device still reports idle transport
- * (or transport not yet known). SoftAP may already have a green/red glyph + IP
- * with transport still idle until host health succeeds.
+ * Show WifiSetup while BLE is up and the device is not on Wi-Fi. SoftAP may
+ * already have a green/red glyph + IP with transport still idle until host
+ * health succeeds.
+ *
+ * `'ble'` counts the same as `'idle'`: both mean there is no Wi-Fi to speak of,
+ * and a device sitting on a live BLE link is precisely the one the user needs
+ * to be able to (re-)provision.
  */
 export function deviceNeedsWifiProvisioning(device: Device): boolean {
+  const transport = device.currentTransport ?? 'idle';
   return (
     device.transport === 'bluetooth' &&
     device.btState === 'connected' &&
-    (device.currentTransport ?? 'idle') === 'idle'
+    (transport === 'idle' || transport === 'ble')
   );
 }
 

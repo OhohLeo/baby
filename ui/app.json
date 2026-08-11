@@ -22,7 +22,8 @@
       "permissions": [
         "android.permission.BLUETOOTH_SCAN",
         "android.permission.BLUETOOTH_CONNECT",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.NEARBY_WIFI_DEVICES"
       ]
     },
     "web": {
@@ -42,7 +43,8 @@
         }
       ],
       "expo-localization",
-      "expo-font"
+      "expo-font",
+      "./plugins/with-local-http"
     ],
     "experiments": {
       "typedRoutes": true,

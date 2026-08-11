@@ -1,0 +1,447 @@
+import { useEffect, useRef } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
+import {
+  SOFTAP_BLE_RECONNECT_DELAY_MS,
+  SOFTAP_HEALTH_RETRY_DELAYS_MS,
+  SOFTAP_HEALTH_TIMEOUTS_MS,
+  SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS,
+  SOFTAP_JOINED_HEALTH_TIMEOUTS_MS,
+  SOFTAP_JOIN_TIMEOUT_MS,
+  SOFTAP_JOIN_UNAVAILABLE_RETRIES,
+  SOFTAP_JOIN_UNAVAILABLE_RETRY_DELAY_MS,
+  SOFTAP_PASSWORD,
+  SOFTAP_SSID,
+  SOFTAP_STATUS_POLL_INTERVAL_MS,
+  SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES,
+  SOFTAP_STATUS_POLL_TIMEOUT_MS,
+} from '@/constants/ble';
+import { fetchHealth, fetchStatus } from '@/services/http';
+import {
+  addNetworkLostListener,
+  ensureJoinPermission,
+  isLocalNetworkJoinSupported,
+  joinLocalNetwork,
+  joinedSsid,
+  releaseLocalNetwork,
+} from '@/services/network-binding';
+import type { ApJoinState, Device } from '@/types/device';
+import { connectDevice } from '@/utils/connect-device';
+import {
+  connectedDeviceUpdate,
+  httpRetryDeviceHooks,
+  softApLostUpdate,
+  statusSyncUpdate,
+  wifiReachabilityErrorUpdate,
+} from '@/utils/wifi-provisioning';
+
+type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
+
+/**
+ * How many times a lost AP is chased before giving up and telling the user to
+ * join by hand. Bounded so a genuinely gone AP (device asleep, out of range)
+ * cannot spin `requestNetwork` forever.
+ */
+const SOFTAP_REJOIN_MAX = 3;
+
+/**
+ * Live "retry the automatic join" handlers, keyed by device id.
+ *
+ * Module scope rather than context because the requester (`WifiSetup`, on the
+ * Settings screen) and the owner (`useSoftApJoin`, mounted from `DeviceBleSession`
+ * under `AppShell`) are on opposite sides of the tree, and the retry MUST happen
+ * inside the hook: it owns the binding and its release, so a join started from
+ * `WifiSetup` would be unbound again the moment the user navigates to Photos.
+ */
+const rejoinRequests = new Map<string, () => void>();
+
+/** User-initiated retry of the automatic join. No-op if no session is listening. */
+export function requestSoftApRejoin(deviceId: string): void {
+  rejoinRequests.get(deviceId)?.();
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Joins the device's SoftAP from inside the app, binds this process to it, and
+ * keeps that binding alive for as long as the device says it is on `wifi_ap`.
+ *
+ * WHY IT LIVES AT APPSHELL LEVEL (mounted from `DeviceBleSession`)
+ * It must NOT live in `WifiSetup`. The Maestro journey — and any real user —
+ * taps Photos straight after starting the hotspot, which unmounts
+ * `SettingsScreen`; a `releaseLocalNetwork()` in that cleanup would unbind the
+ * network at the exact moment the user reaches the screen that needs it.
+ * `DeviceBleSession` is rendered per remembered device from `AppShell` and is
+ * never unmounted by navigation.
+ *
+ * TRIGGER
+ * The transition into `currentTransport === 'wifi_ap'` with an `ip` — which
+ * `useDeviceBleSession` → `applyBleV2StatusToken` already sets from the
+ * `TRANSPORT:wifi_ap` notify. That is independent of `WifiSetup`'s lifetime, so
+ * the join survives navigation away from Settings.
+ *
+ * TEARDOWN ORDERING (matters)
+ * Anything that must talk HTTP to the device during teardown — a future "Stop
+ * hotspot" issuing `POST /transport {"transport":"ble"}`, a last photo GET — has
+ * to run BEFORE `releaseLocalNetwork()`. After the unbind there is no route to
+ * 192.168.4.1 at all. The firmware's `SOFTAP_TEARDOWN_GRACE_MS` is what makes
+ * that ordering survivable on the device side (it keeps pumping
+ * `handleClient()` so the response flushes before the radio drops).
+ *
+ * BLE IS NOT A GATE (energy model)
+ * The effect used to require `btState === 'connected'` too, and released the
+ * binding the moment BLE dropped. Under the current energy model that is
+ * wrong: once the app is provably joined to the SoftAP (associated + served
+ * one HTTP request), the firmware FULLY TEARS BLE DOWN — advertising and
+ * central — to save power, and restores it only after
+ * `SOFTAP_IDLE_TIMEOUT_MS` of HTTP silence or a `POST /transport {"transport":
+ * "ble"}`. That BLE drop is therefore EXPECTED and must not unbind the
+ * network out from under `wifi_ap` — the only transport left at that point is
+ * this HTTP binding. The effect gates purely on `currentTransport ===
+ * 'wifi_ap'` + `ip`; see `useDeviceBleSession`'s `isSoftApRef` guard for the
+ * matching change on the BLE-session side (a `link-lost` while on `wifi_ap`
+ * is treated as silent, not a fault).
+ *
+ * FALLBACK EDGE (SoftAP → BLE)
+ * Two independent signals mean the AP is actually gone, not just a blip:
+ * `onNetworkLost` firing repeatedly until the re-join budget is exhausted, or
+ * the background `/status` poll (below) missing
+ * `SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES` in a row. Either one calls
+ * `softApLostUpdate()` (moves `currentTransport` off `'wifi_ap'`, which tears
+ * this effect down through its normal cleanup — no direct
+ * `releaseLocalNetwork()` call needed, and correctly so: the AP is presumed
+ * unreachable by that point, so there is nothing left to talk HTTP to before
+ * unbinding) and nudges a BLE reconnect so `useDeviceBleSession` picks the
+ * session back up without the user having to tap the device row by hand.
+ *
+ * STATUS POLL LIFETIME (why it stops on background)
+ * Every `/status` request that lands is itself HTTP activity, which resets
+ * the firmware's idle deadline. Polling forever would therefore keep the AP
+ * alive forever and the idle timeout would never do its job. Polling instead
+ * runs ONLY while joined AND the app is foregrounded — see
+ * `SOFTAP_STATUS_POLL_INTERVAL_MS`'s doc comment for the numbers.
+ */
+export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice): void {
+  const deviceId = device?.id ?? null;
+  const deviceIp = device?.ip ?? null;
+  const isSoftAp = device?.currentTransport === 'wifi_ap';
+
+  // Read inside long-lived listeners without making them an effect dependency:
+  // re-running the effect would release the network and re-join from scratch.
+  const apJoinStateRef = useRef<ApJoinState | undefined>(device?.apJoinState);
+  useEffect(() => {
+    apJoinStateRef.current = device?.apJoinState;
+  }, [device?.apJoinState]);
+
+  // Snapshot of the full Device, for the BLE-reconnect nudge only (it needs
+  // `.transport`/`.id`, not the Wi-Fi fields this hook itself owns). A ref for
+  // the same reason as `apJoinStateRef`: reading it must not add `device`
+  // itself as an effect dependency.
+  const deviceRef = useRef<Device | null>(device);
+  useEffect(() => {
+    deviceRef.current = device;
+  }, [device]);
+
+  useEffect(() => {
+    if (deviceId === null || deviceIp === null || !isSoftAp) {
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+    let rejoins = 0;
+    let statusPollTimer: ReturnType<typeof setInterval> | null = null;
+    let statusPollFailures = 0;
+
+    const stopStatusPoll = (): void => {
+      if (statusPollTimer !== null) {
+        clearInterval(statusPollTimer);
+        statusPollTimer = null;
+      }
+    };
+
+    /**
+     * The AP is presumed gone — either `onNetworkLost` chased it past
+     * `SOFTAP_REJOIN_MAX`, or the status poll missed
+     * `SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES` in a row. Move the device
+     * off `wifi_ap` (this effect's own cleanup, triggered by the resulting
+     * `isSoftAp` flip, releases the binding — no direct
+     * `releaseLocalNetwork()` call belongs here: there is nothing left to talk
+     * HTTP to before unbinding), then nudge a BLE reconnect so
+     * `useDeviceBleSession` picks the session back up on its own.
+     */
+    const fallBackToBle = (trigger: string): void => {
+      if (cancelled) {
+        return;
+      }
+      console.warn('useSoftApJoin: SoftAP appears to be gone, falling back to BLE', {
+        deviceId,
+        trigger,
+      });
+      stopStatusPoll();
+      updateDevice(deviceId, softApLostUpdate());
+
+      const current = deviceRef.current;
+      if (!current) {
+        return;
+      }
+      void sleep(SOFTAP_BLE_RECONNECT_DELAY_MS).then(() => {
+        if (cancelled) {
+          return;
+        }
+        // `connectionFailedMessage` is only read on `connectDevice`'s Wi-Fi
+        // branch; this device's `transport` is `'bluetooth'`, so it is dead
+        // code here — kept only to satisfy the shared helper's signature.
+        return connectDevice(current, {
+          updateDevice,
+          connectionFailedMessage: 'SoftAP fallback: BLE reconnect failed',
+        }).catch((err: unknown) => {
+          console.warn('useSoftApJoin: BLE reconnect nudge failed', { deviceId, err });
+        });
+      });
+    };
+
+    const pollStatusOnce = (): void => {
+      void fetchStatus(`http://${deviceIp}`, {
+        timeoutMs: SOFTAP_STATUS_POLL_TIMEOUT_MS,
+        retryDelaysMs: [],
+      })
+        .then((status) => {
+          if (cancelled) {
+            return;
+          }
+          statusPollFailures = 0;
+          updateDevice(deviceId, statusSyncUpdate(status));
+        })
+        .catch((err: unknown) => {
+          if (cancelled) {
+            return;
+          }
+          statusPollFailures += 1;
+          console.warn('useSoftApJoin: status poll failed', {
+            deviceId,
+            statusPollFailures,
+            err,
+          });
+          if (statusPollFailures >= SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES) {
+            fallBackToBle('status-poll-exhausted');
+          }
+        });
+    };
+
+    const startStatusPoll = (): void => {
+      if (statusPollTimer !== null || cancelled) {
+        return;
+      }
+      statusPollFailures = 0;
+      statusPollTimer = setInterval(pollStatusOnce, SOFTAP_STATUS_POLL_INTERVAL_MS);
+    };
+
+    // Foreground-gated: see the header's STATUS POLL LIFETIME note. Called
+    // from `setJoinState` (on entering/leaving 'joined') and from the
+    // AppState listener (on foreground/background), so either edge alone is
+    // enough to start or stop the poll correctly.
+    const maybeStartStatusPoll = (): void => {
+      if (apJoinStateRef.current === 'joined' && AppState.currentState === 'active') {
+        startStatusPoll();
+      }
+    };
+
+    const setJoinState = (state: ApJoinState): void => {
+      if (cancelled) {
+        return;
+      }
+      apJoinStateRef.current = state;
+      updateDevice(deviceId, { apJoinState: state });
+      if (state === 'joined') {
+        maybeStartStatusPoll();
+      } else {
+        stopStatusPoll();
+      }
+    };
+
+    /**
+     * `/health` is required even after a clean `onAvailable`: the process
+     * binding proves the ROUTE exists, not that the ESP32 finished its HTTP
+     * bring-up or that DHCP landed.
+     *
+     * The budget is the whole point of the split: `joined` gets the short one
+     * (nothing left to wait for but the device), everything else gets the long
+     * one, because the human still has to walk to OS settings.
+     */
+    const probeHealth = async (joined: boolean): Promise<void> => {
+      const retryHooks = {
+        ...httpRetryDeviceHooks(deviceId, updateDevice),
+        timeoutsMs: joined ? SOFTAP_JOINED_HEALTH_TIMEOUTS_MS : SOFTAP_HEALTH_TIMEOUTS_MS,
+        retryDelaysMs: joined
+          ? SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS
+          : SOFTAP_HEALTH_RETRY_DELAYS_MS,
+      };
+      const baseUrl = `http://${deviceIp}`;
+      const ok = await fetchHealth(baseUrl, retryHooks);
+      if (cancelled) {
+        return;
+      }
+      if (!ok) {
+        console.warn('useSoftApJoin: GET /health failed', { deviceIp, joined });
+        updateDevice(deviceId, wifiReachabilityErrorUpdate());
+        return;
+      }
+      updateDevice(deviceId, connectedDeviceUpdate(deviceIp, 'ap'));
+      try {
+        const status = await fetchStatus(baseUrl, retryHooks);
+        if (cancelled) {
+          return;
+        }
+        updateDevice(deviceId, statusSyncUpdate(status));
+      } catch (err: unknown) {
+        // Health passed but /status did not — keep the association, paint red.
+        console.warn('useSoftApJoin: GET /status failed after health', { deviceIp, err });
+        updateDevice(deviceId, wifiReachabilityErrorUpdate());
+      }
+    };
+
+    const runJoin = async (attemptState: 'joining' | 'rejoining'): Promise<void> => {
+      if (cancelled || inFlight) {
+        return;
+      }
+      inFlight = true;
+      try {
+        setJoinState(attemptState);
+
+        // iOS/web, or Android < 29: there is no programmatic join at all, so go
+        // straight to the manual instructions with the long health budget.
+        if (!isLocalNetworkJoinSupported()) {
+          setJoinState('unsupported');
+          await probeHealth(false);
+          return;
+        }
+        if (!(await ensureJoinPermission())) {
+          if (cancelled) {
+            return;
+          }
+          setJoinState('manual');
+          await probeHealth(false);
+          return;
+        }
+
+        const attemptJoin = () =>
+          joinLocalNetwork({
+            ssid: SOFTAP_SSID,
+            password: SOFTAP_PASSWORD,
+            timeoutMs: SOFTAP_JOIN_TIMEOUT_MS,
+          });
+
+        let outcome = await attemptJoin();
+        if (cancelled) {
+          return;
+        }
+        // `'unavailable'` covers BOTH an absent AP (the SoftAP's beacon missed
+        // the scan the picker matched against — normal for a just-created AP)
+        // AND a declined consent dialog, indistinguishable at the API level.
+        // That is why the budget stays small: a genuine decline just re-declines
+        // fast and still lands on `manual` well inside the health-probe wait,
+        // while a real miss gets a couple of chances to catch the next scan.
+        for (
+          let attempt = 1;
+          outcome.kind === 'unavailable' && attempt <= SOFTAP_JOIN_UNAVAILABLE_RETRIES;
+          attempt += 1
+        ) {
+          console.warn('useSoftApJoin: AP not yet visible to the scan, retrying', {
+            deviceId,
+            attempt,
+          });
+          await sleep(SOFTAP_JOIN_UNAVAILABLE_RETRY_DELAY_MS);
+          if (cancelled) {
+            return;
+          }
+          outcome = await attemptJoin();
+          if (cancelled) {
+            return;
+          }
+        }
+        if (outcome.kind === 'joined') {
+          setJoinState('joined');
+          await probeHealth(true);
+          return;
+        }
+        // Declined dialog, absent AP (retry budget exhausted), Wi-Fi off, missing
+        // permission, fault — the answer to all of them is the same manual
+        // fallback, and it STILL probes health, because the user may join by
+        // hand while we wait.
+        console.warn('useSoftApJoin: automatic join did not succeed', {
+          deviceId,
+          outcome: outcome.kind,
+        });
+        setJoinState('manual');
+        await probeHealth(false);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    /**
+     * Backgrounding the app is a DOCUMENTED teardown trigger for a specifier
+     * network, so a re-join is the mitigation for deferring the foreground
+     * service. A previously approved AP skips the consent dialog, which makes
+     * this cheap enough to do eagerly.
+     */
+    const attemptRejoin = (): void => {
+      if (cancelled || inFlight) {
+        return;
+      }
+      if (rejoins >= SOFTAP_REJOIN_MAX) {
+        // Unlike a FIRST join's decline/timeout (which still falls to
+        // 'manual' — BLE is guaranteed up at that point, so a human really can
+        // join by hand), this is a re-join after having already been 'joined'.
+        // BLE may already be torn down by now (energy model), so 'manual'
+        // would strand the user on a banner for an AP that is most likely
+        // already gone — fall back toward BLE instead.
+        fallBackToBle('rejoin-exhausted');
+        return;
+      }
+      rejoins += 1;
+      void runJoin('rejoining');
+    };
+
+    void runJoin('joining');
+
+    // A human asking again resets the budget — the bound is there to stop the
+    // app spinning on a gone AP, not to stop the user retrying.
+    rejoinRequests.set(deviceId, () => {
+      rejoins = 0;
+      void runJoin('joining');
+    });
+
+    const lostSub = addNetworkLostListener(attemptRejoin);
+
+    const appStateSub = AppState.addEventListener('change', (next: AppStateStatus) => {
+      if (next !== 'active') {
+        stopStatusPoll();
+        return;
+      }
+      maybeStartStatusPoll();
+      const state = apJoinStateRef.current;
+      if (state !== 'joined' && state !== 'rejoining') {
+        return;
+      }
+      // Still bound — `onNetworkLost` never fired, so there is nothing to redo.
+      if (joinedSsid() !== null) {
+        return;
+      }
+      attemptRejoin();
+    });
+
+    return () => {
+      cancelled = true;
+      stopStatusPoll();
+      rejoinRequests.delete(deviceId);
+      lostSub.remove();
+      appStateSub.remove();
+      // Transport left wifi_ap, the AP was declared gone, or this session
+      // unmounted. Unbind last: see the teardown-ordering note in the header.
+      // (BLE dropping alone no longer reaches this cleanup — see BLE IS NOT A
+      // GATE above; `currentTransport` leaving `wifi_ap` is what does.)
+      void releaseLocalNetwork();
+    };
+  }, [deviceId, deviceIp, isSoftAp, updateDevice]);
+}

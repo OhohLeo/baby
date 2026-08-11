@@ -50,6 +50,11 @@ export function normalizeDevice(
     // or Settings gating and the strategy picker snap back to defaults.
     currentTransport: raw.currentTransport,
     provisioningStrategy: raw.provisioningStrategy,
+    // Same rule, and the reason it is called out again: this function rebuilds
+    // the Device field by field, so an unlisted field is silently DROPPED. Leave
+    // apJoinState out and the entire SoftAP-join UI (spinner, re-join notice,
+    // manual fallback) is invisible with no error anywhere.
+    apJoinState: raw.apJoinState,
     mac: raw.mac,
     btRssi: raw.btRssi ?? (raw.rssi !== undefined ? formatRssi(raw.rssi) : undefined),
     ip: raw.ip,

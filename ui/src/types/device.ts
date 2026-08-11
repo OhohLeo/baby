@@ -1,11 +1,19 @@
 export type Transport = 'bluetooth' | 'wifi';
 
-/** Device-side network transport (mirrors BLE TRANSPORT:<kind> / HTTP current_transport). */
-export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'idle';
+/**
+ * Device-side active control channel (mirrors BLE TRANSPORT:<kind> / HTTP
+ * current_transport). `'ble'` is reported whenever BLE is the live channel —
+ * after a SWITCH:ble completes, and on the device's first-activity
+ * Idle → BleActive promotion — so it is NOT interchangeable with `'idle'`.
+ */
+export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 'idle';
 
 export type ProvisioningStrategy = 'rejoin_first' | 'scan_first';
 
 export type ConnectionPhase = 'idle' | 'detecting' | 'wifi' | 'done' | 'error';
+
+/** In-app SoftAP join progress — see `Device.apJoinState`. */
+export type ApJoinState = 'joining' | 'joined' | 'rejoining' | 'manual' | 'unsupported';
 
 /**
  * BLE link / Wi-Fi association state machine values.
@@ -34,6 +42,18 @@ export interface Device {
   currentTransport?: DeviceTransport;
   /** NVS-backed boot provisioning policy (from PREF: / HTTP). */
   provisioningStrategy?: ProvisioningStrategy;
+  /**
+   * Progress of the in-app SoftAP join (`useSoftApJoin`), independent of the
+   * device-side `currentTransport`.
+   * - `'joining'` / `'rejoining'` — a `requestNetwork` is in flight. `'rejoining'`
+   *   is transient recovery after the bound network was lost (backgrounding), and
+   *   must NOT be presented as a broken device.
+   * - `'joined'` — this process is bound to the AP; HTTP to 192.168.4.1 works.
+   * - `'manual'` — automatic join declined/failed/out of retries; the credentials
+   *   card + `wifi.hotspotInstructions` are the path forward.
+   * - `'unsupported'` — iOS/web, or Android below API 29. Same UI as `'manual'`.
+   */
+  apJoinState?: ApJoinState;
   mac?: string;
   /** Legacy numeric RSSI from BLE scan; prefer btRssi for display. */
   rssi?: number;

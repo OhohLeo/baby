@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="expo.modules.localnetwork" >
+
+    <uses-sdk android:minSdkVersion="24" />
+
+    <!--
+      These four are REQUIRED by ConnectivityManager.requestNetwork() with a
+      WifiNetworkSpecifier and by bindProcessToNetwork().
+
+      They used to reach the merged manifest through react-native-wifi-reborn's
+      own manifest. That dependency was removed (its success check polled the
+      PRIMARY SSID, which a local-only specifier network never becomes), and with
+      it these permissions silently disappeared — at which point requestNetwork
+      fails in a way indistinguishable from "the AP is not there". Declaring
+      them here, next to the only code that needs them, is what keeps that from
+      happening again.
+
+      NEARBY_WIFI_DEVICES is deliberately NOT here: it is a RUNTIME permission
+      (API 33+) requested contextually from `ensureJoinPermission()`, so it is
+      declared in app.json alongside the app's other runtime permissions.
+
+      ACCESS_LOCAL_NETWORK is not needed yet — it is opt-in at targetSdk 36 (this
+      app's target) and becomes mandatory at targetSdk 37.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+
+</manifest>

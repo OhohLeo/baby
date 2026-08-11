@@ -1,9 +1,19 @@
 import { act, renderHook } from '@testing-library/react-native';
-import { AppState } from 'react-native';
+// `AppState` is provided by `jest.setup.ts` as `addEventListener: jest.fn()`
+// returning `{ remove: jest.fn() }`; `emitAppState` drives the most recently
+// registered 'change' handler. Shared with `useSoftApJoin.test.ts` — jscpd is a
+// hard gate and this pump is identical in both.
+import { appStateMock, emitAppState } from '@/__tests__/test-support';
 import * as ble from '@/services/ble';
+import * as networkBinding from '@/services/network-binding';
 import { BLE_HEARTBEAT_INTERVAL_MS } from '@/constants/ble';
 import type { Device } from '@/types/device';
 import { useDeviceBleSession } from '@/hooks/useDeviceBleSession';
+
+jest.mock('@/services/network-binding', () => ({
+  __esModule: true,
+  releaseLocalNetwork: jest.fn().mockResolvedValue(undefined),
+}));
 
 // Mock the BLE service surface the hook depends on. `BleLinkDeadError` must be
 // a real class here — the hook discriminates dead-link PING failures with
@@ -73,6 +83,7 @@ type BleMock = {
   getPref: jest.Mock;
 };
 const bleMock = ble as unknown as BleMock;
+const networkBindingMock = networkBinding as unknown as { releaseLocalNetwork: jest.Mock };
 
 interface HookProps {
   device: Device | null;
@@ -98,26 +109,6 @@ function makeDevice(overrides: Partial<Device> = {}): Device {
 function renderSession(props: HookProps) {
   return renderHook((p: HookProps) => useDeviceBleSession(p.device, p.updateDevice), {
     initialProps: props,
-  });
-}
-
-// `AppState` is provided by `jest.setup.ts` as `addEventListener: jest.fn()`
-// returning `{ remove: jest.fn() }`. Each test reads the most recent 'change'
-// handler off the mock so it can drive foreground/background transitions.
-type AppStateMock = {
-  currentState: string;
-  addEventListener: jest.Mock;
-};
-const appStateMock = AppState as unknown as AppStateMock;
-
-function emitAppState(next: string): void {
-  const changeCalls = appStateMock.addEventListener.mock.calls.filter((c) => c[0] === 'change');
-  const handler = changeCalls[changeCalls.length - 1]?.[1] as ((s: string) => void) | undefined;
-  if (!handler) {
-    throw new Error('no AppState change listener registered');
-  }
-  act(() => {
-    handler(next);
   });
 }
 
@@ -487,6 +478,86 @@ describe('useDeviceBleSession — sleep transitions', () => {
       jest.advanceTimersByTime(BLE_HEARTBEAT_INTERVAL_MS * 5);
     });
     expect(bleMock.writePing).not.toHaveBeenCalled();
+  });
+});
+
+describe('useDeviceBleSession — wifi_ap BLE hand-off (energy model)', () => {
+  // Once on `wifi_ap` the firmware fully tears BLE down after the app is
+  // provably joined + served one HTTP request, to save power. That drop must
+  // read as silent/expected, not as a fault — `useSoftApJoin` owns the Wi-Fi
+  // side of the device from here.
+  function makeApDevice(overrides: Partial<Device> = {}): Device {
+    return makeDevice({
+      currentTransport: 'wifi_ap',
+      ip: '192.168.4.1',
+      wifiState: 'connected',
+      ...overrides,
+    });
+  }
+
+  it('a disconnect while on wifi_ap only flips the BLE fields — no wipe, no unbind, no notification', async () => {
+    const updateDevice = jest.fn();
+    renderSession({ device: makeApDevice(), updateDevice });
+    proveLink();
+
+    await fireAndFlush(captureCallback(bleMock.subscribeDisconnect, 'subscribeDisconnect'));
+
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      btState: 'disconnected',
+      connected: false,
+      paired: false,
+    });
+    // Not the sleeping/error shape — ip/wifiState/currentTransport survive.
+    expect(updateDevice).not.toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ currentTransport: 'idle' }),
+    );
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(networkBindingMock.releaseLocalNetwork).not.toHaveBeenCalled();
+    expect(bleMock.disconnect).not.toHaveBeenCalled();
+    expectPollingStopped(0);
+  });
+
+  it('a link-dead writePing while on wifi_ap is silent too', async () => {
+    const updateDevice = jest.fn();
+    renderSession({ device: makeApDevice(), updateDevice });
+
+    bleMock.writePing.mockRejectedValueOnce(new bleMock.BleLinkDeadError('dead'));
+    await act(async () => {
+      jest.advanceTimersByTime(BLE_HEARTBEAT_INTERVAL_MS);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      btState: 'disconnected',
+      connected: false,
+      paired: false,
+    });
+    expect(networkBindingMock.releaseLocalNetwork).not.toHaveBeenCalled();
+  });
+
+  it('GOING_TO_SLEEP while on wifi_ap is a real sleep — the exception is link-lost only', async () => {
+    const updateDevice = jest.fn();
+    renderSession({ device: makeApDevice(), updateDevice });
+
+    await fireAndFlush(emitStatusToken('GOING_TO_SLEEP'));
+
+    expectSleepTransition(updateDevice);
+    expect(networkBindingMock.releaseLocalNetwork).toHaveBeenCalled();
+  });
+
+  it('a disconnect while off wifi_ap keeps the normal sleeping/error behavior', async () => {
+    // Regression guard for the `isSoftApRef` gate itself: a plain BLE device
+    // (never on wifi_ap) must still unbind/wipe/notify as before.
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+    proveLink();
+
+    await fireAndFlush(captureCallback(bleMock.subscribeDisconnect, 'subscribeDisconnect'));
+
+    expectSleepTransition(updateDevice);
+    expect(networkBindingMock.releaseLocalNetwork).toHaveBeenCalled();
   });
 });
 

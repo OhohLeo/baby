@@ -11153,15 +11153,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-native-wifi-reborn@npm:^4.13.6":
-  version: 4.13.6
-  resolution: "react-native-wifi-reborn@npm:4.13.6"
-  peerDependencies:
-    react-native: ">=0.13"
-  checksum: 10c0/45a4ed259051f2b97ca901f6ad3feb8a2a545a5bf7f464bb669583607958249e6f6bb77a03457c98ff536d35700516e6231af4bdcca213f3f8ca94c486b7ab8c
-  languageName: node
-  linkType: hard
-
 "react-native-worklets@npm:0.10.0":
   version: 0.10.0
   resolution: "react-native-worklets@npm:0.10.0"
@@ -12650,7 +12641,6 @@ __metadata:
     react-native-safe-area-context: "npm:~5.8.0"
     react-native-screens: "npm:4.25.2"
     react-native-web: "npm:~0.21.2"
-    react-native-wifi-reborn: "npm:^4.13.6"
     react-native-worklets: "npm:0.10.0"
     react-native-zeroconf: "npm:^0.14.0"
     react-test-renderer: "npm:19.2.7"

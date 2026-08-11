@@ -1,13 +1,14 @@
 #include "PhotoStore.h"
 
+#include <Preferences.h>
+#include <SD_MMC.h>
+
+#include <cctype>
+#include <cstring>
+
 #include "Config.h"
 #include "Logger.h"
 #include "Storage.h"
-
-#include <Preferences.h>
-#include <SD_MMC.h>
-#include <cctype>
-#include <cstring>
 
 namespace photoStore {
 namespace {
@@ -40,8 +41,7 @@ bool persistNextId(uint32_t nextId) {
     const bool ok = prefs.putUInt(cfg::NVS_PHOTO_NEXT_ID_KEY, nextId) > 0;
     prefs.end();
     if (!ok) {
-        LOG_ERROR(TAG_CAM, "Failed to persist photo next_id=%u",
-                  static_cast<unsigned int>(nextId));
+        LOG_ERROR(TAG_CAM, "Failed to persist photo next_id=%u", static_cast<unsigned int>(nextId));
     }
     return ok;
 }
@@ -94,16 +94,26 @@ bool commitId(uint32_t id) {
 }
 
 bool reconcileWithStorage() {
+    // The latch is set ONLY on the success path below. Setting it up-front
+    // burned the single reconcile attempt on any transient failure — an SD
+    // hiccup, or a /photos directory that does not exist yet (it is created
+    // lazily on first write). After that the early-out above returns true
+    // without ever advancing s_nextId, so the caller re-reserves the same
+    // colliding id, fails, and every subsequent capture repeats it: PHOTO_FAILED
+    // forever on a healthy card until reboot.
     if (s_reconciled) {
         return true;
     }
-    s_reconciled = true;
     ensureLoaded();
 
     // Directory scan touches SD_MMC — hold the cross-core SD lock so a Core-0
     // HTTP/logger access cannot interleave (recursive: capture path may
     // already hold it).
     storage::SdLock sdGuard;
+    if (!sdGuard.held()) {
+        LOG_WARNING(TAG_CAM, "Photo reconcile: SD bus busy");
+        return false;
+    }
     File dir = SD_MMC.open(cfg::PHOTO_DIR);
     if (!dir || !dir.isDirectory()) {
         LOG_WARNING(TAG_CAM, "Photo reconcile: cannot open %s", cfg::PHOTO_DIR);
@@ -149,6 +159,9 @@ bool reconcileWithStorage() {
         LOG_WARNING(TAG_CAM, "Photo reconcile: next_id advanced to %u",
                     static_cast<unsigned int>(s_nextId));
     }
+    // Scan completed and the counter is consistent with the card — only now is
+    // there nothing left for a second reconcile to discover.
+    s_reconciled = true;
     return true;
 }
 

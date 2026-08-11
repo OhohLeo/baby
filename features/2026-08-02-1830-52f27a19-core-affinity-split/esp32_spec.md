@@ -175,9 +175,15 @@ Core-0 co-location. Confirmed by reading `esp32-s3/src/main.cpp` and
   `log_ble_stream` task (Core 0, priority 1 — per `BleLogStreaming.h` line 30)
   are both pinned to Core 0 by NimBLE / by the existing init.
 - `loop()` ends with `delay(1)` (line 1177) so IDLE0 on Core 0 gets its tick.
-- `deinitWatchdogIfActive()` (line 648) releases the Task WDT on both cores'
-  idle tasks **and** the `loopTask`, so the long-lived Core-0 loop and the
-  Core-1 photo worker don't trip the WDT.
+- `configureWatchdogForConnectivity()` unsubscribes both cores' IDLE tasks
+  from the Task WDT — with `loopTask` pinned to Core 0, a busy loop starves
+  IDLE0 and the WDT panics on the *idle* task, a false positive — but keeps
+  the WDT ARMED on `loopTask` at `cfg::LOOP_TASK_WDT_TIMEOUT_S`, fed at the
+  bottom of `loop()`. Disabling it outright would leave a wedged SD-lock or
+  radio wait with no recovery at all: the device stays awake and unreachable
+  draining the battery instead of panic-rebooting into a clean boot.
+  `releaseWatchdogForShutdown()` unsubscribes before the deep-sleep teardown,
+  whose blocking waits legitimately exceed the budget.
 - `BLE_WIFI_COEX_*` connection-interval + slave-latency tuning (lines
   172–176) plus `bleConnectivity::onWifiUp()`/`onWifiDown()` and
   `wifiManager::preferBleCoex()`/`restoreCoex()` give BLE+Wi-Fi the RF
@@ -704,9 +710,13 @@ The uncommitted WIP on this branch already satisfies requirement #3:
   the httpd worker, the existing `GET /status` handler indirectly via the
   httpd worker, NimBLE host task, the `log_ble_stream` task).
 - `loop()` ends with `delay(1)` so Core 0's IDLE task gets its tick.
-- `deinitWatchdogIfActive()` releases the Task WDT on both cores' idle tasks
-  + the `loopTask` so the long-lived Core-0 loop and the Core-1 worker don't
-  trip the WDT. **Decision:** leave the WDT off (see §1 gap #2).
+- `configureWatchdogForConnectivity()` unsubscribes both cores' idle tasks
+  from the Task WDT (the Core-0 co-location makes an IDLE0 trip a false
+  positive) and subscribes `loopTask` instead, at
+  `cfg::LOOP_TASK_WDT_TIMEOUT_S`. **Decision revised:** the WDT stays ON,
+  aimed at the task whose wedging actually matters. The firmware has several
+  genuinely blocking waits (SD bus lock, Core-1 capture rendezvous, logger
+  flush) and a panic-reboot is the only field recovery from any of them.
 - `BLE_WIFI_COEX_*` connection-interval (100–200 ms) + slave-latency (4) +
   supervision-timeout (4000 ms) tuning + the `preferBleCoex` / `restoreCoex`
   FIFO on every coexistence transition (already wired in `WifiManager.cpp`)

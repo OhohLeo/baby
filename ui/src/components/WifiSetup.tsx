@@ -8,8 +8,10 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { fetchHealth, fetchStatus } from '@/services/http';
 import * as ble from '@/services/ble';
-import { SOFTAP_SSID, SOFTAP_PASSWORD, WIFI_CONNECT_TIMEOUT_MS } from '@/constants/ble';
+import { WIFI_CONNECT_TIMEOUT_MS } from '@/constants/ble';
 import { mapIcon } from '@/constants/icons';
+import SoftApManualFallback from '@/components/SoftApManualFallback';
+import { requestSoftApRejoin } from '@/hooks/useSoftApJoin';
 import {
   autoRescanDelayMs,
   clearedProvisionedState,
@@ -67,12 +69,13 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
   const [menuOpen, setMenuOpen] = useState(false);
 
   // Tracks whether the in-flight provisioning write was CONNECT (sta) or START_AP.
-  // Ref for handlers (effect subscription must not go stale); state for SoftAP UI.
+  // A ref, not state: the only reader is `handleReady`, reached from the effect's
+  // BLE subscription, which must not close over a stale value. The SoftAP UI is
+  // keyed on `phase === 'softap'` + `device.apJoinState` instead, so there is no
+  // render-time consumer left.
   const pendingModeRef = useRef<PendingMode>('sta');
-  const [pendingMode, setPendingMode] = useState<PendingMode>('sta');
   const setMode = useCallback((mode: PendingMode) => {
     pendingModeRef.current = mode;
-    setPendingMode(mode);
   }, []);
   // Avoid stacking failure notifications when auto-rescan itself fails.
   const failingRef = useRef(false);
@@ -159,23 +162,18 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
   }, [clearConnectTimeout, handleFailed]);
 
   const handleReachabilityFailed = useCallback(
-    (ip: string, mode: PendingMode) => {
+    (ip: string) => {
       // Device is associated — keep IP / green→red glyph; do not auto-rescan.
       updateDevice(device.id, {
         ...wifiReachabilityErrorUpdate(),
         ip,
-        // SoftAP keeps transport idle so credentials stay mounted.
-        ...(mode === 'sta' ? { currentTransport: 'wifi_sta' as const } : {}),
+        currentTransport: 'wifi_sta' as const,
       });
       onNotify({
         kind: 'connection_failed',
         message: translate('wifi.reachabilityFailed', { name: device.short, ip }),
       });
-      if (mode === 'ap') {
-        setPhase('softap');
-      } else {
-        setPhase('done');
-      }
+      setPhase('done');
       failCountRef.current = 0;
     },
     [device.id, device.short, onNotify, translate, updateDevice],
@@ -194,22 +192,31 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
       });
 
       if (mode === 'ap') {
+        // NO health probe here. SoftAP reachability is owned by `useSoftApJoin`,
+        // which is mounted from `DeviceBleSession` at AppShell level and cannot
+        // be unmounted by navigation — whereas this component disappears the
+        // moment the user leaves Settings, taking any probe it started with it.
+        //
+        // Probing from both places also re-created the double-probe race
+        // documented at `useDeviceBleSession.ts:273-285`: two different budgets
+        // racing the same host, with the loser's verdict overwriting the
+        // winner's. `device.apJoinState` is what drives the SoftAP UI below now,
+        // so the two waits (device raising the AP, phone joining it) stay
+        // legible as two separate things.
         setPhase('softap');
-      } else {
-        setPhase('connecting');
+        return;
       }
+
+      setPhase('connecting');
 
       try {
         const retryHooks = httpRetryDeviceHooks(device.id, updateDevice);
         const ok = await fetchHealth(`http://${ip}`, retryHooks);
         if (!ok) {
-          console.warn('WifiSetup: GET /health failed after WIFI_READY retries', { ip, mode });
-          handleReachabilityFailed(ip, mode);
+          console.warn('WifiSetup: GET /health failed after WIFI_READY retries', { ip });
+          handleReachabilityFailed(ip);
           return;
         }
-
-        // SoftAP: latch wifi_ap now that the host can reach the SoftAP.
-        updateDevice(device.id, connectedDeviceUpdate(ip, mode));
 
         try {
           const status = await fetchStatus(`http://${ip}`, retryHooks);
@@ -222,14 +229,14 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
             kind: 'connection_failed',
             message: translate('wifi.reachabilityFailed', { name: device.short, ip }),
           });
-          setPhase(mode === 'ap' ? 'softap' : 'done');
+          setPhase('done');
           return;
         }
 
         setPhase('done');
         failCountRef.current = 0;
       } catch {
-        handleReachabilityFailed(ip, mode);
+        handleReachabilityFailed(ip);
       }
     },
     [
@@ -302,10 +309,26 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
     startScan();
   };
 
+  // Hands the retry back to `useSoftApJoin`, which owns the network binding and
+  // its release. Doing the join from here instead would bind a network that this
+  // component's unmount (navigating to Photos) would immediately drop.
+  const handleRetryJoin = () => {
+    requestSoftApRejoin(device.id);
+  };
+
   const surfacePrimary = t.primary;
   const showStationForm =
     phase === 'selecting' || phase === 'connecting' || phase === 'done' || phase === 'failed';
   const showHotspotCta = phase === 'selecting' || phase === 'failed' || phase === 'softap';
+  // `undefined` is the sliver between WIFI_READY landing here and the hook's
+  // first state write; `'joined'` still has the /health probe in flight. Both
+  // read as "working on it", so the manual instructions stay out of the way
+  // until the automatic path has actually given up.
+  const apJoinInProgress =
+    device.apJoinState === undefined ||
+    device.apJoinState === 'joining' ||
+    device.apJoinState === 'rejoining' ||
+    device.apJoinState === 'joined';
 
   return (
     <View style={styles.container}>
@@ -344,26 +367,21 @@ const WifiSetup: React.FC<WifiSetupProps> = ({ device, onNotify }) => {
         </View>
       )}
 
-      {(phase === 'softap' || (phase === 'done' && pendingMode === 'ap')) && (
-        <View style={styles.column}>
-          <Text style={[styles.instructionText, { color: t.onSurfaceVar }]}>
-            {translate('wifi.hotspotInstructions')}
-          </Text>
-          <Text style={[styles.instructionText, { color: t.onSurfaceVar }]}>
-            {translate('wifi.hotspotReachabilityHint')}
-          </Text>
-          <View style={[styles.credentialsCard, { borderColor: t.outline }]}>
-            <Text style={[styles.credLabel, { color: t.onSurfaceVar }]}>
-              {translate('wifi.network')}
+      {phase === 'softap' &&
+        (apJoinInProgress ? (
+          <View style={styles.row}>
+            <ActivityIndicator size={18} color={surfacePrimary} />
+            <Text style={[styles.statusText, { color: t.onSurfaceVar }]}>
+              {translate(
+                device.apJoinState === 'rejoining'
+                  ? 'wifi.rejoiningHotspot'
+                  : 'wifi.joiningHotspot',
+              )}
             </Text>
-            <Text style={[styles.credValue, { color: t.onSurface }]}>{SOFTAP_SSID}</Text>
-            <Text style={[styles.credLabel, { color: t.onSurfaceVar }]}>
-              {translate('wifi.password')}
-            </Text>
-            <Text style={[styles.credValue, { color: t.onSurface }]}>{SOFTAP_PASSWORD}</Text>
           </View>
-        </View>
-      )}
+        ) : (
+          <SoftApManualFallback onRetry={handleRetryJoin} />
+        ))}
 
       {showStationForm && phase !== 'failed' && (
         <View style={styles.column}>
@@ -494,10 +512,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
-  instructionText: {
-    fontSize: 13,
-    lineHeight: 18,
-  },
   dropdownAnchor: {
     borderWidth: 1,
     borderRadius: 8,
@@ -518,21 +532,6 @@ const styles = StyleSheet.create({
   retryText: {
     fontSize: 13,
     fontWeight: '500',
-  },
-  credentialsCard: {
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 14,
-    gap: 4,
-  },
-  credLabel: {
-    fontSize: 11,
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-  },
-  credValue: {
-    fontSize: 14,
-    fontFamily: 'monospace',
   },
 });
 

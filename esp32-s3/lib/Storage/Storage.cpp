@@ -1,13 +1,15 @@
 #include "Storage.h"
-#include "Config.h"
-#include "Logger.h"
 
 #include <Arduino.h>
 #include <SD_MMC.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+
 #include <array>
 #include <cstring>
+
+#include "Config.h"
+#include "Logger.h"
 
 namespace {
 bool s_mounted = false;
@@ -27,10 +29,22 @@ void storage::initSdLock() {
     }
 }
 
-void storage::lockSd() {
-    if (s_sdMutex != nullptr) {
-        xSemaphoreTakeRecursive(s_sdMutex, portMAX_DELAY);
+auto storage::lockSd() -> bool {
+    if (s_sdMutex == nullptr) {
+        // No mutex (alloc failed, or initSdLock() not reached yet on the
+        // single-threaded setup path) — there is nothing to contend with.
+        return true;
     }
+    if (xSemaphoreTakeRecursive(s_sdMutex, pdMS_TO_TICKS(cfg::SD_LOCK_TIMEOUT_MS)) == pdTRUE) {
+        return true;
+    }
+    // Never wait unbounded: one wedged SD op (card pulled mid-write, bad card)
+    // would otherwise deadlock every other consumer — HTTP handlers, the
+    // logger flush and the Core-1 capture task — permanently.
+    LOG_ERROR(TAG_STRG, "SD bus lock timed out after %lu ms (core=%d)",
+              static_cast<unsigned long>(cfg::SD_LOCK_TIMEOUT_MS),
+              static_cast<int>(xPortGetCoreID()));
+    return false;
 }
 
 void storage::unlockSd() {
@@ -44,7 +58,11 @@ auto storage::initStorage() -> bool {
     // 1-bit SD_MMC on the board's dedicated SD pins. setPins() must precede
     // begin(); the 4th arg (1-bit mode) keeps us off pins the camera uses.
     SdLock guard;
-    SD_MMC.setPins(cfg::SdMmcPins::SD_MMC_CLK, cfg::SdMmcPins::SD_MMC_CMD, cfg::SdMmcPins::SD_MMC_D0);
+    if (!guard.held()) {
+        return false;
+    }
+    SD_MMC.setPins(cfg::SdMmcPins::SD_MMC_CLK, cfg::SdMmcPins::SD_MMC_CMD,
+                   cfg::SdMmcPins::SD_MMC_D0);
     for (uint8_t attempt = 1; attempt <= cfg::SD_INIT_RETRY_COUNT; ++attempt) {
         LOG_INFO(TAG_STRG, "SD init attempt %u/%u", attempt, cfg::SD_INIT_RETRY_COUNT);
         if (SD_MMC.begin("/sdcard", true)) {
@@ -57,7 +75,8 @@ auto storage::initStorage() -> bool {
             delay(cfg::SD_INIT_RETRY_DELAY_MS);
         }
     }
-    LOG_ERROR(TAG_STRG, "SD card initialization failed after %u attempts", cfg::SD_INIT_RETRY_COUNT);
+    LOG_ERROR(TAG_STRG, "SD card initialization failed after %u attempts",
+              cfg::SD_INIT_RETRY_COUNT);
     s_mounted = false;
     return false;
 }
@@ -69,9 +88,7 @@ auto storage::ensureMounted() -> bool {
     return initStorage();
 }
 
-auto storage::isMounted() -> bool {
-    return s_mounted;
-}
+auto storage::isMounted() -> bool { return s_mounted; }
 
 // Ensure a single-level directory exists. SD.open(..., FILE_WRITE) does not
 // create missing parent directories, so a write to "/photos/foo.jpg" fails
@@ -81,6 +98,9 @@ auto storage::ensureDir(const char* dir) -> bool {
         return false;
     }
     SdLock guard;
+    if (!guard.held()) {
+        return false;
+    }
     if (SD_MMC.exists(dir)) {
         return true;
     }
@@ -117,16 +137,26 @@ auto storage::saveFile(const char* path, const uint8_t* buf, size_t len) -> bool
         return false;
     }
     if (len > cfg::MAX_JPEG_SIZE) {
-        LOG_ERROR(TAG_STRG, "saveFile: buffer exceeds MAX_JPEG_SIZE (%zu > %zu)", len, cfg::MAX_JPEG_SIZE);
+        LOG_ERROR(TAG_STRG, "saveFile: buffer exceeds MAX_JPEG_SIZE (%zu > %zu)", len,
+                  cfg::MAX_JPEG_SIZE);
         return false;
     }
 
     SdLock guard;
+    if (!guard.held()) {
+        LOG_ERROR(TAG_STRG, "saveFile: SD bus busy, dropping '%s'", path);
+        return false;
+    }
     ensureParentDir(path);
 
     File file = SD_MMC.open(path, FILE_WRITE);
     if (!file) {
         LOG_ERROR(TAG_STRG, "saveFile: cannot open '%s' for writing", path);
+        // A card that was mounted but can no longer be opened is gone (pulled
+        // mid-session / gone bad). Drop the mount latch so the next
+        // ensureMounted() actually re-runs initStorage() instead of trusting a
+        // stale `true` for the rest of the awake session.
+        s_mounted = false;
         return false;
     }
 

@@ -77,6 +77,21 @@ describe('wifi-provisioning helpers', () => {
     });
   });
 
+  it('statusSyncUpdate treats ble as not-on-Wi-Fi', () => {
+    // Regression: the old "anything that is not idle/ethernet_reserved" test
+    // painted wifiState green for a device that had just torn Wi-Fi down.
+    expect(
+      statusSyncUpdate({
+        provisioning_strategy: 'rejoin_first',
+        current_transport: 'ble',
+      }),
+    ).toEqual({
+      provisioningStrategy: 'rejoin_first',
+      currentTransport: 'ble',
+      wifiState: 'disconnected',
+    });
+  });
+
   it('deviceNeedsWifiProvisioning gates on idle / unknown transport', () => {
     const base: Device = {
       id: 'd1',
@@ -93,6 +108,9 @@ describe('wifi-provisioning helpers', () => {
     expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'idle' })).toBe(true);
     expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'wifi_sta' })).toBe(false);
     expect(deviceNeedsWifiProvisioning(base)).toBe(true);
+    // A live BLE link with no Wi-Fi is exactly when the user needs to be able
+    // to (re-)provision — `ble` must not lock WifiSetup out the way wifi_* does.
+    expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'ble' })).toBe(true);
     // SoftAP mid-flow: green glyph + IP but transport still idle → keep WifiSetup.
     expect(
       deviceNeedsWifiProvisioning({

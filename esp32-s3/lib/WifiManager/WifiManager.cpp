@@ -1,10 +1,11 @@
 #include "WifiManager.h"
+
+#include <Preferences.h>
+#include <WiFi.h>
+#include <esp_coexist.h>
+
 #include "Config.h"
 #include "Logger.h"
-
-#include <WiFi.h>
-#include <Preferences.h>
-#include <esp_coexist.h>
 
 static wifiManager::WifiMode currentMode = wifiManager::WifiMode::IDLE;
 
@@ -34,8 +35,7 @@ static void preferWifiCoex() {
 void preferBleCoex() {
     const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_BT);
     if (err != ESP_OK) {
-        LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BT) failed: %d",
-                    static_cast<int>(err));
+        LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BT) failed: %d", static_cast<int>(err));
         return;
     }
     LOG_INFO(TAG_WIFI, "RF coexistence prefer=BT (GATT notify window)");
@@ -51,18 +51,23 @@ bool isLinkUp() {
     return false;
 }
 
+// Shared by restoreCoex(), stopSoftAp() and disconnect() — three teardown
+// paths that all have to hand the arbiter back to BALANCE.
+static void preferBalanceCoex() {
+    const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
+    if (err != ESP_OK) {
+        LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BALANCE) failed: %d", static_cast<int>(err));
+        return;
+    }
+    LOG_INFO(TAG_WIFI, "RF coexistence prefer=BALANCE");
+}
+
 void restoreCoex() {
     if (isLinkUp()) {
         preferWifiCoex();
         return;
     }
-    const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
-    if (err != ESP_OK) {
-        LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BALANCE) failed: %d",
-                    static_cast<int>(err));
-        return;
-    }
-    LOG_INFO(TAG_WIFI, "RF coexistence prefer=BALANCE");
+    preferBalanceCoex();
 }
 
 // ---------------------------------------------------------------------------
@@ -78,9 +83,7 @@ static uint32_t s_scanSettleUntilMs = 0;
 static bool s_scanStayAssociated = false;
 static WifiMode s_modeBeforeScan = WifiMode::IDLE;
 
-bool isAsyncBusy() {
-    return s_asyncKind != AsyncKind::None;
-}
+bool isAsyncBusy() { return s_asyncKind != AsyncKind::None; }
 
 void cancelAsync() {
     if (s_asyncKind == AsyncKind::None) {
@@ -128,22 +131,114 @@ AsyncPoll pollConnect() {
         preferWifiCoex();
         s_asyncKind = AsyncKind::None;
         const char* label = (currentMode == WifiMode::HOTSPOT) ? "HOTSPOT" : "STA";
-        LOG_INFO(TAG_WIFI, "Wi-Fi connected (%s): %s", label,
-                 WiFi.localIP().toString().c_str());
+        LOG_INFO(TAG_WIFI, "Wi-Fi connected (%s): %s", label, WiFi.localIP().toString().c_str());
         return AsyncPoll::Succeeded;
     }
     if ((millis() - s_connectStartMs) >= cfg::WIFI_CONNECT_TIMEOUT_MS) {
         // Log the driver status so "assoc without DHCP" is diagnosable on-serial
         // (STA_CONNECTED event with status still != WL_CONNECTED).
-        LOG_ERROR(TAG_WIFI,
-                  "Wi-Fi connection failed (timeout) status=%d ip=%s",
-                  static_cast<int>(WiFi.status()),
-                  WiFi.localIP().toString().c_str());
+        LOG_ERROR(TAG_WIFI, "Wi-Fi connection failed (timeout) status=%d ip=%s",
+                  static_cast<int>(WiFi.status()), WiFi.localIP().toString().c_str());
         WiFi.disconnect(false, false);
         s_asyncKind = AsyncKind::None;
         return AsyncPoll::Failed;
     }
     return AsyncPoll::InProgress;
+}
+
+// ---------------------------------------------------------------------------
+// SoftAP lifecycle (see the header). The AP outlives the BLE link that raised
+// it, so it needs its own inactivity deadline.
+// ---------------------------------------------------------------------------
+
+// 0 = no deadline armed. Written from loop()/HTTP handlers (Core 0) only.
+static uint32_t s_apDeadlineMs = 0;
+// Set from the arduino event task, consumed in tickSoftAp() on loopTask.
+static volatile bool s_apStationEventPending = false;
+
+bool deadlineReached(uint32_t nowMs, uint32_t deadlineMs) {
+    // Signed difference, not `now > deadline`: millis() wraps every ~49.7 days
+    // and the naive comparison flips to "not reached" for the whole window
+    // spanning the wrap.
+    return static_cast<int32_t>(nowMs - deadlineMs) >= 0;
+}
+
+bool isSoftApActive() {
+    // Deliberately our own mode, not the driver's: a code path that drops the
+    // radio behind our back (the pre-refusal beginScan() did exactly that) must
+    // leave the two disagreeing so the owner can reconcile /status instead of
+    // reporting an AP that no longer exists.
+    return currentMode == WifiMode::AP;
+}
+
+uint8_t softApStationCount() {
+    return (currentMode == WifiMode::AP) ? WiFi.softAPgetStationNum() : 0;
+}
+
+void noteApActivity() {
+    if (currentMode != WifiMode::AP) {
+        return;
+    }
+    s_apDeadlineMs = millis() + cfg::SOFTAP_IDLE_TIMEOUT_MS;
+    // 0 is the "no deadline armed" sentinel; the sum lands on it once per
+    // millis() wrap. Nudging by 1 ms is cheaper than a second state flag.
+    if (s_apDeadlineMs == 0) {
+        s_apDeadlineMs = 1;
+    }
+}
+
+// Runs on the ARDUINO EVENT TASK, not loopTask. It may only set the flag: no
+// radio calls, no logging (logger::log parks ~1 KB of arrays on the frame), no
+// touching s_apDeadlineMs. tickSoftAp() does all of that on loopTask.
+static void onApStationEvent(arduino_event_id_t /*event*/) { s_apStationEventPending = true; }
+
+// arduino-esp32's WiFi.onEvent APPENDS handlers, so registering twice makes
+// every station event double-fire. Guarded, and never removed — the handler is
+// harmless while no AP is up (tickSoftAp discards the flag in the NoAp arm).
+static void ensureApEventsRegistered() {
+    static bool s_apEventsRegistered = false;
+    if (s_apEventsRegistered) {
+        return;
+    }
+    WiFi.onEvent(onApStationEvent, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
+    WiFi.onEvent(onApStationEvent, ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
+    s_apEventsRegistered = true;
+}
+
+ApTick tickSoftAp() {
+    if (currentMode != WifiMode::AP) {
+        s_apDeadlineMs = 0;
+        s_apStationEventPending = false;
+        return ApTick::NoAp;
+    }
+    if (s_apStationEventPending) {
+        s_apStationEventPending = false;
+        // The device-side witness that a client actually associated (the E2E
+        // suite asserts on this line instead of probing the AP from adb, which
+        // is not the process bound to the AP's network).
+        LOG_INFO(TAG_WIFI, "SoftAP stations=%u", static_cast<unsigned>(softApStationCount()));
+        noteApActivity();
+    }
+    if (s_apDeadlineMs == 0) {
+        // AP up with no deadline: only reachable if the mode was set outside
+        // startSoftAP(). Arm rather than expire instantly.
+        noteApActivity();
+        return ApTick::Alive;
+    }
+    return deadlineReached(millis(), s_apDeadlineMs) ? ApTick::Expired : ApTick::Alive;
+}
+
+bool stopSoftAp() {
+    if (currentMode != WifiMode::AP) {
+        return false;
+    }
+    WiFi.softAPdisconnect(true);
+    currentMode = WifiMode::IDLE;
+    s_apDeadlineMs = 0;
+    s_apStationEventPending = false;
+    preferBalanceCoex();
+    LOG_INFO(TAG_WIFI, "SoftAP stopped");
+    return true;
 }
 
 bool startSoftAP() {
@@ -156,17 +251,14 @@ bool startSoftAP() {
     WiFi.mode(WIFI_AP);
     // 4th arg is ssid_hidden (0 = broadcast). WPA2 is applied automatically once a
     // passphrase is set; passing an auth-mode enum here would hide the SSID.
-    bool result = WiFi.softAP(
-        cfg::SOFTAP_SSID,
-        cfg::SOFTAP_PASSWORD,
-        cfg::SOFTAP_CHANNEL,
-        0,
-        cfg::SOFTAP_MAX_CLIENTS
-    );
+    bool result = WiFi.softAP(cfg::SOFTAP_SSID, cfg::SOFTAP_PASSWORD, cfg::SOFTAP_CHANNEL, 0,
+                              cfg::SOFTAP_MAX_CLIENTS);
 
     if (result) {
         currentMode = WifiMode::AP;
         preferWifiCoex();
+        ensureApEventsRegistered();
+        noteApActivity();  // must follow the mode assignment — it no-ops otherwise
         LOG_INFO(TAG_WIFI, "SoftAP started: %s", WiFi.softAPIP().toString().c_str());
         return true;
     }
@@ -177,23 +269,18 @@ bool startSoftAP() {
 
 void disconnect() {
     cancelAsync();
-    if (currentMode == WifiMode::AP) {
-        WiFi.softAPdisconnect(true);
-    } else {
+    // stopSoftAp() owns the AP branch (radio down, mode, deadline, coex) so the
+    // two teardown entry points cannot drift apart. It returns false when no AP
+    // was up, which is the STA/HOTSPOT branch below.
+    if (!stopSoftAp()) {
         WiFi.disconnect(true);
-    }
-    currentMode = WifiMode::IDLE;
-    const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
-    if (err != ESP_OK) {
-        LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BALANCE) failed: %d",
-                    static_cast<int>(err));
+        currentMode = WifiMode::IDLE;
+        preferBalanceCoex();
     }
     LOG_INFO(TAG_WIFI, "Wi-Fi disconnected");
 }
 
-WifiMode getMode() {
-    return currentMode;
-}
+WifiMode getMode() { return currentMode; }
 
 const char* transportKind() {
     switch (currentMode) {
@@ -295,7 +382,7 @@ static void ensureStrategyLoaded() {
     String raw = prefs.getString(cfg::NVS_WIFI_STRATEGY_KEY, cfg::WIFI_STRATEGY_REJOIN_FIRST);
     prefs.end();
     s_strategy = (raw == cfg::WIFI_STRATEGY_SCAN_FIRST) ? ProvisioningStrategy::SCAN_FIRST
-                                                         : ProvisioningStrategy::REJOIN_FIRST;
+                                                        : ProvisioningStrategy::REJOIN_FIRST;
     s_strategyLoaded = true;
 }
 
@@ -336,23 +423,28 @@ bool beginScan() {
         return false;
     }
     if (currentMode == WifiMode::AP) {
-        LOG_WARNING(TAG_WIFI,
-                    "SCAN_WIFI forcing AP->STA mode (SoftAP will be torn down)");
-        currentMode = WifiMode::IDLE;
+        // This used to force AP->STA, which killed the radio via WiFi.mode()
+        // while httpServer/mDNS stayed up and the owner's active transport
+        // stayed at wifi_ap — /status then reported mode:"IDLE" alongside
+        // current_transport:"wifi_ap", and the phone's only route in was gone
+        // with nothing logged about it. Refuse instead: the caller degrades
+        // gracefully (startQueuedWifiOp → finishScanNotify(0) → empty
+        // `NETWORKS:`, which the app reads as zero networks).
+        LOG_WARNING(TAG_WIFI, "SCAN_WIFI refused — SoftAP is up (stop it first)");
+        return false;
     }
 
-    s_scanStayAssociated =
-        (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) &&
-        WiFi.status() == WL_CONNECTED;
+    s_scanStayAssociated = (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) &&
+                           WiFi.status() == WL_CONNECTED;
     s_modeBeforeScan = currentMode;
 
     WiFi.mode(WIFI_STA);
     if (s_scanStayAssociated) {
         LOG_INFO(TAG_WIFI, "SCAN_WIFI while associated — scanning without disconnect");
         // Kick async scan immediately.
-        const int started = WiFi.scanNetworks(
-            true /*async*/, false /*show_hidden*/,
-            false /*passive*/, cfg::WIFI_SCAN_ASYNC_MS_PER_CHANNEL);
+        const int started =
+            WiFi.scanNetworks(true /*async*/, false /*show_hidden*/, false /*passive*/,
+                              cfg::WIFI_SCAN_ASYNC_MS_PER_CHANNEL);
         if (started != WIFI_SCAN_RUNNING && started < 0) {
             LOG_WARNING(TAG_WIFI, "Wi-Fi async scan failed to start (n=%d)", started);
             return false;
@@ -393,9 +485,7 @@ static size_t harvestScanResults(String* out, size_t maxCount, int n) {
             continue;
         }
         if (ssid.indexOf(',') >= 0) {
-            LOG_WARNING(TAG_WIFI,
-                        "SSID contains comma (will split in CSV): %s",
-                        ssid.c_str());
+            LOG_WARNING(TAG_WIFI, "SSID contains comma (will split in CSV): %s", ssid.c_str());
         }
         bool dup = false;
         for (size_t k = 0; k < written; ++k) {
@@ -431,8 +521,7 @@ static void restoreModeAfterScan() {
         currentMode = s_modeBeforeScan;
     } else {
         currentMode = WifiMode::IDLE;
-        LOG_WARNING(TAG_WIFI,
-                    "SCAN_WIFI dropped STA association — transport now idle");
+        LOG_WARNING(TAG_WIFI, "SCAN_WIFI dropped STA association — transport now idle");
     }
 }
 
@@ -444,9 +533,9 @@ AsyncPoll pollScan(String* out, size_t maxCount, size_t* written) {
         if (static_cast<int32_t>(millis() - s_scanSettleUntilMs) < 0) {
             return AsyncPoll::InProgress;
         }
-        const int started = WiFi.scanNetworks(
-            true /*async*/, false /*show_hidden*/,
-            false /*passive*/, cfg::WIFI_SCAN_ASYNC_MS_PER_CHANNEL);
+        const int started =
+            WiFi.scanNetworks(true /*async*/, false /*show_hidden*/, false /*passive*/,
+                              cfg::WIFI_SCAN_ASYNC_MS_PER_CHANNEL);
         if (started != WIFI_SCAN_RUNNING && started < 0) {
             LOG_WARNING(TAG_WIFI, "Wi-Fi async scan failed to start (n=%d)", started);
             s_asyncKind = AsyncKind::None;
@@ -501,4 +590,4 @@ String buildNetworksCsv(const String* ssids, size_t count, size_t maxBytes) {
     return out;
 }
 
-}
+}  // namespace wifiManager

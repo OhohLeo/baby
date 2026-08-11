@@ -1,8 +1,8 @@
 #ifndef STORAGE_H
 #define STORAGE_H
 
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 
 namespace storage {
 
@@ -24,19 +24,34 @@ bool isMounted();
 // (Core 0) must not touch the card concurrently — SD_MMC is not thread-safe.
 // Call initSdLock() once from setup() (single-threaded stage) before any
 // other task can contend; lazy creation from two cores would race.
+//
+// `lockSd()` is BOUNDED (cfg::SD_LOCK_TIMEOUT_MS) and returns false if the
+// lock could not be taken in that window — an unbounded take turns one wedged
+// SD op into a permanent cross-core deadlock. `unlockSd()` must be called ONLY
+// when `lockSd()` returned true; prefer the SdLock guard, which pairs them.
 void initSdLock();
-void lockSd();
+bool lockSd();
 void unlockSd();
 
-// RAII guard for lockSd()/unlockSd().
+// RAII guard for lockSd()/unlockSd(). Callers that can fail gracefully MUST
+// check `held()` — on a false result the card is being used by another task
+// and touching SD_MMC anyway would race it.
 class SdLock {
-public:
-    SdLock() { lockSd(); }
-    ~SdLock() { unlockSd(); }
+   public:
+    SdLock() : held_(lockSd()) {}
+    ~SdLock() {
+        if (held_) {
+            unlockSd();
+        }
+    }
+    bool held() const { return held_; }
     SdLock(const SdLock&) = delete;
     SdLock& operator=(const SdLock&) = delete;
+
+   private:
+    bool held_;
 };
 
-}
+}  // namespace storage
 
 #endif

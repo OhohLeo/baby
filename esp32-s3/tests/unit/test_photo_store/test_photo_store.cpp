@@ -1,11 +1,12 @@
 #include <Arduino.h>
-#include <unity.h>
-
 #include <Preferences.h>
+#include <SD_MMC.h>
+#include <unity.h>
 
 #include "Config.h"
 #include "DeepSleep.h"
 #include "PhotoStore.h"
+#include "Storage.h"
 
 namespace {
 
@@ -119,14 +120,36 @@ void testCeilingSaturatesWithoutWrap() {
     TEST_ASSERT_FALSE(photoStore::reserveId(id));
 }
 
+// A reconcile that FAILS must not burn the one-shot latch. The old code set
+// s_reconciled before the fallible directory scan, so a single transient
+// failure (SD hiccup, or a /photos directory not created yet — it is created
+// lazily on first write) made every later reconcile a no-op `return true`
+// without advancing next_id. The caller then re-reserved the same colliding id
+// and gave up: PHOTO_FAILED on every capture until reboot, on a healthy card.
+//
+// Observable without faulting the card: a failed reconcile must still be
+// retryable, i.e. it keeps reporting failure rather than latching to success.
+void testFailedReconcileStaysRetryable() {
+    if (!storage::ensureMounted()) {
+        TEST_IGNORE_MESSAGE("no SD card — reconcile latch test needs storage");
+    }
+    if (SD_MMC.exists(cfg::PHOTO_DIR)) {
+        TEST_IGNORE_MESSAGE("/photos exists — cannot exercise the failure path");
+    }
+
+    // /photos is absent, so the scan cannot open it and reconcile fails.
+    TEST_ASSERT_FALSE(photoStore::reconcileWithStorage());
+    // Second call must re-attempt, NOT short-circuit on a latch set by the
+    // first (failed) attempt.
+    TEST_ASSERT_FALSE(photoStore::reconcileWithStorage());
+}
+
 void setUp(void) {
     saveCounter();
     photoStore::resetForTest();
 }
 
-void tearDown(void) {
-    restoreCounter();
-}
+void tearDown(void) { restoreCounter(); }
 
 void setup() {
     Serial.begin(115200);
@@ -139,9 +162,8 @@ void setup() {
     RUN_TEST(testReserveWithoutCommitReusesId);
     RUN_TEST(testCommitAdvancesNextIdAndSurvivesReopen);
     RUN_TEST(testCeilingSaturatesWithoutWrap);
+    RUN_TEST(testFailedReconcileStaysRetryable);
     UNITY_END();
 }
 
-void loop() {
-    delay(1000);
-}
+void loop() { delay(1000); }

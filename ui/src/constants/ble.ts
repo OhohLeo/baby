@@ -120,12 +120,121 @@ export const BLE_PAYLOAD_TOKENS = {
 export const WIFI_CONNECT_TIMEOUT_MS = 70_000;
 
 /**
+ * Health-probe budget for the MANUAL SoftAP join — the fallback path where the
+ * automatic join was declined, unsupported or refused a permission, so the user
+ * really does have to leave the app and join `baby` from OS settings.
+ *
+ * On that path the device is reachable ONLY once the user has left the app,
+ * opened Android/iOS Wi-Fi settings, and joined the `baby` hotspot — which is
+ * exactly what `wifi.hotspotInstructions` tells them to do. Until then every
+ * request to `192.168.4.1` fails as `TypeError` (no route), and
+ * `isRetryableError` treats that as retryable but it fails INSTANTLY rather than
+ * consuming its timeout. With the default budget the whole retry chain therefore
+ * collapses to the sum of the back-offs — 500 + 1000 + 2000 ≈ 3.5 s — after
+ * which the app latches a reachability error, and `phase === 'softap'` hides the
+ * hotspot CTA so there is no retry affordance left in the UI.
+ *
+ * These give ~55 s of wall clock instead, which is enough to actually switch
+ * networks and come back, and still inside the firmware's
+ * `SOFTAP_IDLE_TIMEOUT_MS` (160 s). That bound is what matters now, not the BLE
+ * heartbeat: after the firmware change the SoftAP owns its own lifetime and
+ * survives the BLE central leaving, and each `/health` attempt that lands is
+ * itself an HTTP request that resets the AP's idle deadline.
+ *
+ * STA deliberately keeps the default budget: the device joins the host's own
+ * network, so there is no human step to wait for.
+ */
+export const SOFTAP_HEALTH_TIMEOUTS_MS = [
+  5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000,
+] as const;
+
+/** Back-off between SoftAP health attempts. Length = TIMEOUTS.length - 1. */
+export const SOFTAP_HEALTH_RETRY_DELAYS_MS = [
+  5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000,
+] as const;
+
+/**
+ * Health-probe budget for the PROGRAMMATIC join (`useSoftApJoin`), used once
+ * `joinLocalNetwork` has resolved `'joined'`.
+ *
+ * Deliberately short — ~10 s of back-off against the ~55 s above. There is no
+ * human in this loop: `onAvailable` already fired, so the only thing left to
+ * wait for is the ESP32 finishing its HTTP bring-up and DHCP landing. Keeping it
+ * short is what lets a join that nonetheless fails fall back to the manual
+ * instructions while the device is still awake, instead of burning the whole
+ * `SOFTAP_IDLE_TIMEOUT_MS` window on retries the user cannot influence.
+ *
+ * `/health` is still required after a clean `onAvailable`: the process binding
+ * proves the ROUTE exists, not that anything is listening on it.
+ */
+export const SOFTAP_JOINED_HEALTH_TIMEOUTS_MS = [5_000, 5_000, 5_000, 5_000] as const;
+
+/** Back-off between joined-path health attempts. Length = TIMEOUTS.length - 1. */
+export const SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS = [2_000, 3_000, 5_000] as const;
+
+/**
+ * Budget handed to `ConnectivityManager.requestNetwork`'s timeout overload for
+ * one SoftAP join attempt. Sized for a human reading and tapping the system
+ * consent dialog, not for radio latency — a previously approved AP skips the
+ * dialog entirely and resolves in well under a second.
+ */
+export const SOFTAP_JOIN_TIMEOUT_MS = 30_000;
+
+/**
+ * Bounded retries for a `joinLocalNetwork` outcome of `{ kind: 'unavailable' }`
+ * specifically — NOT the other terminal kinds (`permission`, `wifi-off`,
+ * `unsupported`, `failed`), which stay terminal and fall straight to `manual`.
+ *
+ * Android's `requestNetwork` picker matches against Wi-Fi scan results, and the
+ * SoftAP is only seconds old when the first request goes out — it is not
+ * guaranteed to be in the FIRST scan, and each `requestNetwork` call triggers a
+ * fresh one. A first-attempt miss on a just-created AP is therefore the normal
+ * case, not a real failure, so it is worth a couple of quick retries before
+ * handing the user the manual fallback.
+ *
+ * `'unavailable'` is ALSO what a declined consent dialog resolves to — the
+ * native side cannot tell the two apart — which is why this stays small (2
+ * retries, 3 attempts total): the same code path must not turn "the user said
+ * no" into a multi-attempt nag.
+ */
+export const SOFTAP_JOIN_UNAVAILABLE_RETRIES = 2;
+
+/**
+ * Delay before each `SOFTAP_JOIN_UNAVAILABLE_RETRIES` retry — long enough for
+ * the AP's beacon to land in the NEXT scan a `requestNetwork` retry triggers,
+ * short enough that the whole retry budget still reads as a brief pause ahead
+ * of the manual fallback rather than a stall.
+ */
+export const SOFTAP_JOIN_UNAVAILABLE_RETRY_DELAY_MS = 1_200;
+
+/**
  * Client-side capture timeout (feature.md §2). Covers camera + JPEG encode +
  * durable SD write + BLE notify latency. Much shorter than
  * `WIFI_CONNECT_TIMEOUT_MS` — capture has no 60 s association window. Expiry
  * is treated like `PHOTO_FAILED`.
+ *
+ * BLE-transport path ONLY: on `wifi_ap`, capture goes over HTTP (`POST
+ * /capture`, synchronous, id in the response) and does not wait on this timer
+ * at all — see `HTTP_CAPTURE_TIMEOUT_MS`.
  */
 export const PHOTO_CAPTURE_TIMEOUT_MS = 15_000;
+
+/**
+ * Per-attempt timeout for `POST /capture` over the SoftAP HTTP path. The
+ * firmware capture is synchronous — the response is held until the photo is
+ * committed to storage, measured ~400 ms — so this budgets a few seconds of
+ * slack for camera/JPEG/SD variance, not for a long-running job.
+ */
+export const HTTP_CAPTURE_TIMEOUT_MS = 8_000;
+
+/**
+ * Retries for `POST /capture` — transport/timeout failures only; 409/503 are
+ * real answers `postCapture` returns rather than throws, so they never reach
+ * this budget (see `postCapture`'s doc comment). One retry covers a transient
+ * Wi-Fi hiccup without letting the capture spinner drag out far past the
+ * ~400 ms the device actually takes.
+ */
+export const HTTP_CAPTURE_RETRY_DELAYS_MS = [1_000] as const;
 
 /**
  * Heartbeat target cadence (feature.md §2: 30 s). The app writes `PING` to the
@@ -134,5 +243,45 @@ export const PHOTO_CAPTURE_TIMEOUT_MS = 15_000;
  * (`cfg::IDLE_TIMEOUT_MS`), so a single missed tick leaves 60 s of slack.
  */
 export const BLE_HEARTBEAT_INTERVAL_MS = 30_000;
+
+/**
+ * `useSoftApJoin` polls `GET /status` on this cadence while joined+healthy —
+ * ONLY while the app is foregrounded (see the poll lifecycle note in that
+ * file). Each poll that lands is itself HTTP activity, which RESETS the
+ * firmware's `SOFTAP_IDLE_TIMEOUT_MS` (160 s) deadline; that is intentional
+ * while someone is actively looking at the app, and exactly why polling stops
+ * the moment the app backgrounds — a poll that never stopped would keep the
+ * AP (and its power draw) alive forever, defeating the idle timeout entirely.
+ * 20 s is short enough that `current_transport` / `provisioning_strategy`
+ * stay reasonably fresh for the Photos screen, and long enough (8x margin)
+ * that it reads as "occasional traffic", not a keep-alive hack.
+ */
+export const SOFTAP_STATUS_POLL_INTERVAL_MS = 20_000;
+
+/**
+ * Single-attempt timeout for each status-poll tick — deliberately short with
+ * NO internal retry (`retryDelaysMs: []`): the next tick, `
+ * SOFTAP_STATUS_POLL_INTERVAL_MS` later, already acts as a well-spaced retry.
+ * A long escalating budget here would let one poll's retries overlap the
+ * next tick.
+ */
+export const SOFTAP_STATUS_POLL_TIMEOUT_MS = 4_000;
+
+/**
+ * Consecutive status-poll misses before the app decides the SoftAP is
+ * actually gone (not a single blip) and falls back toward BLE — see the
+ * "fallback edge" section of `useSoftApJoin`. 2 misses is ~40 s of silence
+ * at the interval above, comfortably inside `SOFTAP_IDLE_TIMEOUT_MS` (160 s)
+ * so the app notices before the firmware would have given up anyway.
+ */
+export const SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES = 2;
+
+/**
+ * Grace delay before the automatic BLE reconnect nudge that follows a SoftAP
+ * fallback. The firmware needs a moment to finish tearing the AP down and
+ * restart BLE advertising; attempting `connectToDevice` before it has risks
+ * wasting the whole attempt on a device that is not advertising yet.
+ */
+export const SOFTAP_BLE_RECONNECT_DELAY_MS = 2_000;
 
 export const BLE_FIRMWARE_REVISION_E2E = 'baby-fw-1.0.0';

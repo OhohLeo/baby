@@ -11,10 +11,17 @@ export {
   type HttpRequestOptions,
 } from '@/services/http-retry';
 
+// Runtime gate on `GET /status`. MUST stay in sync with the `DeviceTransport`
+// union in `@/types/device` — this is a separate validator, and an unlisted
+// kind makes `DeviceStatusSchema.parse()` throw, which fails the whole
+// `fetchStatus` call rather than degrading. `ble` is emitted whenever BLE is
+// the active control channel (SWITCH:ble, or the device's first-activity
+// Idle → BleActive promotion).
 const DeviceTransportSchema = z.enum([
   'wifi_sta',
   'wifi_ap',
   'wifi_hotspot',
+  'ble',
   'idle',
   'ethernet_reserved',
 ]);
@@ -39,6 +46,16 @@ const UploadResultSchema = z.object({
   filename: z.string(),
   size: z.number(),
 });
+
+const CaptureSuccessSchema = z.object({ id: z.number() });
+
+/**
+ * Outcome of `POST /capture` over the SoftAP HTTP path. `'captured'` carries
+ * the id straight from the response — there is no `PHOTO:<id>` BLE token on
+ * this path, since BLE may be fully torn down while on `wifi_ap`.
+ */
+export type CaptureOutcome =
+  { kind: 'captured'; id: number } | { kind: 'in_progress' } | { kind: 'failed' };
 
 // Bracket access avoids Expo babel rewriting `process.env.EXPO_*` into
 // `expo/virtual/env` (which Jest cannot parse).
@@ -102,6 +119,36 @@ export async function fetchHealth(
     // Exhausted retries (timeout / network) or unexpected throw.
     return false;
   }
+}
+
+/**
+ * `POST /capture` — synchronous on the device: the response is not sent until
+ * the photo is committed to storage (measured ~400 ms). 409/503 are real,
+ * current answers, not transport failures, so they are RETURNED, not thrown —
+ * `withHttpRetries` only retries a thrown (timeout/network) error, which means
+ * a `409 CAPTURE_IN_PROGRESS` is never blind-retried into hammering a capture
+ * that is already running.
+ */
+export async function postCapture(
+  baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
+): Promise<CaptureOutcome> {
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(`${baseUrl}/capture`, { method: 'POST' }, timeoutMs);
+    if (response.status === 409) {
+      return { kind: 'in_progress' };
+    }
+    if (response.status === 503) {
+      return { kind: 'failed' };
+    }
+    if (!response.ok) {
+      // Out of contract — a genuine fault, not one of the documented outcomes.
+      throw new Error(`Unexpected /capture response: ${response.status}`);
+    }
+    const data = await response.json();
+    const { id } = CaptureSuccessSchema.parse(data);
+    return { kind: 'captured', id };
+  }, options);
 }
 
 export async function uploadFile(

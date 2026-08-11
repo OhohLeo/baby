@@ -2,14 +2,19 @@ import { useEffect, useRef } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import * as ble from '@/services/ble';
 import { fetchStatus } from '@/services/http';
-import { BLE_HEARTBEAT_INTERVAL_MS, BLE_PAYLOAD_TOKENS } from '@/constants/ble';
+import { releaseLocalNetwork } from '@/services/network-binding';
+import {
+  BLE_HEARTBEAT_INTERVAL_MS,
+  BLE_PAYLOAD_TOKENS,
+  SOFTAP_HEALTH_RETRY_DELAYS_MS,
+  SOFTAP_HEALTH_TIMEOUTS_MS,
+} from '@/constants/ble';
 import type { Device } from '@/types/device';
 import {
   applyBleV2StatusToken,
   clearedProvisionedState,
   httpRetryDeviceHooks,
   statusSyncUpdate,
-  wifiReachabilityErrorUpdate,
 } from '@/utils/wifi-provisioning';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
@@ -54,6 +59,18 @@ type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
  * removes the subscriptions when `btState` leaves `'connected'`, and — should
  * the disconnect event beat React — `endSession` consults `btStateRef`
  * (updated every render) and no-ops unless the device is still `'connected'`.
+ *
+ * THE `wifi_ap` EXCEPTION (energy model)
+ * Once the app is provably joined to the device's SoftAP (associated + served
+ * one HTTP request), the firmware FULLY TEARS BLE DOWN — advertising and
+ * central — to save power. A `link-lost` while `currentTransport ===
+ * 'wifi_ap'` is therefore that hand-off, not a fault or a sleep: the AP is
+ * still up, `useSoftApJoin` still owns the HTTP binding (and, while
+ * foregrounded, is polling `/status` over it). `endSession` treats this case
+ * separately — BLE fields only, no `clearedProvisionedState()`, no
+ * `releaseLocalNetwork()`, no notification — so the Wi-Fi state `useSoftApJoin`
+ * owns is left completely alone. See `isSoftApRef` below and the matching
+ * "BLE IS NOT A GATE" note in `useSoftApJoin`'s header.
  */
 export function useDeviceBleSession(device: Device | null, updateDevice: UpdateDevice): void {
   const { t: translate } = useLocale();
@@ -63,11 +80,24 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
   const deviceId = device?.id ?? null;
   const btState = device?.btState ?? 'disconnected';
   const deviceIp = device?.ip;
+  // SoftAP means the phone has to leave the app and join the device's hotspot
+  // before HTTP can work — see the status-sync effect at the bottom.
+  const isSoftAp = device?.currentTransport === 'wifi_ap';
 
   const btStateRef = useRef(btState);
   useEffect(() => {
     btStateRef.current = btState;
   }, [btState]);
+
+  // Read inside the long-lived `disconnectSub`/status-token listeners without
+  // making `isSoftAp` an effect dependency — see the `wifi_ap` EXCEPTION note
+  // above. `isSoftAp` itself is not a dependency of the session effect below
+  // either, on purpose: it must not tear the BLE session down/up on a
+  // transport change alone.
+  const isSoftApRef = useRef(isSoftAp);
+  useEffect(() => {
+    isSoftApRef.current = isSoftAp;
+  }, [isSoftAp]);
 
   useEffect(() => {
     if (deviceId === null || btState !== 'connected') {
@@ -97,6 +127,21 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       }
       handled = true;
       stopTicking();
+
+      // See the `wifi_ap` EXCEPTION note in the header: this is the energy
+      // model's expected BLE teardown, not a fault. Only the BLE-side fields
+      // move — no `clearedProvisionedState()`, no `releaseLocalNetwork()`, no
+      // notification. `useSoftApJoin` is the sole owner of `ip` / `wifiState` /
+      // `currentTransport` / `apJoinState` from here (including detecting the
+      // AP actually going away later — see its FALLBACK EDGE note).
+      if (reason === 'link-lost' && isSoftApRef.current) {
+        updateDevice(deviceId, { btState: 'disconnected', connected: false, paired: false });
+        console.info('useDeviceBleSession: BLE torn down after SoftAP hand-off (expected)', {
+          deviceId,
+        });
+        return;
+      }
+
       const sleeping = reason === 'notice' || linkProven;
       // Firmware tears down Wi-Fi/HTTP/mDNS on BLE disconnect and on deep
       // sleep — drop stale ip / wifiState / currentTransport so icons and
@@ -115,6 +160,13 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
         // the panel. The red tile is the signal; this is for the console.
         console.warn('useDeviceBleSession: link dropped before it carried traffic', { deviceId });
       }
+      // Unbind the SoftAP network, if any (idempotent / a no-op when nothing
+      // is bound — e.g. plain BLE or wifi_sta). Not reached on the `wifi_ap`
+      // hand-off above, which is the one case where a binding legitimately
+      // survives a BLE drop. Ordering rule: anything that must talk HTTP to
+      // the device during teardown belongs ABOVE this line — after the unbind
+      // there is no route.
+      void releaseLocalNetwork();
       void (async () => {
         if (reason === 'notice') {
           // The device flushes for 200 ms after GOING_TO_SLEEP before tearing
@@ -239,10 +291,22 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       return;
     }
     let cancelled = false;
-    void fetchStatus(
-      `http://${deviceIp}`,
-      deviceId ? httpRetryDeviceHooks(deviceId, updateDevice) : undefined,
-    )
+    // On the SoftAP path the device is unreachable until the user has left the
+    // app and joined the hotspot by hand, so this fires long before there is
+    // any route to it. With the default budget (which collapses to ~3.5 s on an
+    // unreachable host — the failure is an instant TypeError, not a timeout) it
+    // always failed and latched wifiState:'error'. Nothing re-runs this effect
+    // when the user later joins, so that error was permanent for the session
+    // and PhotosScreen showed "Preview needs Wi-Fi" over a working AP.
+    void fetchStatus(`http://${deviceIp}`, {
+      ...(deviceId ? httpRetryDeviceHooks(deviceId, updateDevice) : {}),
+      ...(isSoftAp
+        ? {
+            timeoutsMs: SOFTAP_HEALTH_TIMEOUTS_MS,
+            retryDelaysMs: SOFTAP_HEALTH_RETRY_DELAYS_MS,
+          }
+        : {}),
+    })
       .then((status) => {
         if (cancelled) {
           return;
@@ -252,13 +316,23 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
         }
       })
       .catch((err: unknown) => {
+        // Log only — do NOT paint a reachability error from here.
+        //
+        // This is a background convenience sync. WifiSetup owns the
+        // user-facing reachability verdict for the provisioning flow, and it
+        // probes the same host with a budget sized for the transport. On
+        // SoftAP the two race: this effect fires the moment WIFI_READY lands,
+        // while WifiSetup is still retrying and about to succeed. Writing
+        // wifiState:'error' here overwrote that success, leaving PhotosScreen
+        // showing "Preview needs Wi-Fi" over a device the app could reach —
+        // and nothing re-ran to correct it.
         console.warn('useDeviceBleSession: fetchStatus failed', { deviceIp, err });
-        if (!cancelled && deviceId) {
-          updateDevice(deviceId, wifiReachabilityErrorUpdate());
-        }
       });
     return () => {
       cancelled = true;
     };
-  }, [deviceId, deviceIp, btState, updateDevice]);
+    // `isSoftAp` is a dependency on purpose: TRANSPORT:wifi_ap lands a moment
+    // after WIFI_READY, so this re-runs with the long budget once the device
+    // tells us it is on SoftAP.
+  }, [deviceId, deviceIp, btState, updateDevice, isSoftAp]);
 }

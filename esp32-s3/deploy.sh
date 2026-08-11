@@ -60,4 +60,10 @@ if [[ ! -e "$PORT" ]]; then
 fi
 
 echo "Flashing env '$ENV' (camera ${CAMERA^^}) to $PORT ..."
-exec pio run -e "$ENV" --target upload --upload-port "$PORT"
+# -d, like build.sh does: pio resolves platformio.ini from the CWD, so without
+# this the script only works when invoked from esp32-s3/. `./build.sh esp32-s3
+# --deploy` from the repo root calls us with the root as CWD and died on
+# "NotPlatformIOProjectError" after a successful build — i.e. it reported the
+# firmware as built and silently never flashed it.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec pio run -d "$SCRIPT_DIR" -e "$ENV" --target upload --upload-port "$PORT"

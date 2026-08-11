@@ -90,6 +90,21 @@ const en = {
     failed: 'Wi-Fi connection failed',
     startingHotspot: 'Starting device hotspot…',
     useHotspot: 'Use device hotspot',
+    // Automatic in-app join (WifiNetworkSpecifier). `joining` covers the first
+    // attempt including the system consent dialog; `rejoining` is recovery after
+    // the OS tore the network down (backgrounding), and is deliberately worded as
+    // transient so it never reads like a misconfigured device.
+    joiningHotspot: 'Joining the device hotspot…',
+    rejoiningHotspot: 'Reconnecting to the device hotspot…',
+    joinAutomatically: 'Join automatically',
+    joinDeclinedHint:
+      'The app could not join the device hotspot automatically. Join it from your Wi-Fi settings instead, or try again.',
+    joinPermissionHint:
+      'Allow the nearby Wi-Fi devices permission to let the app join the device hotspot for you.',
+    joinWifiOffHint: 'Turn Wi-Fi on so the app can join the device hotspot.',
+    // Kept: these are the manual-fallback UI, still load-bearing whenever the
+    // automatic join is declined, unsupported (iOS / Android < 29) or out of
+    // retries.
     hotspotInstructions:
       'Join the device hotspot on your phone, then return here. SSID and password shown below.',
     hotspotReachabilityHint:
@@ -170,7 +185,16 @@ const en = {
     retry: 'Retry',
     empty: 'No photo yet. Capture one to preview it here.',
     needsWifi: 'Preview needs Wi-Fi. Capture still works over Bluetooth.',
+    // Device hotspot variant of `needsWifi`: on `wifi_ap` capture goes over
+    // HTTP exclusively (BLE is torn down by the device's energy model), so the
+    // "capture still works over Bluetooth" claim above does not hold here.
+    needsWifiAp: 'Waiting for the device hotspot connection.',
     needsBle: 'Connect over Bluetooth to capture.',
+    // Manual SoftAP fallback banner — shown when `useSoftApJoin` gave up on the
+    // automatic join (declined/unsupported/out of retries) while this screen,
+    // unlike `WifiSetup`, stays mounted after `TRANSPORT:wifi_ap` lands. Detail
+    // copy + credentials + retry re-use the `wifi.*` strings verbatim.
+    hotspotJoinTitle: 'Photo preview needs the device hotspot',
     previewLabel: 'Latest photo from {{name}}',
     notification: 'New photo on {{name}} (#{{id}})',
   },
@@ -265,6 +289,12 @@ export type TranslationDictionary = {
     failed: string;
     startingHotspot: string;
     useHotspot: string;
+    joiningHotspot: string;
+    rejoiningHotspot: string;
+    joinAutomatically: string;
+    joinDeclinedHint: string;
+    joinPermissionHint: string;
+    joinWifiOffHint: string;
     hotspotInstructions: string;
     hotspotReachabilityHint: string;
     connectedWithIp: string;
@@ -341,7 +371,9 @@ export type TranslationDictionary = {
     retry: string;
     empty: string;
     needsWifi: string;
+    needsWifiAp: string;
     needsBle: string;
+    hotspotJoinTitle: string;
     previewLabel: string;
     notification: string;
   };

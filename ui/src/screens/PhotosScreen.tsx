@@ -3,16 +3,23 @@ import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, View } fro
 import { Button, Text } from 'react-native-paper';
 import AppBar from '@/components/AppBar';
 import M3Card from '@/components/M3Card';
-import { PHOTO_CAPTURE_TIMEOUT_MS } from '@/constants/ble';
+import SoftApManualFallback from '@/components/SoftApManualFallback';
+import {
+  HTTP_CAPTURE_RETRY_DELAYS_MS,
+  HTTP_CAPTURE_TIMEOUT_MS,
+  PHOTO_CAPTURE_TIMEOUT_MS,
+} from '@/constants/ble';
 import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { requestSoftApRejoin } from '@/hooks/useSoftApJoin';
 import * as ble from '@/services/ble';
+import { postCapture } from '@/services/http';
 import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
 import { PHOTO_PREVIEW_TIMEOUT_MS, photoUrl } from '@/utils/photos';
 
-type PreviewState = 'empty' | 'needsWifi' | 'loading' | 'photo' | 'error';
+type PreviewState = 'empty' | 'needsWifi' | 'rejoining' | 'loading' | 'photo' | 'error';
 
 const PhotosScreen = () => {
   const t = useThemeTokens();
@@ -23,8 +30,19 @@ const PhotosScreen = () => {
   const latestId = usePhotosStore((state) =>
     device ? selectLatestPhotoId(state, device.id) : undefined,
   );
+  const setLatestPhotoId = usePhotosStore((state) => state.setLatestPhotoId);
 
-  const canCapture = device?.btState === 'connected';
+  // Capture is a strict split by transport, not by "whichever link happens to
+  // still be up": once `currentTransport` is `wifi_ap`, BLE may legitimately
+  // be GONE (the firmware tears it down once the app is provably joined), and
+  // even during the brief window before that teardown, capture already goes
+  // over HTTP exclusively — mixing the two paths would race two different
+  // capture-result deliveries (a synchronous HTTP response vs. an async
+  // `PHOTO:<id>` token) during the hand-off.
+  const isAp = device?.currentTransport === 'wifi_ap';
+  const canCaptureHttp = isAp && device?.ip != null && device.wifiState === 'connected';
+  const canCaptureBle = !isAp && device?.btState === 'connected';
+  const canCapture = canCaptureHttp || canCaptureBle;
   const canPreview = device?.ip != null && device.wifiState === 'connected';
 
   const [capturing, setCapturing] = useState(false);
@@ -67,14 +85,25 @@ const PhotosScreen = () => {
     [clearCaptureTimer],
   );
 
+  // Keyed on the identity-stable fields, NOT on `device`. `updateDevice`
+  // rebuilds the Device object on every patch (normalizeDevice({...prev,
+  // ...updates})), so any TRANSPORT:/PREF: token, HTTP status sync or retry
+  // hook used to re-run this effect. Its cleanup then tore down the
+  // subscription mid-capture, and — because the cleanup also cleared the
+  // capture/preview timers that the new effect body never re-arms — left
+  // capturingRef stuck true: a permanent 'photos.capturing' spinner with a
+  // Capture button that no-ops forever.
+  const deviceId = device?.id ?? null;
+  const bleConnected = device?.btState === 'connected';
+
   useEffect(() => {
-    if (!device || device.btState !== 'connected') {
+    if (deviceId === null || !bleConnected) {
       photoSubRef.current?.remove();
       photoSubRef.current = null;
       return;
     }
 
-    const sub = ble.subscribePhotoEvents(device.id, {
+    const sub = ble.subscribePhotoEvents(deviceId, {
       onPhoto: () => {
         if (capturingRef.current) {
           finishCapture(false);
@@ -92,10 +121,24 @@ const PhotosScreen = () => {
     return () => {
       sub.remove();
       photoSubRef.current = null;
-      clearCaptureTimer();
-      clearPreviewTimer();
     };
-  }, [device, finishCapture, clearCaptureTimer, clearPreviewTimer]);
+  }, [deviceId, bleConnected, finishCapture]);
+
+  // A capture belongs to one device: switching away (or unmounting) abandons
+  // it, so drop the pending state rather than leaving the spinner up for a
+  // device we are no longer listening to.
+  useEffect(
+    () => () => {
+      clearCaptureTimer();
+      capturingRef.current = false;
+      setCapturing(false);
+    },
+    [deviceId, clearCaptureTimer],
+  );
+
+  // Preview timer is tied to the <Image> lifecycle, so it only needs clearing
+  // when the screen goes away.
+  useEffect(() => clearPreviewTimer, [clearPreviewTimer]);
 
   const resolvedPreview =
     imageKey !== null && previewStatus?.key === imageKey ? previewStatus.status : null;
@@ -103,6 +146,13 @@ const PhotosScreen = () => {
   const previewState: PreviewState = (() => {
     if (latestId === undefined) {
       return 'empty';
+    }
+    // A re-join is the app reattaching to a SoftAP the OS tore down (usually
+    // because we were backgrounded). It is transient and self-healing, so it must
+    // NOT fall through to `needsWifi` — that copy tells the user to go and
+    // configure Wi-Fi, which would be wrong advice about a working device.
+    if (device?.apJoinState === 'rejoining') {
+      return 'rejoining';
     }
     if (!canPreview) {
       return 'needsWifi';
@@ -123,6 +173,32 @@ const PhotosScreen = () => {
     setCaptureFailed(false);
     capturingRef.current = true;
     setCapturing(true);
+
+    if (canCaptureHttp) {
+      // `POST /capture` is synchronous — the response IS the result, id
+      // included — so there is no `PHOTO:<id>` BLE wait to bound and
+      // `PHOTO_CAPTURE_TIMEOUT_MS` / `captureTimerRef` do not apply on this
+      // path; `postCapture`'s own timeout+retry budget is the only bound.
+      try {
+        const outcome = await postCapture(`http://${device.ip}`, {
+          timeoutMs: HTTP_CAPTURE_TIMEOUT_MS,
+          retryDelaysMs: HTTP_CAPTURE_RETRY_DELAYS_MS,
+        });
+        if (outcome.kind === 'captured') {
+          setLatestPhotoId(device.id, outcome.id);
+          finishCapture(false);
+        } else {
+          // 'in_progress' (409) or 'failed' (503) — both real, current answers.
+          console.warn('PhotosScreen: HTTP capture did not succeed', outcome);
+          finishCapture(true);
+        }
+      } catch (err) {
+        console.warn('PhotosScreen: postCapture failed', err);
+        finishCapture(true);
+      }
+      return;
+    }
+
     clearCaptureTimer();
     captureTimerRef.current = setTimeout(() => {
       if (capturingRef.current) {
@@ -147,6 +223,23 @@ const PhotosScreen = () => {
     device && latestId !== undefined && canPreview
       ? photoUrl(`http://${device.ip}`, latestId)
       : null;
+
+  // `useSoftApJoin` gave up on the automatic SoftAP join (declined, unsupported,
+  // or out of retries) — but it is mounted from `DeviceBleSession` at AppShell
+  // level, not from `WifiSetup`, which unmounts the instant the user leaves
+  // Settings for Photos. Gated on `currentTransport === 'wifi_ap'` too: unlike
+  // `WifiSetup` (reset by its own local `phase`), `apJoinState` is never cleared
+  // when the device moves off SoftAP, so a stale 'manual'/'unsupported' must not
+  // be shown once the device is on a different transport.
+  const showApManualFallback =
+    device?.currentTransport === 'wifi_ap' &&
+    (device.apJoinState === 'manual' || device.apJoinState === 'unsupported');
+
+  const handleRetryApJoin = () => {
+    if (device) {
+      requestSoftApRejoin(device.id);
+    }
+  };
 
   return (
     <ScrollView
@@ -173,6 +266,15 @@ const PhotosScreen = () => {
         </M3Card>
       ) : (
         <>
+          {showApManualFallback && (
+            <M3Card elevated style={styles.card} contentStyle={styles.cardContent}>
+              <Text style={[styles.body, { color: t.onSurface }]}>
+                {translate('photos.hotspotJoinTitle')}
+              </Text>
+              <SoftApManualFallback onRetry={handleRetryApJoin} />
+            </M3Card>
+          )}
+
           <M3Card elevated style={styles.card} contentStyle={styles.previewCard}>
             {previewState === 'empty' && (
               <Text style={[styles.body, { color: t.onSurfaceVar }]}>
@@ -181,8 +283,20 @@ const PhotosScreen = () => {
             )}
             {previewState === 'needsWifi' && (
               <Text style={[styles.body, { color: t.onSurfaceVar }]}>
-                {translate('photos.needsWifi')}
+                {/* on wifi_ap, BLE capture is off the table by design (see
+                    `canCaptureBle`) the moment the transport flips, so the
+                    "capture still works over Bluetooth" claim in
+                    `photos.needsWifi` would be wrong here. */}
+                {translate(isAp ? 'photos.needsWifiAp' : 'photos.needsWifi')}
               </Text>
+            )}
+            {previewState === 'rejoining' && (
+              <View style={styles.centered}>
+                <ActivityIndicator />
+                <Text style={[styles.body, { color: t.onSurfaceVar }]}>
+                  {translate('wifi.rejoiningHotspot')}
+                </Text>
+              </View>
             )}
             {previewState === 'loading' && (
               <View style={styles.centered}>
@@ -204,30 +318,36 @@ const PhotosScreen = () => {
                 </Pressable>
               </View>
             )}
-            {imageUri !== null && imageKey !== null && previewState !== 'error' && (
-              <Image
-                key={imageKey}
-                source={{ uri: imageUri }}
-                style={[styles.image, previewState === 'loading' && styles.imageHidden]}
-                resizeMode="contain"
-                accessibilityLabel={translate('photos.previewLabel', { name: device.short })}
-                onLoadStart={() => {
-                  setPreviewStatus({ key: imageKey, status: 'loading' });
-                  clearPreviewTimer();
-                  previewTimerRef.current = setTimeout(() => {
+            {imageUri !== null &&
+              imageKey !== null &&
+              previewState !== 'error' &&
+              // Dropped while re-joining so the notice is the only thing in the
+              // card; remounting when apJoinState leaves 'rejoining' reloads the
+              // photo over the restored route.
+              previewState !== 'rejoining' && (
+                <Image
+                  key={imageKey}
+                  source={{ uri: imageUri }}
+                  style={[styles.image, previewState === 'loading' && styles.imageHidden]}
+                  resizeMode="contain"
+                  accessibilityLabel={translate('photos.previewLabel', { name: device.short })}
+                  onLoadStart={() => {
+                    setPreviewStatus({ key: imageKey, status: 'loading' });
+                    clearPreviewTimer();
+                    previewTimerRef.current = setTimeout(() => {
+                      setPreviewStatus({ key: imageKey, status: 'error' });
+                    }, PHOTO_PREVIEW_TIMEOUT_MS);
+                  }}
+                  onLoad={() => {
+                    clearPreviewTimer();
+                    setPreviewStatus({ key: imageKey, status: 'ok' });
+                  }}
+                  onError={() => {
+                    clearPreviewTimer();
                     setPreviewStatus({ key: imageKey, status: 'error' });
-                  }, PHOTO_PREVIEW_TIMEOUT_MS);
-                }}
-                onLoad={() => {
-                  clearPreviewTimer();
-                  setPreviewStatus({ key: imageKey, status: 'ok' });
-                }}
-                onError={() => {
-                  clearPreviewTimer();
-                  setPreviewStatus({ key: imageKey, status: 'error' });
-                }}
-              />
-            )}
+                  }}
+                />
+              )}
           </M3Card>
 
           {captureFailed && (
@@ -236,7 +356,7 @@ const PhotosScreen = () => {
             </Text>
           )}
 
-          {!canCapture && (
+          {!canCapture && !isAp && (
             <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
               {translate('photos.needsBle')}
             </Text>

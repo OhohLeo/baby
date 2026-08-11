@@ -14,6 +14,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from device_driver import WokwiDevice
 
+# Re-export the bleak fixtures so pytest actually REGISTERS them.
+#
+# `bleak_conftest.py` is not a conftest as far as pytest is concerned — only
+# files literally named `conftest.py` are auto-loaded, so defining fixtures in a
+# `*_conftest.py` and merely `import`ing its constants from a test (which is what
+# every bleak witness does) left `real_ble_device` / `status_collector`
+# unregistered. Every one of those tests errored at setup with
+# "fixture 'real_ble_device' not found" — the whole real-hardware suite, not just
+# one test. Importing the fixture functions into a real conftest is what binds
+# them. Safe without bleak installed: bleak_conftest guards its own import.
+from bleak_conftest import real_ble_device, status_collector  # noqa: F401
+
 
 def pytest_configure(config: pytest.Config) -> None:
     """Register custom markers so `-m "not bleak"` does not warn."""
