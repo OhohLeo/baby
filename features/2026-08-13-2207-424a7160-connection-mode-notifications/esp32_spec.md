@@ -58,7 +58,6 @@ None raised.
 | `esp32-s3/lib/HttpServer/HttpServer.cpp` | Add `handleSleep()`; register `pServer->on("/sleep", HTTP_POST, handleSleep)` in `start()`. |
 | `esp32-s3/src/main.cpp` | Add `handleHttpSleepRequest()` backend; inject it beside the other three setters at `:1671-1677`. |
 | `contracts/http/openapi.yaml` | Relax `LogStreamEvent.additionalProperties` / declare `name`, `hostname`, `pid`. No change to `/sleep`. |
-| `contracts/mockoon-env.json` | Add a `POST /sleep` → 200 `{"status":"sleeping"}` stub so the mock stack answers it. |
 | `esp32-s3/tests/unit/test_http_server/` | Unity coverage for the new outcome mapping. |
 
 ### HTTP surface
@@ -70,7 +69,7 @@ No request body. Following `handlePostCapture` (`HttpServer.cpp:368-395`), the r
 an injected backend's outcome onto those codes and decides no policy itself:
 
 ```cpp
-enum class SleepOutcome : uint8_t { Accepted, Failed };
+enum class SleepOutcome : uint8_t { Accepted, Refused };
 using SleepHandler = SleepOutcome (*)();
 ```
 
@@ -123,7 +122,7 @@ unreachable in exactly the situation it exists for.
 One real interaction remains: `usbMsc::isMscActive()`. Cutting power while a USB host has
 the volume mounted with a dirty FAT cache is the corruption path the gate at `:2052-2054`
 exists to prevent, and that concern does not evaporate because the request was explicit.
-**Decision: `handleHttpSleepRequest()` returns `Failed` (→ 500) when `usbMsc::isMscActive()`.**
+**Decision: `handleHttpSleepRequest()` returns `Refused` (→ 500) when `usbMsc::isMscActive()`.**
 The BLE `SLEEP` path does not currently make this check; leaving that asymmetry alone is
 deliberate — widening it is out of scope and `USB_MSC=1` is not a default build.
 
@@ -159,7 +158,7 @@ imply a role the file does not have.
 `esp32-s3/tests/unit/test_http_server/`:
 - `handleSleep` with no injected backend → 500.
 - Backend returning `Accepted` → 200 with body exactly `{"status":"sleeping"}`.
-- Backend returning `Failed` → 500.
+- Backend returning `Refused` → 500.
 - The route is registered (present in the `start()` table).
 
 Run `./test.sh all` (build + `pio check`, the CI gate) after implementation.
