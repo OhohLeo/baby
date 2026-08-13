@@ -43,6 +43,7 @@ const fr: TranslationDictionary = {
     yourDevices: 'Vos appareils',
     addDevice: 'Ajouter de nouveaux appareils',
     toggleLogStreaming: 'Activer le flux de journaux pour {{name}}',
+    openLogs: 'Ouvrir les journaux de l’appareil',
   },
   settings: {
     selectedDevice: 'Appareil sélectionné',
@@ -83,14 +84,20 @@ const fr: TranslationDictionary = {
   },
   logs: {
     sectionTitle: 'Journaux',
-    startStreaming: 'Démarrer le flux',
-    stopStreaming: 'Arrêter le flux',
     streaming: 'Flux en cours…',
     idle: 'Inactif',
     empty: 'Aucun journal.',
     stopped: 'Flux arrêté',
     bufferTruncated: 'Tampon plein — lignes les plus anciennes supprimées',
     viewLabel: 'Vue des journaux pour {{name}}',
+    collected: {
+      zero: 'Aucun journal.',
+      one: '{{count}} ligne collectée — ouvrez Journaux dans la barre latérale',
+      other: '{{count}} lignes collectées — ouvrez Journaux dans la barre latérale',
+    },
+    closeLabel: 'Fermer les journaux',
+    export: 'Exporter',
+    exportFailed: 'Impossible d’exporter le fichier de journaux.',
   },
   wifi: {
     setUp: 'Configurer le Wi-Fi',

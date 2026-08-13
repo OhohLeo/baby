@@ -11,6 +11,8 @@ import ThemeToggle from './ThemeToggle';
 import LocaleToggle from './LocaleToggle';
 import NotificationBell from './NotificationBell';
 import NotificationCenter from './NotificationCenter';
+import LogFeedButton from './LogFeedButton';
+import LogCenter from './LogCenter';
 
 type NavRailProps = {
   devicesOpen: boolean;
@@ -25,6 +27,11 @@ type NavRailProps = {
   onNotificationsClose: () => void;
   /** The bell exists only once there is something to show. */
   hasNotifications: boolean;
+  logsOpen: boolean;
+  onLogsPress: () => void;
+  onLogsClose: () => void;
+  /** The log entry exists only while streaming is on (enabled from Settings). */
+  hasLogStream: boolean;
 };
 
 type NavItem = {
@@ -46,6 +53,10 @@ const NavRail: React.FC<NavRailProps> = ({
   onNotificationsPress,
   onNotificationsClose,
   hasNotifications,
+  logsOpen,
+  onLogsPress,
+  onLogsClose,
+  hasLogStream,
 }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
@@ -100,6 +111,16 @@ const NavRail: React.FC<NavRailProps> = ({
           );
         })}
       </View>
+
+      {/* Log feed sits below the bell and above the language toggle, and only
+          exists while streaming is on — which is togglable from Settings alone
+          (`LogsSection`); this entry reads, it never starts or stops. */}
+      {hasLogStream && (
+        <View style={styles.popoverAnchor}>
+          <LogFeedButton open={logsOpen} onPress={onLogsPress} />
+          <LogCenter visible={logsOpen} onClose={onLogsClose} />
+        </View>
+      )}
 
       {/* Above the language toggle, and anchored `relative` so the panel can
           open to the right of the rail rather than under an 84px column. */}

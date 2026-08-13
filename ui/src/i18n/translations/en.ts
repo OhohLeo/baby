@@ -44,6 +44,7 @@ const en = {
     yourDevices: 'Your devices',
     addDevice: 'Add new devices',
     toggleLogStreaming: 'Toggle log streaming for {{name}}',
+    openLogs: 'Open device logs',
   },
   settings: {
     selectedDevice: 'Selected device',
@@ -89,14 +90,22 @@ const en = {
   },
   logs: {
     sectionTitle: 'Logs',
-    startStreaming: 'Start streaming',
-    stopStreaming: 'Stop streaming',
     streaming: 'Streaming…',
     idle: 'Idle',
     empty: 'No log lines yet.',
     stopped: 'Streaming stopped',
     bufferTruncated: 'Buffer full — oldest lines evicted',
     viewLabel: 'Log view for {{name}}',
+    // Settings only holds the switch now; the lines are read in the rail feed,
+    // so this is what tells the user where they went.
+    collected: {
+      zero: 'No log lines yet.',
+      one: '{{count}} line collected — open Logs in the sidebar to read it',
+      other: '{{count}} lines collected — open Logs in the sidebar to read them',
+    },
+    closeLabel: 'Close logs',
+    export: 'Export',
+    exportFailed: 'Could not export the log file.',
   },
   wifi: {
     // Heading of the manual fallback form INSIDE the connection modal — it is
@@ -288,6 +297,7 @@ export type TranslationDictionary = {
     yourDevices: string;
     addDevice: string;
     toggleLogStreaming: string;
+    openLogs: string;
   };
   settings: {
     selectedDevice: string;
@@ -322,14 +332,20 @@ export type TranslationDictionary = {
   };
   logs: {
     sectionTitle: string;
-    startStreaming: string;
-    stopStreaming: string;
     streaming: string;
     idle: string;
     empty: string;
     stopped: string;
     bufferTruncated: string;
     viewLabel: string;
+    collected: {
+      zero: string;
+      one: string;
+      other: string;
+    };
+    closeLabel: string;
+    export: string;
+    exportFailed: string;
   };
   wifi: {
     setUp: string;

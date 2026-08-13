@@ -3,14 +3,12 @@ import type { Subscription } from 'react-native-ble-plx';
 import { Device } from '@/types/device';
 import * as ble from '@/services/ble';
 import { BLE_MTU_MIN_STREAMING } from '@/constants/ble';
+import { useLogsStore } from '@/stores/logs-store';
 
 // Render cadence (ui_spec decision #4): notifications land in a ref and are
 // flushed into React state on an interval, so a fast stream costs one render per
 // window rather than one per line.
 const FLUSH_INTERVAL_MS = 50;
-
-// Max retained lines, FIFO-evicted (decision #4b).
-const MAX_LINES = 1000;
 
 // Backpressure (decision #4d): if the producer outruns the flush window, drop
 // the oldest half of the unflushed batch rather than growing without bound.
@@ -18,8 +16,6 @@ const PENDING_HIGH_WATER = 200;
 
 export type UseLogStreaming = {
   streaming: boolean;
-  lines: string[];
-  capped: boolean;
   error: string | null;
   start: () => void;
   stop: () => void;
@@ -27,8 +23,14 @@ export type UseLogStreaming = {
 
 /**
  * Drives the BLE Log Stream for one device: START/STOP opcodes, the notification
- * subscription, the batched flush into render state, and the teardown pinned in
+ * subscription, the batched flush into the store, and the teardown pinned in
  * ui_spec §3 #6 — unsubscribe, best-effort STOP, clear buffer.
+ *
+ * The collected lines live in `logs-store`, not here. `SettingsScreen` unmounts
+ * the logs section on navigation, which used to take the buffer with it; the
+ * rail feed has to outlive the screen that turned streaming on. The batching in
+ * front of the store stays — appending per notification would re-render every
+ * subscriber far faster than anything can paint.
  *
  * Teardown runs on all three exits, not just one:
  *   - `device.id` changes (the caller swapped the selected device out from under
@@ -41,9 +43,11 @@ export type UseLogStreaming = {
  */
 export function useLogStreaming(device: Device): UseLogStreaming {
   const [streaming, setStreaming] = useState(false);
-  const [lines, setLines] = useState<string[]>([]);
-  const [capped, setCapped] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const appendLines = useLogsStore((state) => state.append);
+  const clearLines = useLogsStore((state) => state.clear);
+  const setStreamingDevice = useLogsStore((state) => state.setStreaming);
+  const markCapped = useLogsStore.setState;
 
   const pendingRef = useRef<string[]>([]);
   const subRef = useRef<Subscription | null>(null);
@@ -64,15 +68,9 @@ export function useLogStreaming(device: Device): UseLogStreaming {
       return;
     }
     pendingRef.current = [];
-    setLines((prev) => {
-      const next = prev.concat(pending);
-      if (next.length <= MAX_LINES) {
-        return next;
-      }
-      setCapped(true);
-      return next.slice(next.length - MAX_LINES);
-    });
-  }, []);
+    // The store owns the retention window and its own `capped` latch.
+    appendLines(pending);
+  }, [appendLines]);
 
   const teardown = useCallback(() => {
     startTokenRef.current += 1;
@@ -127,12 +125,16 @@ export function useLogStreaming(device: Device): UseLogStreaming {
         const pending = pendingRef.current;
         pending.push(line);
         if (pending.length > PENDING_HIGH_WATER) {
+          // Dropped before the store ever sees them, so the store's own
+          // eviction latch cannot notice — say so here instead.
           pendingRef.current = pending.slice(Math.floor(pending.length / 2));
-          setCapped(true);
+          markCapped({ capped: true });
         }
       });
       flushTimerRef.current = setInterval(flushNow, FLUSH_INTERVAL_MS);
       setStreaming(true);
+      // What puts the log entry in the nav rail.
+      setStreamingDevice(deviceId);
     } catch (err) {
       if (startTokenRef.current !== token) {
         // Already torn down or superseded; do not clobber the newer state.
@@ -142,10 +144,11 @@ export function useLogStreaming(device: Device): UseLogStreaming {
       setStreaming(false);
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [deviceId, flushNow, teardown]);
+  }, [deviceId, flushNow, markCapped, setStreamingDevice, teardown]);
 
   const stop = useCallback(async () => {
     setStreaming(false);
+    setStreamingDevice(null);
     const wasStreaming = subRef.current !== null;
     teardown();
     if (!wasStreaming) {
@@ -156,8 +159,9 @@ export function useLogStreaming(device: Device): UseLogStreaming {
     } catch {
       // Best-effort STOP — the link may already be down.
     }
-    // Stop only halts new data; the collected lines stay until disconnect.
-  }, [deviceId, teardown]);
+    // Stop only halts new data; the collected lines stay until disconnect, so
+    // what was captured is still readable (and exportable) afterwards.
+  }, [deviceId, setStreamingDevice, teardown]);
 
   // Shared exit path for device-id swap, unmount, and unpair: unsubscribe,
   // best-effort STOP, then clear render state (ui_spec §3 #6).
@@ -168,10 +172,10 @@ export function useLogStreaming(device: Device): UseLogStreaming {
       ble.stopLogStreaming(deviceId).catch(() => {});
     }
     setStreaming(false);
-    setLines([]);
-    setCapped(false);
+    setStreamingDevice(null);
+    clearLines();
     setError(null);
-  }, [deviceId, teardown]);
+  }, [clearLines, deviceId, setStreamingDevice, teardown]);
 
   // Settle the CURRENT device before `deviceId` changes, and on unmount. The
   // cleanup closes over the `deviceId` of the render that installed it, so the
@@ -194,8 +198,6 @@ export function useLogStreaming(device: Device): UseLogStreaming {
 
   return {
     streaming,
-    lines,
-    capped,
     error,
     start: start as () => void,
     stop: stop as () => void,

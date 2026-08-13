@@ -33,6 +33,10 @@ export const ICON_MAP: Record<string, string> = {
   arrow_back: 'arrow-left',
   notifications: 'bell',
   notifications_none: 'bell-outline',
+  // Nav-rail log feed — filled while its panel is open, outline while closed,
+  // mirroring the bell directly above it.
+  logs: 'script-text',
+  logs_none: 'script-text-outline',
   // feature: BLE heartbeat & deep-sleep — the "Zzz"/moon glyph (MaterialCommunityIcons
   // `sleep`) for the device-tile sleeping state. No new asset; same MaterialCommunityIcons
   // family already wired through `paperSettings.icon` in `app/_layout.tsx`.
