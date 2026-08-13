@@ -1,17 +1,30 @@
 import React from 'react';
-import { View, StyleSheet, Pressable } from 'react-native';
+import { View, StyleSheet, Pressable, StyleProp, ViewStyle } from 'react-native';
 import { Badge, Icon } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
+import { iconButtonStyles } from '@/constants/icon-button';
 import { selectUnreadCount, useNotificationsStore } from '@/stores/notifications-store';
 
 type NotificationBellProps = {
   open: boolean;
   onPress: () => void;
+  style?: StyleProp<ViewStyle>;
 };
 
-const NotificationBell: React.FC<NotificationBellProps> = ({ open, onPress }) => {
+/**
+ * Notification bell — a nav-rail button, so it takes the same shape as its
+ * neighbours there (`ThemeToggle` / `LocaleToggle`): the shared 44x44
+ * `iconButtonStyles.button`, no fill, a `style` prop for the rail to position
+ * it. It used to float over the content area at 36x36 with a `surface2` fill,
+ * which reads undersized and out of place in that row.
+ *
+ * Open state is signalled by the filled-vs-outline glyph swap, not by a
+ * background — same as the theme toggle's sun/moon.
+ */
+
+const NotificationBell: React.FC<NotificationBellProps> = ({ open, onPress, style }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const unread = useNotificationsStore((state) => selectUnreadCount(state.items));
@@ -21,11 +34,11 @@ const NotificationBell: React.FC<NotificationBellProps> = ({ open, onPress }) =>
       onPress={onPress}
       accessibilityLabel={translate('notifications.openLabel')}
       accessibilityState={{ expanded: open }}
-      style={[styles.button, { backgroundColor: t.surface2 }]}
+      style={[iconButtonStyles.button, style]}
     >
       <Icon
         source={mapIcon(open || unread > 0 ? 'notifications' : 'notifications_none')}
-        size={20}
+        size={22}
         color={t.onSurfaceVar}
       />
       {unread > 0 && (
@@ -40,17 +53,10 @@ const NotificationBell: React.FC<NotificationBellProps> = ({ open, onPress }) =>
 };
 
 const styles = StyleSheet.create({
-  button: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   badgeWrap: {
     position: 'absolute',
-    top: -2,
-    right: -2,
+    top: 2,
+    right: 2,
   },
   badge: {
     color: '#ffffff',

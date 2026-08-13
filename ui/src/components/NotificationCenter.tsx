@@ -1,20 +1,17 @@
 import React from 'react';
-import { View, StyleSheet, Pressable, ScrollView, useWindowDimensions } from 'react-native';
+import { View, StyleSheet, Pressable, ScrollView } from 'react-native';
 import { Text, Icon } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
-import { createShadow } from '@/utils/shadow';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import type { AppNotification, NotificationKind } from '@/types/notification';
+import RailPopover from './RailPopover';
 
 type NotificationCenterProps = {
   visible: boolean;
   onClose: () => void;
 };
-
-const PANEL_WIDTH = 320;
-const PANEL_MARGIN = 12;
 
 function kindIcon(kind: NotificationKind): string {
   switch (kind) {
@@ -58,57 +55,31 @@ function formatTime(createdAt: number): string {
   });
 }
 
+/**
+ * Connection-event feed, anchored off the notification bell in the nav rail.
+ *
+ * A flat, newest-first list: the store already caps and orders it, and grouping
+ * by kind would bury the thing the user opened it for (what just happened).
+ * All the panel chrome — position, header, card — belongs to `RailPopover`,
+ * which the log feed shares.
+ */
 const NotificationCenter: React.FC<NotificationCenterProps> = ({ visible, onClose }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
-  const { width: windowWidth } = useWindowDimensions();
   const items = useNotificationsStore((state) => state.items);
   const clear = useNotificationsStore((state) => state.clear);
   const remove = useNotificationsStore((state) => state.remove);
-  // Cap to viewport — do not use maxWidth: '100%' (parent is only as wide as the bell).
-  const panelWidth = Math.min(PANEL_WIDTH, Math.max(200, windowWidth - PANEL_MARGIN * 2));
-
-  if (!visible) {
-    return null;
-  }
 
   return (
-    <View
-      style={[
-        styles.panel,
-        {
-          width: panelWidth,
-          backgroundColor: t.surface,
-          borderColor: t.outlineVar,
-        },
-        createShadow('0px 8px 24px rgba(0, 0, 0, 0.18)'),
-      ]}
-      accessibilityLabel={translate('notifications.title')}
+    <RailPopover
+      visible={visible}
+      title={translate('notifications.title')}
+      onClose={onClose}
+      closeLabel={translate('notifications.closeLabel')}
+      action={
+        items.length > 0 ? { label: translate('notifications.clearAll'), onPress: clear } : null
+      }
     >
-      <View style={styles.header}>
-        <Text style={[styles.title, { color: t.onSurface }]}>
-          {translate('notifications.title')}
-        </Text>
-        {items.length > 0 && (
-          <Pressable
-            onPress={clear}
-            accessibilityLabel={translate('notifications.clearAll')}
-            hitSlop={8}
-          >
-            <Text style={[styles.clear, { color: t.primary }]}>
-              {translate('notifications.clearAll')}
-            </Text>
-          </Pressable>
-        )}
-        <Pressable
-          onPress={onClose}
-          accessibilityLabel={translate('notifications.closeLabel')}
-          style={[styles.closeBtn, { backgroundColor: t.surface2 }]}
-        >
-          <Icon source={mapIcon('close')} size={16} color={t.onSurfaceVar} />
-        </Pressable>
-      </View>
-
       {items.length === 0 ? (
         <Text style={[styles.empty, { color: t.onSurfaceVar }]}>
           {translate('notifications.empty')}
@@ -120,7 +91,7 @@ const NotificationCenter: React.FC<NotificationCenterProps> = ({ visible, onClos
           ))}
         </ScrollView>
       )}
-    </View>
+    </RailPopover>
   );
 };
 
@@ -135,15 +106,9 @@ const NotificationRow: React.FC<RowProps> = ({ item, onRemove }) => {
   const color = kindColor(item.kind, t);
 
   return (
-    <View
-      style={[
-        styles.row,
-        {
-          backgroundColor: item.read ? 'transparent' : t.surface1,
-          borderBottomColor: t.outlineVar,
-        },
-      ]}
-    >
+    // No divider: rows stack inside the card, the way `SettingsScreen` stacks
+    // `InfoRow`s. Unread is carried by the surface tint alone.
+    <View style={[styles.row, { backgroundColor: item.read ? 'transparent' : t.surface2 }]}>
       <View style={[styles.kindDot, { backgroundColor: color }]}>
         <Icon source={mapIcon(kindIcon(item.kind))} size={14} color="#ffffff" />
       </View>
@@ -168,54 +133,23 @@ const NotificationRow: React.FC<RowProps> = ({ item, onRemove }) => {
 };
 
 const styles = StyleSheet.create({
-  panel: {
-    position: 'absolute',
-    top: 44,
-    right: 0,
-    maxHeight: 320,
-    borderRadius: 16,
-    borderWidth: 1,
-    zIndex: 20,
-    overflow: 'hidden',
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 8,
-  },
-  title: {
-    flex: 1,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  clear: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  closeBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   empty: {
-    paddingHorizontal: 14,
-    paddingBottom: 16,
-    fontSize: 13,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    fontSize: 14,
+    lineHeight: 20,
   },
   list: {
     maxHeight: 260,
   },
+  // The `InfoRow` rhythm, so a notification row and a Settings row read as the
+  // same kind of thing.
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    gap: 14,
   },
   kindDot: {
     width: 28,
@@ -229,11 +163,11 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   rowTitle: {
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 14,
+    lineHeight: 19,
   },
   rowTime: {
-    fontSize: 11,
+    fontSize: 12,
   },
   removeBtn: {
     padding: 4,

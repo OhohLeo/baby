@@ -8,8 +8,6 @@ import { useNotificationsStore } from '@/stores/notifications-store';
 import NavRail from './NavRail';
 import DevicesSheet from './DevicesSheet';
 import DeviceBleSession from './DeviceBleSession';
-import NotificationBell from './NotificationBell';
-import NotificationCenter from './NotificationCenter';
 
 type AppShellProps = {
   children: React.ReactNode;
@@ -75,16 +73,15 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
           <DeviceBleSession key={device.id} device={device} updateDevice={updateDevice} />
         ))}
       <View style={[styles.root, { backgroundColor: t.bg }]}>
-        <NavRail devicesOpen={devicesOpen} onDevicesPress={() => setDevicesOpen(true)} />
-        <View style={mainStyle}>
-          {hasNotifications && (
-            <View style={styles.notifAnchor}>
-              <NotificationBell open={centerOpen} onPress={handleToggleCenter} />
-              <NotificationCenter visible={centerOpen} onClose={() => setCenterOpen(false)} />
-            </View>
-          )}
-          {children}
-        </View>
+        <NavRail
+          devicesOpen={devicesOpen}
+          onDevicesPress={() => setDevicesOpen(true)}
+          notificationsOpen={centerOpen}
+          onNotificationsPress={handleToggleCenter}
+          onNotificationsClose={() => setCenterOpen(false)}
+          hasNotifications={hasNotifications}
+        />
+        <View style={mainStyle}>{children}</View>
         <DevicesSheet visible={devicesOpen} onClose={() => setDevicesOpen(false)} />
       </View>
     </DevicesProvider>
@@ -99,14 +96,6 @@ const styles = StyleSheet.create({
   main: {
     flex: 1,
     position: 'relative',
-  },
-  notifAnchor: {
-    position: 'absolute',
-    top: 8,
-    right: 12,
-    zIndex: 30,
-    alignItems: 'flex-end',
-    overflow: 'visible',
   },
 });
 

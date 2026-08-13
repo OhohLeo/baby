@@ -9,10 +9,22 @@ import { mapIcon } from '@/constants/icons';
 import { createShadow } from '@/utils/shadow';
 import ThemeToggle from './ThemeToggle';
 import LocaleToggle from './LocaleToggle';
+import NotificationBell from './NotificationBell';
+import NotificationCenter from './NotificationCenter';
 
 type NavRailProps = {
   devicesOpen: boolean;
   onDevicesPress: () => void;
+  /**
+   * Notification state stays owned by `AppShell` — it also owns the
+   * mark-all-read and empties-while-open rules, which have nothing to do with
+   * the rail. The rail only places the button and its panel.
+   */
+  notificationsOpen: boolean;
+  onNotificationsPress: () => void;
+  onNotificationsClose: () => void;
+  /** The bell exists only once there is something to show. */
+  hasNotifications: boolean;
 };
 
 type NavItem = {
@@ -27,7 +39,14 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'settings', href: '/', labelKey: 'common.settings', icon: 'settings' },
 ];
 
-const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
+const NavRail: React.FC<NavRailProps> = ({
+  devicesOpen,
+  onDevicesPress,
+  notificationsOpen,
+  onNotificationsPress,
+  onNotificationsClose,
+  hasNotifications,
+}) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const insets = useSafeAreaInsets();
@@ -82,6 +101,15 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
         })}
       </View>
 
+      {/* Above the language toggle, and anchored `relative` so the panel can
+          open to the right of the rail rather than under an 84px column. */}
+      {hasNotifications && (
+        <View style={styles.popoverAnchor}>
+          <NotificationBell open={notificationsOpen} onPress={onNotificationsPress} />
+          <NotificationCenter visible={notificationsOpen} onClose={onNotificationsClose} />
+        </View>
+      )}
+
       <LocaleToggle />
       <ThemeToggle />
 
@@ -108,6 +136,14 @@ const styles = StyleSheet.create({
     width: 84,
     alignItems: 'center',
     gap: 4,
+    // The rail paints over the main content column, so a panel opening out of
+    // it is not clipped by (or hidden behind) the screen beside it.
+    zIndex: 40,
+  },
+  popoverAnchor: {
+    position: 'relative',
+    alignItems: 'center',
+    overflow: 'visible',
   },
   fab: {
     width: 48,
