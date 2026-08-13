@@ -5,16 +5,33 @@ import type { Device, ConnectionMode } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
-import { switchToWifi, switchToBluetooth } from '@/services/transport-switch';
-import { connectionModeOf, isDeviceReachable } from '@/utils/device-helpers';
+import { isLocalNetworkJoinSupported } from '@/services/network-binding';
+import {
+  switchToBluetooth,
+  switchToWifiDirect,
+  switchToWifiNetwork,
+} from '@/services/transport-switch';
+import { connectionModeOf, isDeviceReachable, isWifiMode } from '@/utils/device-helpers';
 
 type ConnectionModePickerProps = {
   device: Device;
 };
 
+type UpdateDevice = ReturnType<typeof useDevicesPanel>['updateDevice'];
+
 /**
- * Exclusive connection mode control (feature: exclusive-energy-modes). Pure render
- * + dispatch: Bluetooth = BLE-only, Wi-Fi = HTTP-only, and the switch itself is
+ * One dispatch per mode, so a new mode is a new entry rather than another
+ * branch in an if-ladder.
+ */
+const DISPATCH: Record<ConnectionMode, (device: Device, updateDevice: UpdateDevice) => void> = {
+  bluetooth: (device, updateDevice) => void switchToBluetooth(device, { updateDevice }),
+  wifi_direct: (device, updateDevice) => void switchToWifiDirect(device, { updateDevice }),
+  wifi_network: (device, updateDevice) => void switchToWifiNetwork(device, { updateDevice }),
+};
+
+/**
+ * Exclusive connection mode control. Pure render + dispatch: Bluetooth =
+ * BLE-only, either Wi-Fi mode = HTTP-only, and the switch itself is
  * orchestrated by `services/transport-switch.ts`.
  *
  * Deliberately owns NO progress or failure UI. Everything about establishing
@@ -25,9 +42,25 @@ type ConnectionModePickerProps = {
  * device card's blinking glyph, and a separate "Set up Wi-Fi" section); now it
  * narrates it in one.
  *
- * - Both segments are disabled mid-switch (re-entrancy guard — mirrors the
- *   firmware's 409) and when the device is unreachable on every channel.
- * - Bluetooth mode is permanently disabled for Wi-Fi-added devices (no BLE identity).
+ * WHICH OPTIONS EXIST IS DYNAMIC, and the ones that cannot work are HIDDEN
+ * rather than disabled — a disabled control reads as "not yet", and these are
+ * not reachable from here at all:
+ *
+ *  - **The other Wi-Fi mode, while on Wi-Fi.** Both Wi-Fi modes are entered by
+ *    a BLE write (`START_AP` / `SWITCH:wifi`), and the exclusivity invariant
+ *    means BLE is torn down while either is up. There is no channel left to ask
+ *    with, so the route between them genuinely passes through Bluetooth — which
+ *    the hint below says out loud, because an option that silently vanishes
+ *    reads as a bug.
+ *  - **Direct connection, where the app cannot join a hotspot itself** (web,
+ *    iOS, Android < API 29). This predicate used to sit inside the switch
+ *    orchestration, silently picking the route for the user; it is now the
+ *    user's choice, and unavailability is stated instead of worked around.
+ *
+ * Beyond that: every segment is disabled mid-switch (re-entrancy guard —
+ * mirrors the firmware's 409) and when the device is unreachable on every
+ * channel; Bluetooth stays permanently disabled for Wi-Fi-added devices, which
+ * have no BLE identity.
  */
 const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) => {
   const t = useThemeTokens();
@@ -38,6 +71,8 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
   const switching = device.connectionSwitch?.state === 'switching';
   const bluetoothLocked = device.transport === 'wifi';
   const canEdit = isDeviceReachable(device);
+  const hotspotCapable = isLocalNetworkJoinSupported();
+  const onWifi = isWifiMode(mode);
   // Optimistic: show the target while the switch runs (Paper SegmentedButtons
   // would otherwise snap back mid-flight).
   const shown: ConnectionMode =
@@ -47,41 +82,65 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
     if (switching || value === mode) {
       return;
     }
-    if (value === 'bluetooth' && !bluetoothLocked) {
-      void switchToBluetooth(device, { updateDevice });
+    if (value === 'bluetooth' && bluetoothLocked) {
       return;
     }
-    if (value === 'wifi') {
-      void switchToWifi(device, { updateDevice });
-    }
+    DISPATCH[value as ConnectionMode]?.(device, updateDevice);
   };
+
+  // A Wi-Fi mode is offered when it is reachable from where the device is now:
+  // from Bluetooth, either one; from Wi-Fi, only the one already in use.
+  const showDirect = hotspotCapable && (!onWifi || mode === 'wifi_direct');
+  const showNetwork = !onWifi || mode === 'wifi_network';
+
+  const buttons = [
+    {
+      value: 'bluetooth',
+      label: translate('settings.modeBluetooth'),
+      disabled: switching || bluetoothLocked || !canEdit,
+      accessibilityLabel: translate('settings.modeBluetooth'),
+    },
+    ...(showDirect
+      ? [
+          {
+            value: 'wifi_direct',
+            label: translate('settings.modeWifiDirect'),
+            disabled: switching || !canEdit,
+            accessibilityLabel: translate('settings.modeWifiDirect'),
+          },
+        ]
+      : []),
+    ...(showNetwork
+      ? [
+          {
+            value: 'wifi_network',
+            label: translate('settings.modeWifiNetwork'),
+            disabled: switching || !canEdit,
+            accessibilityLabel: translate('settings.modeWifiNetwork'),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <View style={styles.wrap}>
       <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
         {translate('settings.connectionModeHint')}
       </Text>
-      <SegmentedButtons
-        value={shown}
-        onValueChange={onChange}
-        buttons={[
-          {
-            value: 'bluetooth',
-            label: translate('settings.modeBluetooth'),
-            disabled: switching || bluetoothLocked || !canEdit,
-            accessibilityLabel: translate('settings.modeBluetooth'),
-          },
-          {
-            value: 'wifi',
-            label: translate('settings.modeWifi'),
-            disabled: switching || !canEdit,
-            accessibilityLabel: translate('settings.modeWifi'),
-          },
-        ]}
-      />
+      <SegmentedButtons value={shown} onValueChange={onChange} buttons={buttons} />
       {bluetoothLocked ? (
         <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
           {translate('settings.modeBluetoothUnavailable')}
+        </Text>
+      ) : null}
+      {onWifi ? (
+        <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
+          {translate('settings.modeWifiSwapHint')}
+        </Text>
+      ) : null}
+      {!hotspotCapable ? (
+        <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
+          {translate('settings.modeWifiDirectUnavailable')}
         </Text>
       ) : null}
     </View>

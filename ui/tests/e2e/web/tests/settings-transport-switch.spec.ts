@@ -28,8 +28,8 @@ const installStub = (page: Page, opts: { failSwitch?: boolean } = {}) =>
   installProvisioningBluetoothStub(page, { ...opts, exclusiveHttp: true });
 
 /** The picker's segments (Paper SegmentedButtons → aria-label on web). */
-const lowSegment = (page: Page) => page.getByLabel('Bluetooth', { exact: true });
-const highSegment = (page: Page) => page.getByLabel('Wi-Fi', { exact: true });
+const bluetoothSegment = (page: Page) => page.getByLabel('Bluetooth', { exact: true });
+const networkSegment = (page: Page) => page.getByLabel('Rejoin network', { exact: true });
 
 test.describe('Settings connection-mode switch (web, STA-only)', () => {
   test('Low → High over SWITCH:wifi, then High → Low over POST /transport', async ({ page }) => {
@@ -41,8 +41,8 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
     await expect(page.getByText('Connection mode', { exact: true })).toBeVisible({
       timeout: 10000,
     });
-    await expect(lowSegment(page)).toBeVisible();
-    await expect(highSegment(page)).toBeVisible();
+    await expect(bluetoothSegment(page)).toBeVisible();
+    await expect(networkSegment(page)).toBeVisible();
     await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible({ timeout: 10000 });
     await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
     // …and no Wi-Fi surface: pairing over Bluetooth never offers provisioning.
@@ -57,7 +57,7 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
     // in-flight rows may never be painted at all. The failure journey below
     // (and the hardware Maestro flow, where the radio takes real time) is
     // where the step list is asserted. What must hold here is the OUTCOME.
-    await highSegment(page).click();
+    await networkSegment(page).click();
 
     // Stub: SWITCHING:wifi → CONNECTED:STA → WIFI_READY → TRANSPORT:wifi_sta,
     // and /status starts answering. The switch resolves into High, the modal
@@ -74,7 +74,7 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
     // High → Low: POST /transport {"transport":"ble"} (stub answers 200
     // switching and kills the HTTP surface), then the BLE reconnect brings the
     // session back. Picker lands on Low, single Bluetooth glyph again.
-    await lowSegment(page).click();
+    await bluetoothSegment(page).click();
     await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible({ timeout: 30000 });
     await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
     await expect(page.getByText('Switching to Bluetooth…')).toHaveCount(0);
@@ -92,7 +92,7 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
     await expect(page.getByText('Connection mode', { exact: true })).toBeVisible({
       timeout: 10000,
     });
-    await highSegment(page).click();
+    await networkSegment(page).click();
 
     // Device answers SWITCHING:wifi then SWITCH_FAILED:wifi (no stored creds).
     // The modal stays open on the row that broke; web is STA-only, so there is
@@ -114,6 +114,6 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
       page.getByText('Could not switch connection mode. The device kept its current mode.'),
     ).toHaveCount(0);
     await expect(page.getByText('Set up Wi-Fi')).toHaveCount(0);
-    await expect(highSegment(page)).toBeVisible();
+    await expect(networkSegment(page)).toBeVisible();
   });
 });

@@ -4,7 +4,7 @@ import { fetchHealth, fetchStatus } from '@/services/http';
 import { BOOT_STATUS_PROBE_TIMEOUT_MS } from '@/constants/ble';
 import type { Key } from '@/i18n/translations';
 import type { NotifyPayload } from '@/types/notification';
-import { connectionModeOf } from '@/utils/device-helpers';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import { adoptedAsWifiUpdate, httpRetryDeviceHooks } from '@/utils/wifi-provisioning';
 
 type Translate = (key: Key, options?: Record<string, string | number>) => string;
@@ -43,7 +43,7 @@ export async function connectDevice(
   device: Device,
   { updateDevice, via, skipBootProbe = false, connectionFailedMessage }: ConnectDeviceDeps,
 ): Promise<void> {
-  const channel = via ?? (connectionModeOf(device) === 'wifi' ? 'http' : 'ble');
+  const channel = via ?? (isWifiMode(connectionModeOf(device)) ? 'http' : 'ble');
   if (channel === 'http') {
     updateDevice(device.id, { wifiState: 'connecting', connected: false });
     const target = device.ip ? `http://${device.ip}` : undefined;

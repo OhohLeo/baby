@@ -1,6 +1,7 @@
 import { BLE_PAYLOAD_TOKENS } from '@/constants/ble';
 import type { Device, DeviceTransport, ConnectionMode, ConnectionSwitchStep } from '@/types/device';
 import { applyDeviceTransport, isWifiTransport } from '@/utils/device-transport';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 
 /**
  * Device-side Wi-Fi association (`WIFI_READY:<ip>`).
@@ -75,15 +76,27 @@ export function softApLostUpdate(): Partial<Device> {
  * exclusivity invariant that ALSO means the BLE side is gone (the firmware
  * tears BLE down on every Wi-Fi bring-up), so arriving on Wi-Fi clears the
  * stale BLE-connected paint in the same patch. Clears any in-flight
- * `connectionSwitch` — reaching Wi-Fi mode resolves a `target:'wifi'` switch.
+ * `connectionSwitch` — arriving resolves the switch that asked for it.
+ *
+ * `mode` says WHICH Wi-Fi mode was reached: the hotspot owner passes
+ * `'wifi_direct'`, and the paths that learn it from `GET /status` derive it
+ * from the transport the device reports. It is not inferable here — both modes
+ * look identical from the app's side once HTTP answers.
  */
-export function connectionModeWifiUpdate(): Partial<Device> {
+export function connectionModeWifiUpdate(mode: 'wifi_direct' | 'wifi_network'): Partial<Device> {
   return {
-    connectionMode: 'wifi',
+    connectionMode: mode,
     connectionSwitch: undefined,
     btState: 'disconnected',
     paired: false,
   };
+}
+
+/** Which Wi-Fi mode a device-reported transport corresponds to. */
+export function wifiModeOfTransport(
+  transport: DeviceTransport | 'ethernet_reserved' | undefined,
+): 'wifi_direct' | 'wifi_network' {
+  return transport === 'wifi_ap' ? 'wifi_direct' : 'wifi_network';
 }
 
 /**
@@ -163,7 +176,7 @@ export function adoptedAsWifiUpdate(status: {
     connected: true,
     ip: status.ip,
     ...statusSyncUpdate(status),
-    ...connectionModeWifiUpdate(),
+    ...connectionModeWifiUpdate(wifiModeOfTransport(status.current_transport)),
   };
 }
 
@@ -182,19 +195,28 @@ export function adoptedAsWifiUpdate(status: {
 export function canProvisionWifi(device: Device): boolean {
   const transport = device.currentTransport ?? 'idle';
   return (
-    device.connectionMode !== 'wifi' &&
+    !isWifiMode(connectionModeOf(device)) &&
     device.btState === 'connected' &&
     (transport === 'idle' || transport === 'ble')
   );
 }
 
-/** `SWITCH:<kind>` targets (ble|wifi) → app-side connection mode. */
-function connectionTargetOf(kind: string): 'bluetooth' | 'wifi' | null {
+/**
+ * `SWITCH:<kind>` targets (ble|wifi) → app-side connection mode.
+ *
+ * The wire has one `wifi` kind but the app has two Wi-Fi modes, and this maps
+ * it to `wifi_network` with no ambiguity: `SWITCHING:`/`SWITCH_FAILED:` are only
+ * ever emitted in response to `SWITCH:<kind>`, which is written by exactly one
+ * caller — the household-network path. The hotspot path asks with `START_AP`
+ * and the device answers over the provisioning tokens (`WIFI_READY:` /
+ * `WIFI_FAILED`), never these.
+ */
+function connectionTargetOf(kind: string): ConnectionMode | null {
   if (kind === 'ble') {
     return 'bluetooth';
   }
   if (kind === 'wifi') {
-    return 'wifi';
+    return 'wifi_network';
   }
   return null;
 }

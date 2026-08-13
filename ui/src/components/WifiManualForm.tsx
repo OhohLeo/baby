@@ -119,7 +119,10 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
       // failure surface with this form on screen, which is where a retry starts.
       updateDevice(device.id, {
         ...clearedProvisionedState(),
-        ...connectionSwitchFailedUpdate('wifi', submittedRef.current ? 'bringUp' : 'scanning'),
+        ...connectionSwitchFailedUpdate(
+          'wifi_network',
+          submittedRef.current ? 'bringUp' : 'scanning',
+        ),
       });
       submittedRef.current = false;
       if (notify) {
@@ -168,7 +171,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
       updateDevice(device.id, {
         ...connectedDeviceUpdate(ip, 'sta'),
         ssid: selectedSsidRef.current || undefined,
-        connectionSwitch: { target: 'wifi', state: 'switching', step: 'verifying' },
+        connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'verifying' },
       });
 
       const retryHooks = httpRetryDeviceHooks(device.id, updateDevice);
@@ -177,7 +180,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
         console.warn('WifiManualForm: GET /health failed after WIFI_READY retries', { ip });
         updateDevice(device.id, {
           ...wifiReachabilityErrorUpdate(),
-          ...connectionSwitchFailedUpdate('wifi', 'verifying'),
+          ...connectionSwitchFailedUpdate('wifi_network', 'verifying'),
         });
         onNotify({
           kind: 'connection_failed',
@@ -197,7 +200,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
 
       // Proven reachable ⇒ Wi-Fi. Clearing `connectionSwitch` is what resolves the
       // switch and lets the modal run its success hold.
-      updateDevice(device.id, connectionModeWifiUpdate());
+      updateDevice(device.id, connectionModeWifiUpdate('wifi_network'));
       onNotify({
         kind: 'connected',
         message: translate('wifi.connectedWithIp', { name: device.short, ip }),
@@ -251,7 +254,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
     submittedRef.current = true;
     onSubmit();
     updateDevice(device.id, {
-      connectionSwitch: { target: 'wifi', state: 'switching', step: 'requesting' },
+      connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'requesting' },
     });
     clearConnectTimeout();
     timeoutRef.current = setTimeout(() => handleFailed(true), WIFI_CONNECT_TIMEOUT_MS);

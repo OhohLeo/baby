@@ -42,7 +42,11 @@ appId: com.anonymous.ui
           timeout: 15000
       - assertVisible: 'Connection mode'
       - assertVisible: 'Bluetooth'
-      - assertVisible: 'Wi-Fi'
+      # From Bluetooth, BOTH Wi-Fi routes are reachable, so both are offered.
+      # (Once on Wi-Fi the other one disappears — a Wi-Fi change is a Bluetooth
+      # request, and Bluetooth is down while Wi-Fi is up.)
+      - assertVisible: 'Direct connection'
+      - assertVisible: 'Rejoin network'
       # Idle Settings: the connection modal is a switch surface only, so it
       # must not be on screen when nothing is switching.
       - assertNotVisible: 'Switching to Wi-Fi…'

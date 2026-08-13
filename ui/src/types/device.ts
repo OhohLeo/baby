@@ -9,13 +9,25 @@ export type Transport = 'bluetooth' | 'wifi';
 export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 'idle';
 
 /**
- * Exclusive connection modes (feature: exclusive-energy-modes).
+ * Exclusive connection modes. App-side labels over the wire `TRANSPORT:<kind>` /
+ * `current_transport` reporting — no new wire concept.
  * - `'bluetooth'` — BLE-only: capture + status notifications; no photo preview.
- * - `'wifi'` — HTTP-only: capture + preview; BLE fully torn down.
- * App-side label over the wire `TRANSPORT:<kind>` / `current_transport`
- * reporting; no new wire concept.
+ * - `'wifi_direct'` — the DEVICE's own hotspot (`wifi_ap`): this phone joins it.
+ *   HTTP-only, capture + preview. Needs in-app hotspot joining, so it does not
+ *   exist on web/iOS (see `isLocalNetworkJoinSupported`).
+ * - `'wifi_network'` — the device joins the HOUSEHOLD Wi-Fi (`wifi_sta`) and is
+ *   reachable normally. HTTP-only, capture + preview. Available everywhere.
+ *
+ * NOT REACHABLE FROM ONE ANOTHER: both Wi-Fi modes are entered by a BLE write
+ * (`START_AP` / `SWITCH:wifi`), and the exclusivity invariant means BLE is torn
+ * down while either is active. Going between them necessarily passes through
+ * `'bluetooth'` — which is why `ConnectionModePicker` HIDES the other Wi-Fi
+ * option rather than offering a control that could never work.
+ *
+ * Distinct from {@link Transport}, which shares the `'bluetooth'` spelling but
+ * means *how the device was added* — see `DevicesList.handleSelect`.
  */
-export type ConnectionMode = 'bluetooth' | 'wifi';
+export type ConnectionMode = 'bluetooth' | 'wifi_direct' | 'wifi_network';
 
 /**
  * Which leg of a switch is running. The modal renders one row per step, so
@@ -38,8 +50,8 @@ export type ConnectionSwitchStep =
  * target mode is confirmed. Its presence is what opens the connection modal,
  * and `step` is what the modal's progress list reads; `state: 'failed'` turns
  * that list into the failure surface — a failed switch is never silent. Also
- * doubles as the `expectingBleTeardown` flag: while `{target:'wifi',
- * state:'switching'}` the BLE central drop is EXPECTED.
+ * doubles as the `expectingBleTeardown` flag: while the target is either Wi-Fi
+ * mode and `state: 'switching'`, the BLE central drop is EXPECTED.
  */
 export type ConnectionSwitch = {
   target: ConnectionMode;
@@ -78,8 +90,10 @@ export interface Device {
   currentTransport?: DeviceTransport;
   /**
    * Exclusive connection mode. Always populated by `normalizeDevice` (defaults:
-   * Wi-Fi-added devices are `'wifi'` from the start — and can never go
-   * `'bluetooth'`, they have no BLE identity — BLE-added devices start `'bluetooth'`).
+   * Wi-Fi-added devices are `'wifi_network'` from the start — and can never go
+   * `'bluetooth'`, they have no BLE identity — BLE-added devices start
+   * `'bluetooth'`). Legacy `'low'`/`'high'` records are remapped on load; see
+   * `connectionModeOf`.
    */
   connectionMode?: ConnectionMode;
   /** In-flight/failed mode switch — see {@link ConnectionSwitch}. Per-session. */

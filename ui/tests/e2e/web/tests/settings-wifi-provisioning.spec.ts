@@ -29,7 +29,7 @@ const SWITCH_FAILED = 'Could not switch connection mode. The device kept its cur
 /** Ask for High and wait for the automatic route to give up inside the modal. */
 async function requestHighAndFail(page: Page) {
   await expect(page.getByText('Connection mode', { exact: true })).toBeVisible({ timeout: 10000 });
-  await page.getByLabel('Wi-Fi', { exact: true }).click();
+  await page.getByLabel('Rejoin network', { exact: true }).click();
   await expect(page.getByText(SWITCH_FAILED)).toBeVisible({ timeout: 20000 });
 }
 
@@ -56,7 +56,7 @@ test.describe('Connection modal — manual Wi-Fi fallback', () => {
     await expect(page.getByText('Connection mode', { exact: true })).toBeVisible({
       timeout: 10000,
     });
-    await page.getByLabel('Wi-Fi', { exact: true }).click();
+    await page.getByLabel('Rejoin network', { exact: true }).click();
 
     // The modal is the single progress surface: the whole route is listed, so
     // the user can see which leg is running and which one later breaks.
@@ -115,6 +115,6 @@ test.describe('Connection modal — manual Wi-Fi fallback', () => {
     await expect(page.getByText(SETUP_TITLE)).toBeHidden({ timeout: 10000 });
     await expect(page.getByText(SWITCH_FAILED)).toHaveCount(0);
     // Back to the picker, which is usable again for a retry.
-    await expect(page.getByLabel('Wi-Fi', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('Rejoin network', { exact: true })).toBeVisible();
   });
 });

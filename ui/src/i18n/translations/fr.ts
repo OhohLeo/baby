@@ -52,14 +52,19 @@ const fr: TranslationDictionary = {
     appVersion: "Version de l'application",
     connectionMode: 'Mode de connexion',
     connectionModeHint:
-      'Bluetooth communique avec l’appareil uniquement en Bluetooth (capture). Wi-Fi communique uniquement en Wi-Fi (capture et affichage des photos).',
+      'Le Bluetooth capture les photos mais ne peut pas les afficher. Connexion directe rejoint le Wi-Fi de la caméra ; Rejoindre le réseau remet la caméra sur votre Wi-Fi domestique. Les deux affichent les photos.',
     modeBluetooth: 'Bluetooth',
-    modeWifi: 'Wi-Fi',
+    modeWifiDirect: 'Connexion directe',
+    modeWifiNetwork: 'Rejoindre le réseau',
     modeSwitchingBluetooth: 'Passage en Bluetooth…',
     modeSwitchingWifi: 'Passage en Wi-Fi…',
     modeSwitchFailed: 'Impossible de changer de mode de connexion. L’appareil a conservé son mode.',
     modeBluetoothUnavailable:
       'Le Bluetooth est indisponible pour les appareils ajoutés en Wi-Fi — l’application n’a pas d’identité Bluetooth pour eux.',
+    modeWifiSwapHint:
+      'Pour utiliser l’autre option Wi-Fi, passez d’abord en Bluetooth — la caméra n’accepte un changement de Wi-Fi qu’en Bluetooth.',
+    modeWifiDirectUnavailable:
+      'La connexion directe est indisponible ici — cette application ne peut pas rejoindre elle-même le Wi-Fi de la caméra. Utilisez Rejoindre le réseau.',
     hotspotFailedTitle: 'Échec du point d’accès de l’appareil',
     hotspotFailedBody:
       'L’application n’a pas pu joindre l’appareil via son point d’accès. Réessayez le point d’accès, ou passez par votre Wi-Fi domestique.',

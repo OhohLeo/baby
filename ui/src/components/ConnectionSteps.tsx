@@ -5,6 +5,7 @@ import type { ConnectionMode, ConnectionSwitchStep } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
+import { isWifiMode } from '@/utils/device-helpers';
 
 /**
  * The step sequences the connection modal walks. They are exported because the
@@ -58,7 +59,7 @@ type StepLabelKey =
   | 'selecting';
 
 function labelKeyOf(step: ConnectionSwitchStep, target: ConnectionMode): StepLabelKey {
-  const suffix = target === 'wifi' ? 'Wifi' : 'Bluetooth';
+  const suffix = isWifiMode(target) ? 'Wifi' : 'Bluetooth';
   switch (step) {
     case 'requesting':
       return `requesting${suffix}`;

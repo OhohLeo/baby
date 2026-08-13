@@ -1,14 +1,51 @@
 import { Device, ConnectionMode, Transport, ConnectionState } from '@/types/device';
 
 /**
- * Resolved connection mode with the migration default applied (Wi-Fi-added ⇒ Wi-Fi, BLE-added ⇒ Bluetooth). `normalizeDevice` always populates `connectionMode`,
- * but the field stays optional in the type — every predicate goes through
- * this single helper instead of re-deriving the default.
+ * Resolved connection mode, with the migration default applied (Wi-Fi-added ⇒
+ * `wifi_network`, BLE-added ⇒ `bluetooth`). `normalizeDevice` always populates
+ * `connectionMode`, but the field stays optional in the type — every predicate
+ * goes through this single helper instead of re-deriving the default.
+ *
+ * ALSO THE STORAGE MIGRATION. Devices persist to AsyncStorage (`@devices`), so
+ * records written before this feature carry the old two-mode vocabulary. Both
+ * the pre-rename `'low'`/`'high'` and the intermediate `'wifi'` are remapped
+ * here rather than in a one-shot migration step, because `normalizeDevice` is
+ * the single choke point every load, add and update already passes through.
+ *
+ * A legacy Wi-Fi record splits on the transport the device last reported:
+ * `wifi_ap` was the hotspot, anything else the household network. When there is
+ * nothing to split on, `wifi_network` wins — it is the only Wi-Fi mode every
+ * platform can actually reach.
  */
 export function connectionModeOf(
-  device: Pick<Device, 'connectionMode' | 'transport'>,
+  device: Pick<Device, 'connectionMode' | 'transport' | 'currentTransport'>,
 ): ConnectionMode {
-  return device.connectionMode ?? (device.transport === 'wifi' ? 'wifi' : 'bluetooth');
+  const stored = device.connectionMode as ConnectionMode | LegacyConnectionMode | undefined;
+  if (stored === 'bluetooth' || stored === 'wifi_direct' || stored === 'wifi_network') {
+    return stored;
+  }
+  if (stored === 'low') {
+    return 'bluetooth';
+  }
+  if (stored === 'high' || stored === 'wifi') {
+    return device.currentTransport === 'wifi_ap' ? 'wifi_direct' : 'wifi_network';
+  }
+  return device.transport === 'wifi' ? 'wifi_network' : 'bluetooth';
+}
+
+/** Values `connectionModeOf` still accepts off disk but never writes back. */
+type LegacyConnectionMode = 'low' | 'high' | 'wifi';
+
+/**
+ * Is this mode one of the two Wi-Fi modes?
+ *
+ * Most consumers only care "Wi-Fi or Bluetooth" — the direct/network
+ * distinction matters to the switch orchestration, the connection-details
+ * readout and the picker, and nowhere else. Spelling the union out at every
+ * call site is how a third Wi-Fi shape would later get missed in half of them.
+ */
+export function isWifiMode(mode: ConnectionMode): boolean {
+  return mode === 'wifi_direct' || mode === 'wifi_network';
 }
 
 /**

@@ -206,7 +206,7 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
         ...softApLostUpdate(),
         // Fail on whichever row the modal is showing — the AP can vanish while
         // we are still joining it or after, once the poll gives up.
-        ...connectionSwitchFailedUpdate('wifi', connectionSwitchNow()?.step ?? 'joining'),
+        ...connectionSwitchFailedUpdate('wifi_direct', connectionSwitchNow()?.step ?? 'joining'),
       });
 
       const current = deviceRef.current;
@@ -295,14 +295,14 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       const sw = connectionSwitchNow();
       const mirrorsStep =
         sw?.state === 'switching' &&
-        sw.target === 'wifi' &&
+        sw.target === 'wifi_direct' &&
         (state === 'joining' || state === 'rejoining' || state === 'joined');
       updateDevice(deviceId, {
         apJoinState: state,
         ...(mirrorsStep
           ? {
               connectionSwitch: {
-                target: 'wifi' as const,
+                target: 'wifi_direct' as const,
                 state: 'switching' as const,
                 step: state === 'joined' ? ('verifying' as const) : ('joining' as const),
               },
@@ -346,8 +346,8 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
         // verify leg, so that is the row that broke.
         updateDevice(deviceId, {
           ...wifiReachabilityErrorUpdate(),
-          ...(sw?.state === 'switching' && sw.target === 'wifi'
-            ? connectionSwitchFailedUpdate('wifi', 'verifying')
+          ...(sw?.state === 'switching' && sw.target === 'wifi_direct'
+            ? connectionSwitchFailedUpdate('wifi_direct', 'verifying')
             : {}),
         });
         return;
@@ -358,7 +358,7 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       // stale BLE-connected paint (exclusivity invariant).
       updateDevice(deviceId, {
         ...connectedDeviceUpdate(deviceIp, 'ap'),
-        ...connectionModeWifiUpdate(),
+        ...connectionModeWifiUpdate('wifi_direct'),
       });
       try {
         const status = await fetchStatus(baseUrl, retryHooks);

@@ -50,17 +50,27 @@ const en = {
     noDeviceSelected: 'No device selected',
     openDevicesHint: 'Open Devices from the sidebar to add or select equipment.',
     appVersion: 'App version',
-    // Exclusive connection modes (Bluetooth = BLE-only, Wi-Fi = HTTP-only).
+    // Exclusive connection modes. Bluetooth = BLE-only; both Wi-Fi modes are
+    // HTTP-only and differ in WHOSE network is used — the device's own hotspot
+    // (Direct) or the household one (Rejoin).
     connectionMode: 'Connection mode',
     connectionModeHint:
-      'Bluetooth talks to the device over Bluetooth only (capture). Wi-Fi talks over Wi-Fi only (capture and view photos).',
+      'Bluetooth captures photos but cannot show them. Direct connection joins the camera’s own Wi-Fi; Rejoin network puts the camera back on your home Wi-Fi. Both show photos.',
     modeBluetooth: 'Bluetooth',
-    modeWifi: 'Wi-Fi',
+    modeWifiDirect: 'Direct connection',
+    modeWifiNetwork: 'Rejoin network',
     modeSwitchingBluetooth: 'Switching to Bluetooth…',
     modeSwitchingWifi: 'Switching to Wi-Fi…',
     modeSwitchFailed: 'Could not switch connection mode. The device kept its current mode.',
     modeBluetoothUnavailable:
       'Bluetooth is unavailable for devices added over Wi-Fi — the app has no Bluetooth identity for them.',
+    // Shown while a Wi-Fi mode is active, where the OTHER Wi-Fi mode is absent
+    // from the picker: changing the camera's Wi-Fi arrangement is a Bluetooth
+    // request, and Bluetooth is off while Wi-Fi is up.
+    modeWifiSwapHint:
+      'To use the other Wi-Fi option, switch to Bluetooth first — the camera only accepts a Wi-Fi change over Bluetooth.',
+    modeWifiDirectUnavailable:
+      'Direct connection is unavailable here — this app cannot join the camera’s Wi-Fi itself. Use Rejoin network instead.',
     hotspotFailedTitle: 'Device hotspot failed',
     hotspotFailedBody:
       'The app could not reach the device over its hotspot. Retry the hotspot, or switch using your home Wi-Fi instead.',
@@ -152,8 +162,9 @@ const en = {
   },
   // One row per `ConnectionSwitchStep` in the connection modal. The request,
   // bring-up and verify legs read differently in each direction, so they carry
-  // a High / Low variant; joining and the manual fallback exist in one
-  // direction only.
+  // a Wi-Fi / Bluetooth variant; joining and the manual fallback exist in one
+  // direction only. Both Wi-Fi modes share the Wi-Fi variant — the steps are
+  // the same, only the route differs.
   connectSteps: {
     requestingWifi: 'Asking the device to switch',
     requestingWifiSub: 'Sending the request over Bluetooth',
@@ -281,11 +292,14 @@ export type TranslationDictionary = {
     connectionMode: string;
     connectionModeHint: string;
     modeBluetooth: string;
-    modeWifi: string;
+    modeWifiDirect: string;
+    modeWifiNetwork: string;
     modeSwitchingBluetooth: string;
     modeSwitchingWifi: string;
     modeSwitchFailed: string;
     modeBluetoothUnavailable: string;
+    modeWifiSwapHint: string;
+    modeWifiDirectUnavailable: string;
     hotspotFailedTitle: string;
     hotspotFailedBody: string;
     retryHotspot: string;

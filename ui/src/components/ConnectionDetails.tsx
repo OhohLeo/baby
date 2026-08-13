@@ -3,7 +3,7 @@ import { StyleSheet } from 'react-native';
 import type { Device } from '@/types/device';
 import { SOFTAP_SSID } from '@/constants/ble';
 import { useLocale } from '@/contexts/LocaleContext';
-import { connectionModeOf } from '@/utils/device-helpers';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import InfoRow from './InfoRow';
 import M3Card from './M3Card';
 
@@ -23,9 +23,9 @@ type ConnectionDetailsProps = {
  */
 const ConnectionDetails: React.FC<ConnectionDetailsProps> = ({ device }) => {
   const { t: translate } = useLocale();
-  const high = connectionModeOf(device) === 'wifi';
+  const onWifi = isWifiMode(connectionModeOf(device));
 
-  if (high) {
+  if (onWifi) {
     // The device hotspot's SSID is a fixed constant shared with the firmware,
     // so it needs no round trip; a station network is whatever we joined.
     const ssid = device.currentTransport === 'wifi_ap' ? SOFTAP_SSID : device.ssid;

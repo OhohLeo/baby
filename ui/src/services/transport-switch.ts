@@ -7,7 +7,6 @@ import {
 } from '@/constants/ble';
 import * as ble from '@/services/ble';
 import { fetchStatus, postTransport, type TransportSwitchOutcome } from '@/services/http';
-import { isLocalNetworkJoinSupported } from '@/services/network-binding';
 import type { Device, DevicePatch, ConnectionMode, ConnectionSwitchStep } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
@@ -19,15 +18,8 @@ import {
 
 type UpdateDevice = (deviceId: string, updates: DevicePatch) => void;
 
-export type SwitchToWifiOptions = {
+export type SwitchOptions = {
   updateDevice: UpdateDevice;
-  /**
-   * Android-only SoftAP-priority path. Defaults to
-   * `isLocalNetworkJoinSupported()` — which correctly forces web AND iOS
-   * (and Android < API 29) onto the STA path. The Settings failure dialog
-   * passes it explicitly (Retry hotspot → true, Use home Wi-Fi → false).
-   */
-  preferHotspot?: boolean;
 };
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -73,41 +65,53 @@ function markFailed(
 }
 
 /**
- * Bluetooth → Wi-Fi. Pure orchestration (no React); failures ALWAYS land as
- * `connectionSwitch: {target:'wifi', state:'failed'}` so the Settings surface
- * (Android hotspot dialog / inline error) can offer the choices — a failed
- * switch is never silent and the device reverts per the switch contract.
+ * Guard shared by both Wi-Fi entry points: they are BLE writes, so without a
+ * live link there is nothing to switch. The picker's `canEdit` gate should
+ * prevent this — fail closed rather than trust it.
  *
- * SoftAP path: write `START_AP` over BLE and wait for `WIFI_READY:<ip>`; the
- * always-mounted `useSoftApJoin` machinery then performs the in-app join +
- * reachability verify and OWNS the resolution (it flips `connectionMode:'wifi'`
- * on proven health, or marks the switch failed). STA path: `SWITCH:wifi`
- * over BLE (stored NVS credentials), then a bounded confirm against the
- * default `baby.local` base via `GET /status`. In both directions the BLE
- * teardown that follows a successful Wi-Fi bring-up is EXPECTED — the
- * `connectionSwitch` field itself is the `expectingBleTeardown` flag the session
- * hook reads.
+ * Returns `true` when the caller may proceed. On refusal the switch is already
+ * marked failed, so a failed switch is never silent even on this path.
  */
-export async function switchToWifi(device: Device, options: SwitchToWifiOptions): Promise<void> {
-  const { updateDevice } = options;
-  const preferHotspot = options.preferHotspot ?? isLocalNetworkJoinSupported();
-  markSwitching(updateDevice, device.id, 'wifi');
-
-  // Both entry points are BLE writes — without a live link there is nothing
-  // to switch (the picker's canEdit gate should prevent this; fail closed).
+function beginWifiSwitch(
+  device: Device,
+  updateDevice: UpdateDevice,
+  target: ConnectionMode,
+): boolean {
+  markSwitching(updateDevice, device.id, target);
   if (device.btState !== 'connected') {
-    markFailed(updateDevice, device.id, 'wifi', 'requesting');
-    return;
+    markFailed(updateDevice, device.id, target, 'requesting');
+    return false;
   }
-
-  if (preferHotspot) {
-    await switchToWifiViaHotspot(device, updateDevice);
-    return;
-  }
-  await switchToWifiViaSta(device, updateDevice);
+  return true;
 }
 
-async function switchToWifiViaHotspot(device: Device, updateDevice: UpdateDevice): Promise<void> {
+/**
+ * Bluetooth → Wi-Fi (device hotspot). Pure orchestration (no React); failures
+ * ALWAYS land as `connectionSwitch: {target, state:'failed'}` so the Settings
+ * surface can offer the remaining choices — a failed switch is never silent and
+ * the device reverts per the switch contract.
+ *
+ * Writes `START_AP` over BLE and waits for `WIFI_READY:<ip>`; the
+ * always-mounted `useSoftApJoin` machinery then performs the in-app join +
+ * reachability verify and OWNS the resolution (it flips the mode on proven
+ * health, or marks the switch failed). The BLE teardown that follows a
+ * successful Wi-Fi bring-up is EXPECTED — the `connectionSwitch` field itself is
+ * the `expectingBleTeardown` flag the session hook reads.
+ *
+ * Only reachable where the app can join a hotspot itself
+ * (`isLocalNetworkJoinSupported()`); the picker hides this mode elsewhere. That
+ * predicate used to live here, silently choosing between the two paths — it is
+ * now the user's choice, and this function performs exactly the one asked for.
+ */
+export async function switchToWifiDirect(device: Device, options: SwitchOptions): Promise<void> {
+  const { updateDevice } = options;
+  if (!beginWifiSwitch(device, updateDevice, 'wifi_direct')) {
+    return;
+  }
+  await runWifiDirectSwitch(device, updateDevice);
+}
+
+async function runWifiDirectSwitch(device: Device, updateDevice: UpdateDevice): Promise<void> {
   // Subscribe BEFORE the write and await `.ready` — the documented CCCD race:
   // a notify can otherwise slip past an unsubscribed characteristic.
   const ip = await new Promise<string | null>((resolve) => {
@@ -136,34 +140,48 @@ async function switchToWifiViaHotspot(device: Device, updateDevice: UpdateDevice
       .then(() => ble.startAccessPoint(device.id))
       // The write landed; from here we are waiting on the device's radio, not
       // on ourselves.
-      .then(() => markStep(updateDevice, device.id, 'wifi', 'bringUp'))
+      .then(() => markStep(updateDevice, device.id, 'wifi_direct', 'bringUp'))
       .catch(() => {
         done(null);
       });
   });
 
   if (ip === null) {
-    markFailed(updateDevice, device.id, 'wifi', 'bringUp');
+    markFailed(updateDevice, device.id, 'wifi_direct', 'bringUp');
     return;
   }
   // `ip` + `currentTransport:'wifi_ap'` arm `useSoftApJoin`, which performs
   // the join + verify and resolves the switch (connectionModeWifiUpdate on proven
   // health, connectionSwitch 'failed' on join/health failure). The subsequent BLE
-  // drop is expected — connectionSwitch is still {target:'wifi', 'switching'}.
+  // drop is expected — connectionSwitch is still {target:'wifi_direct', 'switching'}.
   // Handing the step over in the SAME patch keeps the modal's list moving
   // across the ownership boundary rather than stalling on `bringUp` until the
   // hook's first write.
   updateDevice(device.id, {
     ...connectedDeviceUpdate(ip, 'ap'),
-    connectionSwitch: { target: 'wifi', state: 'switching', step: 'joining' },
+    connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'joining' },
   });
 }
 
-async function switchToWifiViaSta(device: Device, updateDevice: UpdateDevice): Promise<void> {
+/**
+ * Bluetooth → Wi-Fi (household network). `SWITCH:wifi` over BLE using the
+ * device's stored credentials, then a bounded confirm against the default
+ * `baby.local` base via `GET /status`. Available on every platform — nothing
+ * here asks this phone to join anything.
+ */
+export async function switchToWifiNetwork(device: Device, options: SwitchOptions): Promise<void> {
+  const { updateDevice } = options;
+  if (!beginWifiSwitch(device, updateDevice, 'wifi_network')) {
+    return;
+  }
+  await runWifiNetworkSwitch(device, updateDevice);
+}
+
+async function runWifiNetworkSwitch(device: Device, updateDevice: UpdateDevice): Promise<void> {
   try {
     await ble.switchTransport(device.id, 'wifi');
   } catch {
-    markFailed(updateDevice, device.id, 'wifi', 'requesting');
+    markFailed(updateDevice, device.id, 'wifi_network', 'requesting');
     return;
   }
   // The device now emits SWITCHING:wifi (mirrored by the session into
@@ -176,7 +194,7 @@ async function switchToWifiViaSta(device: Device, updateDevice: UpdateDevice): P
   // The device's own `SWITCHING:wifi` moves the list to `bringUp`; this confirm
   // is the verify leg. There is no separate wait to show between them — the
   // confirm IS how the app learns the bring-up finished.
-  markStep(updateDevice, device.id, 'wifi', 'verifying');
+  markStep(updateDevice, device.id, 'wifi_network', 'verifying');
   try {
     const status = await fetchStatus(undefined, {
       timeoutsMs: ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS,
@@ -184,7 +202,7 @@ async function switchToWifiViaSta(device: Device, updateDevice: UpdateDevice): P
     });
     updateDevice(device.id, adoptedAsWifiUpdate(status));
   } catch {
-    markFailed(updateDevice, device.id, 'wifi', 'verifying');
+    markFailed(updateDevice, device.id, 'wifi_network', 'verifying');
   }
 }
 

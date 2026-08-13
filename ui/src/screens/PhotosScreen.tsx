@@ -17,7 +17,7 @@ import { requestSoftApRejoin } from '@/hooks/useSoftApJoin';
 import * as ble from '@/services/ble';
 import { postCapture } from '@/services/http';
 import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
-import { connectionModeOf } from '@/utils/device-helpers';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import { PHOTO_PREVIEW_TIMEOUT_MS, photoUrl } from '@/utils/photos';
 
 /**
@@ -43,7 +43,7 @@ const PhotosScreen = () => {
   // (synchronous, id in the response). Never by "whichever link happens to be
   // up" — mixing the paths would race two different capture-result deliveries,
   // and on Wi-Fi there IS no BLE by contract. Preview exists only on Wi-Fi.
-  const isHigh = device != null && connectionModeOf(device) === 'wifi';
+  const isHigh = device != null && isWifiMode(connectionModeOf(device));
   const canCaptureHttp = isHigh && device?.ip != null && device.wifiState === 'connected';
   const canCaptureBle = !isHigh && device?.btState === 'connected';
   const canCapture = canCaptureHttp || canCaptureBle;

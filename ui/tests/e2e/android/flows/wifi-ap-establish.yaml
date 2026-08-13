@@ -39,7 +39,7 @@
 #                                but Wi-Fi provisioning is no longer offered to
 #                                a merely-paired device — see below.)
 #   "Connection mode"              - settings.connectionMode, the picker's SectionLabel
-#   "Wi-Fi"              - settings.modeWifi, the segment driven here
+#   "Direct connection"  - settings.modeWifiDirect, the segment driven here
 #   "Switching to Wi-Fi…" - settings.modeSwitchingWifi, the connection
 #                                modal's title while the attempt runs
 #   "Joining the device hotspot" - connectSteps.joining, the SoftAP progress row
@@ -106,10 +106,10 @@ tags:
     visible: 'Connection mode'
     timeout: 15000
 - extendedWaitUntil:
-    visible: 'Wi-Fi'
+    visible: 'Direct connection'
     timeout: 15000
 # Pairing must not have produced any Wi-Fi activity or UI: provisioning is a
-# manual fallback for a FAILED High switch, nothing here has asked for High yet.
+# manual fallback for a FAILED Wi-Fi switch, nothing here has asked for Wi-Fi yet.
 # This also retires the old wait for the automatic SCAN_WIFI to finish — the
 # device serialises radio work, so a scan still in flight made queueWifiOp
 # refuse the START_AP the Wi-Fi switch writes (serial log: `START_AP command`
@@ -117,9 +117,10 @@ tags:
 # With no scan to race, that hazard is gone rather than waited out.
 - assertNotVisible: 'Set up Wi-Fi'
 - assertNotVisible: 'Scanning for nearby networks…'
-# Android High is SoftAP-priority: this single tap runs subscribe → START_AP →
-# WIFI_READY:<ip> → the always-mounted useSoftApJoin performs the in-app join.
-- tapOn: 'Wi-Fi'
+# 'Direct connection' IS the SoftAP route, named rather than inferred: this tap
+# runs subscribe → START_AP → WIFI_READY:<ip> → the always-mounted useSoftApJoin
+# performs the in-app join. (It used to be a platform sniff inside the switch.)
+- tapOn: 'Direct connection'
 # The connection modal is blocking and lives for the whole attempt, so unlike
 # the old inline row it is safe to assert: it is the single progress surface,
 # and the hotspot leg is the row this journey is really exercising.

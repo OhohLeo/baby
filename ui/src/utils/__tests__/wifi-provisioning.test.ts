@@ -74,8 +74,8 @@ describe('wifi-provisioning helpers', () => {
   it('connectionModeWifiUpdate encodes "arriving on Wi-Fi implies BLE is gone"', () => {
     // Exclusivity invariant: one patch flips the mode, resolves any in-flight
     // switch, and drops the stale BLE-connected paint.
-    expect(connectionModeWifiUpdate()).toEqual({
-      connectionMode: 'wifi',
+    expect(connectionModeWifiUpdate('wifi_network')).toEqual({
+      connectionMode: 'wifi_network',
       connectionSwitch: undefined,
       btState: 'disconnected',
       paired: false,
@@ -152,17 +152,17 @@ describe('wifi-provisioning helpers', () => {
     ).toBe(false);
     // Wi-Fi mode is HTTP-only and already on Wi-Fi by definition — offering
     // provisioning there is circular, whatever the transport says.
-    expect(canProvisionWifi({ ...paired, connectionMode: 'wifi' })).toBe(false);
-    expect(canProvisionWifi({ ...paired, connectionMode: 'wifi', currentTransport: 'ble' })).toBe(
-      false,
-    );
+    expect(canProvisionWifi({ ...paired, connectionMode: 'wifi_network' })).toBe(false);
+    expect(
+      canProvisionWifi({ ...paired, connectionMode: 'wifi_network', currentTransport: 'ble' }),
+    ).toBe(false);
   });
 
   it('connectionSwitchFailedUpdate records the row that broke', () => {
     // `step` is what the modal paints its failure marker on, so it is part of
     // the contract, not a debugging detail.
-    expect(connectionSwitchFailedUpdate('wifi', 'verifying')).toEqual({
-      connectionSwitch: { target: 'wifi', state: 'failed', step: 'verifying' },
+    expect(connectionSwitchFailedUpdate('wifi_network', 'verifying')).toEqual({
+      connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'verifying' },
     });
     expect(connectionSwitchFailedUpdate('bluetooth', 'requesting')).toEqual({
       connectionSwitch: { target: 'bluetooth', state: 'failed', step: 'requesting' },
@@ -184,7 +184,7 @@ describe('wifi-provisioning helpers', () => {
     // step is behind us — both tokens land on `bringUp`.
     [
       'SWITCHING:wifi',
-      { connectionSwitch: { target: 'wifi', state: 'switching', step: 'bringUp' } },
+      { connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'bringUp' } },
     ],
     [
       'SWITCHING:ble',
@@ -194,7 +194,7 @@ describe('wifi-provisioning helpers', () => {
     // — both go through `connectionSwitchFailedUpdate`.
     [
       'SWITCH_FAILED:wifi',
-      { connectionSwitch: { target: 'wifi', state: 'failed', step: 'bringUp' } },
+      { connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'bringUp' } },
     ],
     [
       'SWITCH_FAILED:ble',

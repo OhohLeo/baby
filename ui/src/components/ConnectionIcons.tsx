@@ -5,7 +5,7 @@ import { useReduceMotion } from '@/hooks/use-reduce-motion';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
-import { connectionModeOf } from '@/utils/device-helpers';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import type { Device, ConnectionMode } from '@/types/device';
 
 type ConnectionIconsProps = {
@@ -73,7 +73,7 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ device, size = 20, ga
 
   const switchingLabel = switching
     ? translate(
-        glyphMode === 'wifi' ? 'settings.modeSwitchingWifi' : 'settings.modeSwitchingBluetooth',
+        isWifiMode(glyphMode) ? 'settings.modeSwitchingWifi' : 'settings.modeSwitchingBluetooth',
       )
     : null;
 
@@ -92,7 +92,7 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ device, size = 20, ga
   let glyphLabel: string;
   let showSpinner = switching && reduceMotion;
 
-  if (glyphMode === 'wifi') {
+  if (isWifiMode(glyphMode)) {
     const wifiStateLabel =
       wifiState === 'error' ? translate('common.error') : translate('common.connected');
     glyph = 'wifi';

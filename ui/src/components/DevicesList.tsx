@@ -8,7 +8,7 @@ import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import * as ble from '@/services/ble';
 import { connectDeviceWithSnackbar } from '@/utils/connect-device';
-import { connectionModeOf } from '@/utils/device-helpers';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import type { NotifyPayload } from '@/types/notification';
 import DeviceRow from './DeviceRow';
 
@@ -28,10 +28,9 @@ const DevicesList: React.FC<DevicesListProps> = ({ onSelect, onNotify }) => {
     // `connectDevice` itself will take. (`handleRemove`/`handleDisconnect`
     // below stay on the `transport` identity axis on purpose: whether a BLE
     // handle ever existed is about how the device was added, not its mode.)
-    const needsConnect =
-      connectionModeOf(device) === 'wifi'
-        ? !device.connected
-        : device.btState !== 'connected' && device.btState !== 'connecting';
+    const needsConnect = isWifiMode(connectionModeOf(device))
+      ? !device.connected
+      : device.btState !== 'connected' && device.btState !== 'connecting';
 
     if (needsConnect) {
       connectDeviceWithSnackbar(device, { updateDevice, onNotify, translate });

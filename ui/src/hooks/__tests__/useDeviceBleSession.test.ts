@@ -546,11 +546,11 @@ describe('useDeviceBleSession — expected BLE teardown (exclusive connection mo
   // switch is in flight or Wi-Fi mode is already established — including the STA
   // path, where `currentTransport` never passes through `wifi_ap` at all.
   const highSwitching: Partial<Device> = {
-    connectionSwitch: { target: 'wifi', state: 'switching', step: 'bringUp' },
+    connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'bringUp' },
   };
 
   it.each([
-    ['Wi-Fi mode is established', { connectionMode: 'wifi' } as Partial<Device>],
+    ['Wi-Fi mode is established', { connectionMode: 'wifi_network' } as Partial<Device>],
     ['a Wi-Fi switch is in flight', highSwitching],
   ])(
     'a disconnect while %s only flips the BLE fields — no wipe, no notification',
@@ -582,7 +582,7 @@ describe('useDeviceBleSession — expected BLE teardown (exclusive connection mo
     const updateDevice = jest.fn();
     renderSession({
       device: makeDevice({
-        connectionSwitch: { target: 'wifi', state: 'failed', step: 'bringUp' },
+        connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'bringUp' },
       }),
       updateDevice,
     });
@@ -663,7 +663,7 @@ describe('useDeviceBleSession — v2 TRANSPORT', () => {
       emitStatusToken('SWITCHING:wifi')();
     });
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      connectionSwitch: { target: 'wifi', state: 'switching', step: 'bringUp' },
+      connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'bringUp' },
     });
 
     act(() => {
@@ -672,7 +672,7 @@ describe('useDeviceBleSession — v2 TRANSPORT', () => {
     // …and a device-reported failure lands on the connection modal's failure
     // surface exactly like an app-side one.
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      connectionSwitch: { target: 'wifi', state: 'failed', step: 'bringUp' },
+      connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'bringUp' },
     });
   });
 });

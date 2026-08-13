@@ -2,7 +2,7 @@ import React from 'react';
 import type { Device } from '@/types/device';
 import { useDeviceBleSession } from '@/hooks/useDeviceBleSession';
 import { useSoftApJoin } from '@/hooks/useSoftApJoin';
-import { connectionModeOf } from '@/utils/device-helpers';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 
 type DeviceBleSessionProps = {
   device: Device;
@@ -27,7 +27,7 @@ const DeviceBleSession: React.FC<DeviceBleSessionProps> = ({ device, updateDevic
   // has no BLE stack up). Gated HERE, not by unmounting this component in
   // AppShell — `useSoftApJoin` must survive Wi-Fi mode, because its effect cleanup
   // releases the SoftAP network binding that Wi-Fi-via-hotspot depends on.
-  useDeviceBleSession(connectionModeOf(device) === 'wifi' ? null : device, updateDevice);
+  useDeviceBleSession(isWifiMode(connectionModeOf(device)) ? null : device, updateDevice);
   useSoftApJoin(device, updateDevice);
   return null;
 };

@@ -7,9 +7,9 @@ import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { isLocalNetworkJoinSupported } from '@/services/network-binding';
-import { switchToWifi } from '@/services/transport-switch';
+import { switchToWifiDirect, switchToWifiNetwork } from '@/services/transport-switch';
 import { requestSoftApRejoin } from '@/hooks/useSoftApJoin';
-import { connectionModeOf } from '@/utils/device-helpers';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import { canProvisionWifi } from '@/utils/wifi-provisioning';
 import ConnectionSteps, {
   WIFI_HOTSPOT_STEPS,
@@ -80,7 +80,7 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
   // list even if the attempt started elsewhere (or the app restarted mid-flow).
   const effectivePath: SwitchPath = sw?.step === 'joining' ? 'hotspot' : path;
   const steps = sw ? stepsFor(sw.target, effectivePath) : (succeeded?.steps ?? BLUETOOTH_STEPS);
-  const target = sw?.target ?? succeeded?.target ?? 'wifi';
+  const target: ConnectionMode = sw?.target ?? succeeded?.target ?? 'wifi_network';
   const failed = sw?.state === 'failed';
 
   /**
@@ -132,16 +132,26 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
     updateDevice(device.id, { connectionSwitch: undefined });
   };
 
+  /**
+   * Re-run the switch on the OTHER Wi-Fi route after a failure. Still offered
+   * from here even though the picker now names both modes: this is the failure
+   * the user is looking at, and making them dismiss it to re-pick would lose
+   * the context of what just broke.
+   */
   const retry = (preferHotspot: boolean) => {
     setPath(preferHotspot ? 'hotspot' : 'sta');
-    void switchToWifi(device, { updateDevice, preferHotspot });
+    if (preferHotspot) {
+      void switchToWifiDirect(device, { updateDevice });
+      return;
+    }
+    void switchToWifiNetwork(device, { updateDevice });
   };
 
   // The automatic join gave up: the credentials + instructions are the way in,
   // and the retry has to run inside `useSoftApJoin` (it owns the binding).
+  const switchingToWifi = sw != null && isWifiMode(sw.target);
   const showApManualFallback =
-    sw?.target === 'wifi' &&
-    (device.apJoinState === 'manual' || device.apJoinState === 'unsupported');
+    switchingToWifi && (device.apJoinState === 'manual' || device.apJoinState === 'unsupported');
   /**
    * The form appears on the failure, and then STAYS for the whole attempt it
    * starts — even though it renders nothing while the switch runs. It owns the
@@ -150,15 +160,15 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
    * Connect and the device's answer was never heard: the modal sat on
    * "Asking the device to switch" forever.
    */
-  const manualInFlight = path === 'manual' && sw != null && sw.target === 'wifi';
+  const manualInFlight = path === 'manual' && switchingToWifi;
   const showManualForm =
-    sw?.target === 'wifi' && (manualInFlight || (failed && canProvisionWifi(device)));
+    switchingToWifi && (manualInFlight || (failed && canProvisionWifi(device)));
   const title = succeeded
     ? translate(
-        succeeded.target === 'wifi' ? 'connectSteps.doneWifi' : 'connectSteps.doneBluetooth',
+        isWifiMode(succeeded.target) ? 'connectSteps.doneWifi' : 'connectSteps.doneBluetooth',
       )
     : translate(
-        target === 'wifi' ? 'settings.modeSwitchingWifi' : 'settings.modeSwitchingBluetooth',
+        isWifiMode(target) ? 'settings.modeSwitchingWifi' : 'settings.modeSwitchingBluetooth',
       );
 
   // Same early return as `DevicesSheet`: RN's `Modal` gates on `visible`, but
@@ -212,7 +222,7 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
             {failed ? (
               <Text style={[styles.error, { color: t.error }]}>
                 {translate(
-                  sw?.target === 'wifi' && effectivePath === 'hotspot'
+                  switchingToWifi && effectivePath === 'hotspot'
                     ? 'settings.hotspotFailedBody'
                     : 'settings.modeSwitchFailed',
                 )}
@@ -240,7 +250,7 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
               <Button onPress={dismiss} accessibilityLabel={translate('common.cancel')}>
                 {translate('common.cancel')}
               </Button>
-              {sw?.target === 'wifi' ? (
+              {switchingToWifi ? (
                 <Button
                   onPress={() => retry(false)}
                   accessibilityLabel={translate('settings.useHomeWifi')}
@@ -248,7 +258,7 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
                   {translate('settings.useHomeWifi')}
                 </Button>
               ) : null}
-              {sw?.target === 'wifi' && hotspotCapable ? (
+              {switchingToWifi && hotspotCapable ? (
                 <Button
                   onPress={() => retry(true)}
                   accessibilityLabel={translate('settings.retryHotspot')}

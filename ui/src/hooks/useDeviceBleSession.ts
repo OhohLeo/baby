@@ -9,6 +9,7 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { usePhotosStore } from '@/stores/photos-store';
 import { parsePhotoToken } from '@/utils/photos';
+import { isWifiMode } from '@/utils/device-helpers';
 
 type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
 
@@ -74,8 +75,8 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
   // flight (`connectionSwitch` is the `expectingBleTeardown` flag) or Wi-Fi mode is
   // already established. Generalizes the `wifi_ap` silent-drop below.
   const expectingBleTeardown =
-    device?.connectionMode === 'wifi' ||
-    (device?.connectionSwitch?.state === 'switching' && device.connectionSwitch.target === 'wifi');
+    (device?.connectionMode != null && isWifiMode(device.connectionMode)) ||
+    (device?.connectionSwitch?.state === 'switching' && isWifiMode(device.connectionSwitch.target));
 
   const btStateRef = useRef(btState);
   useEffect(() => {

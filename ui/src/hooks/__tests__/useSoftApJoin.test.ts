@@ -99,7 +99,7 @@ const FALLBACK_TO_BLE_UPDATE = {
   httpRetrying: false,
   apJoinState: undefined,
   connectionMode: 'bluetooth',
-  connectionSwitch: { target: 'wifi', state: 'failed', step: 'joining' },
+  connectionSwitch: { target: 'wifi_direct', state: 'failed', step: 'joining' },
 };
 
 interface HookProps {
@@ -281,7 +281,7 @@ describe('useSoftApJoin — health budgets', () => {
       connected: true,
       wifiState: 'connected',
       currentTransport: 'wifi_ap',
-      connectionMode: 'wifi',
+      connectionMode: 'wifi_direct',
       connectionSwitch: undefined,
       btState: 'disconnected',
       paired: false,
@@ -658,7 +658,7 @@ describe('useSoftApJoin — connection switch interplay (exclusive-energy-modes)
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const { updateDevice } = await mountJoin({
-      connectionSwitch: { target: 'wifi', state: 'switching', step: 'joining' },
+      connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'joining' },
     });
 
     // The health probe IS the verify leg, so that is the row the modal paints
@@ -666,7 +666,7 @@ describe('useSoftApJoin — connection switch interplay (exclusive-energy-modes)
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
       wifiState: 'error',
       httpRetrying: false,
-      connectionSwitch: { target: 'wifi', state: 'failed', step: 'verifying' },
+      connectionSwitch: { target: 'wifi_direct', state: 'failed', step: 'verifying' },
     });
     warn.mockRestore();
   });
@@ -692,7 +692,7 @@ describe('useSoftApJoin — connection switch interplay (exclusive-energy-modes)
     );
     expect(updateDevice).not.toHaveBeenCalledWith(
       'device-1',
-      expect.objectContaining({ connectionSwitch: { target: 'wifi', state: 'failed' } }),
+      expect.objectContaining({ connectionSwitch: { target: 'wifi_direct', state: 'failed' } }),
     );
     warn.mockRestore();
   });

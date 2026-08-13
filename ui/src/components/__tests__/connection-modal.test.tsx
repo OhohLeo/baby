@@ -43,10 +43,12 @@ jest.mock('@/services/http', () => ({
   fetchStatus: (...args: unknown[]) => mockFetchStatus(...args),
 }));
 
-const mockSwitchToHigh = jest.fn().mockResolvedValue(undefined);
+const mockSwitchToWifiDirect = jest.fn().mockResolvedValue(undefined);
+const mockSwitchToWifiNetwork = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/services/transport-switch', () => ({
   __esModule: true,
-  switchToWifi: (...args: unknown[]) => mockSwitchToHigh(...args),
+  switchToWifiDirect: (...args: unknown[]) => mockSwitchToWifiDirect(...args),
+  switchToWifiNetwork: (...args: unknown[]) => mockSwitchToWifiNetwork(...args),
   switchToBluetooth: jest.fn(),
 }));
 
@@ -155,13 +157,16 @@ function makeDevice(overrides: Partial<Device> = {}): Device {
 
 function switchingHigh(step: ConnectionSwitchStep, overrides: Partial<Device> = {}): Device {
   return makeDevice({
-    connectionSwitch: { target: 'wifi', state: 'switching', step },
+    connectionSwitch: { target: 'wifi_network', state: 'switching', step },
     ...overrides,
   });
 }
 
 function failedHigh(step: ConnectionSwitchStep, overrides: Partial<Device> = {}): Device {
-  return makeDevice({ connectionSwitch: { target: 'wifi', state: 'failed', step }, ...overrides });
+  return makeDevice({
+    connectionSwitch: { target: 'wifi_network', state: 'failed', step },
+    ...overrides,
+  });
 }
 
 /** Settle whatever promise chain the last interaction started. */
@@ -292,7 +297,7 @@ describe('ConnectionModal — success', () => {
       await act(async () => {
         rerender(
           <ConnectionModal
-            device={makeDevice({ connectionMode: 'wifi', connectionSwitch: undefined })}
+            device={makeDevice({ connectionMode: 'wifi_network', connectionSwitch: undefined })}
             onNotify={jest.fn()}
           />,
         );
@@ -351,19 +356,20 @@ describe('ConnectionModal — failure surface', () => {
     expect(screen.queryByLabelText('settings.retryHotspot')).toBeNull();
   });
 
+  // The failure surface still offers both Wi-Fi routes, but they are now two
+  // distinct entry points rather than one function taking a `preferHotspot`
+  // flag — the mode IS the choice.
   it.each([
-    ['settings.retryHotspot', true],
-    ['settings.useHomeWifi', false],
-  ])('%s re-dispatches switchToWifi with preferHotspot=%s', (label, preferHotspot) => {
+    ['settings.retryHotspot', () => mockSwitchToWifiDirect, () => mockSwitchToWifiNetwork],
+    ['settings.useHomeWifi', () => mockSwitchToWifiNetwork, () => mockSwitchToWifiDirect],
+  ])('%s re-dispatches only its own route', (label, taken, notTaken) => {
     const device = failedHigh('joining');
     renderModal(device);
 
     fireEvent.press(screen.getByLabelText(label));
 
-    expect(mockSwitchToHigh).toHaveBeenCalledWith(device, {
-      updateDevice: mockUpdateDevice,
-      preferHotspot,
-    });
+    expect(taken()).toHaveBeenCalledWith(device, { updateDevice: mockUpdateDevice });
+    expect(notTaken()).not.toHaveBeenCalled();
   });
 
   it('cancel clears the marker, which is what closes the modal', () => {
@@ -431,7 +437,7 @@ describe('ConnectionModal — manual Wi-Fi fallback', () => {
 
     expect(mockConnectWifi).toHaveBeenCalledWith('device-1', 'home-wifi', expect.any(String));
     expect(mockUpdateDevice).toHaveBeenCalledWith('device-1', {
-      connectionSwitch: { target: 'wifi', state: 'switching', step: 'requesting' },
+      connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'requesting' },
     });
   });
 
@@ -460,7 +466,7 @@ describe('ConnectionModal — manual Wi-Fi fallback', () => {
     expect(mockUpdateDevice).toHaveBeenCalledWith(
       'device-1',
       expect.objectContaining({
-        connectionSwitch: { target: 'wifi', state: 'failed', step: 'bringUp' },
+        connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'bringUp' },
       }),
     );
   });
@@ -480,12 +486,12 @@ describe('ConnectionModal — manual Wi-Fi fallback', () => {
     expect(mockUpdateDevice).toHaveBeenCalledWith(
       'device-1',
       expect.objectContaining({
-        connectionSwitch: { target: 'wifi', state: 'failed', step: 'verifying' },
+        connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'verifying' },
       }),
     );
     expect(mockUpdateDevice).not.toHaveBeenCalledWith(
       'device-1',
-      expect.objectContaining({ connectionMode: 'wifi' }),
+      expect.objectContaining({ connectionMode: 'wifi_network' }),
     );
   });
 
@@ -506,7 +512,7 @@ describe('ConnectionModal — manual Wi-Fi fallback', () => {
     );
     expect(mockUpdateDevice).toHaveBeenCalledWith(
       'device-1',
-      expect.objectContaining({ connectionMode: 'wifi', connectionSwitch: undefined }),
+      expect.objectContaining({ connectionMode: 'wifi_network', connectionSwitch: undefined }),
     );
   });
 });

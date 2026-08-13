@@ -59,7 +59,7 @@ const mockBaseDevice: Device = makeDevice({ wifiState: 'connected', ip: '192.168
  */
 function makeHighDevice(overrides: Partial<Device> = {}): Device {
   return makeDevice({
-    connectionMode: 'wifi',
+    connectionMode: 'wifi_network',
     currentTransport: 'wifi_ap',
     ip: '192.168.4.1',
     wifiState: 'connected',

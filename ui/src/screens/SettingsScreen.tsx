@@ -19,7 +19,7 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { mapIcon } from '@/constants/icons';
 import type { NotifyPayload } from '@/types/notification';
-import { connectionModeOf, isDeviceReachable } from '@/utils/device-helpers';
+import { connectionModeOf, isDeviceReachable, isWifiMode } from '@/utils/device-helpers';
 
 const SettingsScreen = () => {
   const t = useThemeTokens();
@@ -108,7 +108,7 @@ const SettingsScreen = () => {
       {showConnection && device ? (
         <>
           <SectionLabel>
-            {translate(connectionModeOf(device) === 'wifi' ? 'common.wifi' : 'common.bluetooth')}
+            {translate(isWifiMode(connectionModeOf(device)) ? 'common.wifi' : 'common.bluetooth')}
           </SectionLabel>
           <ConnectionDetails device={device} />
         </>
