@@ -13,6 +13,9 @@
 
 namespace {
 bool s_mounted = false;
+// Written from loopTask (usbMsc::update) and read from the Core-1 capture task
+// and the logger flush task, so it must not be cached in a register.
+volatile bool s_suspended = false;
 SemaphoreHandle_t s_sdMutex = nullptr;
 }  // namespace
 
@@ -57,6 +60,10 @@ void storage::unlockSd() {
 auto storage::initStorage() -> bool {
     // 1-bit SD_MMC on the board's dedicated SD pins. setPins() must precede
     // begin(); the 4th arg (1-bit mode) keeps us off pins the camera uses.
+    if (s_suspended) {
+        LOG_WARNING(TAG_STRG, "SD init refused — card suspended (another owner holds it)");
+        return false;
+    }
     SdLock guard;
     if (!guard.held()) {
         return false;
@@ -82,6 +89,9 @@ auto storage::initStorage() -> bool {
 }
 
 auto storage::ensureMounted() -> bool {
+    if (s_suspended) {
+        return false;
+    }
     if (s_mounted) {
         return true;
     }
@@ -90,11 +100,44 @@ auto storage::ensureMounted() -> bool {
 
 auto storage::isMounted() -> bool { return s_mounted; }
 
+// cppcheck-suppress unusedFunction
+auto storage::unmount() -> bool {
+    SdLock guard;
+    if (!guard.held()) {
+        LOG_ERROR(TAG_STRG, "unmount: SD bus busy, card left mounted");
+        return false;
+    }
+    if (!s_mounted) {
+        return true;  // idempotent: nothing to tear down
+    }
+    // Drops the VFS mountpoint AND deinits the SDMMC host, so a subsequent
+    // sdmmc_host_init() by another owner starts from a clean slot.
+    SD_MMC.end();
+    s_mounted = false;
+    LOG_INFO(TAG_STRG, "SD card unmounted (VFS released)");
+    return true;
+}
+
+// cppcheck-suppress unusedFunction
+void storage::setSuspended(bool suspended) {
+    if (s_suspended == suspended) {
+        return;
+    }
+    s_suspended = suspended;
+    LOG_INFO(TAG_STRG, "SD access %s", suspended ? "suspended" : "resumed");
+}
+
+// cppcheck-suppress unusedFunction
+auto storage::isSuspended() -> bool { return s_suspended; }
+
 // Ensure a single-level directory exists. SD.open(..., FILE_WRITE) does not
 // create missing parent directories, so a write to "/photos/foo.jpg" fails
 // unless "/photos" already exists.
 auto storage::ensureDir(const char* dir) -> bool {
     if (!dir || dir[0] == '\0') {
+        return false;
+    }
+    if (s_suspended) {
         return false;
     }
     SdLock guard;
@@ -139,6 +182,12 @@ auto storage::saveFile(const char* path, const uint8_t* buf, size_t len) -> bool
     if (len > cfg::MAX_JPEG_SIZE) {
         LOG_ERROR(TAG_STRG, "saveFile: buffer exceeds MAX_JPEG_SIZE (%zu > %zu)", len,
                   cfg::MAX_JPEG_SIZE);
+        return false;
+    }
+    // Refuse rather than write behind the back of whoever holds the card now
+    // (USB MSC drives it at the raw-sector level while suspended).
+    if (s_suspended) {
+        LOG_WARNING(TAG_STRG, "saveFile: SD suspended, dropping '%s'", path);
         return false;
     }
 

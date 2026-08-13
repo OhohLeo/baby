@@ -20,6 +20,24 @@ bool ensureMounted();
 // True when the SD card is currently considered mounted (no side effect).
 bool isMounted();
 
+// Tear the VFS mount down (SD_MMC.end()) and clear the mount latch. Needed
+// before another owner drives the card at the raw-sector level — SD_MMC.end()
+// runs esp_vfs_fat_sdmmc_unmount() and deinits the SDMMC host, so the slot is
+// free for a fresh sdmmc_host_init() by that owner.
+bool unmount();
+
+// Suspend gate: while suspended, ensureMounted()/saveFile()/ensureDir() fail
+// fast instead of touching (or re-mounting) the card.
+//
+// This is what makes USB MSC safe. `ensureMounted()` is called lazily from the
+// capture path and from GET /photos, so without this latch a stray HTTP request
+// would re-mount the FAT VFS while USB owns the raw sectors — the VFS caches FAT
+// and directory sectors, and two writers on one card corrupts the filesystem.
+// Exclusion here is by ownership, not by the mutex: the MSC callbacks run on the
+// TinyUSB task and cannot hold a lock taken on Core 0.
+void setSuspended(bool suspended);
+bool isSuspended();
+
 // Cross-core SD_MMC lock. Capture (Core 1), HTTP handlers, and logger flush
 // (Core 0) must not touch the card concurrently — SD_MMC is not thread-safe.
 // Call initSdLock() once from setup() (single-threaded stage) before any
