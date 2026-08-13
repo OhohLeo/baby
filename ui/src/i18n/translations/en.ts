@@ -95,7 +95,6 @@ const en = {
     empty: 'No log lines yet.',
     stopped: 'Streaming stopped',
     bufferTruncated: 'Buffer full — oldest lines evicted',
-    viewLabel: 'Log view for {{name}}',
     // Settings only holds the switch now; the lines are read in the rail feed,
     // so this is what tells the user where they went.
     collected: {
@@ -337,7 +336,6 @@ export type TranslationDictionary = {
     empty: string;
     stopped: string;
     bufferTruncated: string;
-    viewLabel: string;
     collected: {
       zero: string;
       one: string;

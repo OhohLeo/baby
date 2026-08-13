@@ -13,3 +13,6 @@
 [2026-08-13T22:07:00Z] main resolved: esp32_spec — notifyStatus already null-guards pStatusChar, so the Wi-Fi sleep path needs no branch
 [2026-08-13T22:07:00Z] main resolved: esp32_spec — mockoon-env.json stub dropped; it carries neither /transport nor /capture, Prism + the page stub drive the web E2E surface
 [2026-08-13T22:07:00Z] main implemented: feat(http) POST /sleep route + deferred-shutdown backend — pio build SUCCESS, pio check 0 HIGH
+[2026-08-14T00:10:00Z] main implemented: feat(ui) rail notification bell + RailPopover restyle — 307 jest tests green
+[2026-08-14T00:10:00Z] main implemented: feat(ui) log feed store, bunyan parser, rail panel, NDJSON export — 325 jest tests green
+[2026-08-14T00:10:00Z] main tested: web e2e 40 passed (transitions 3, availability 2, sleep-refusal 1, log feed 1, existing 33)

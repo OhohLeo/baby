@@ -13,6 +13,11 @@ export type ProvisioningStubOptions = {
    * specs never take BLE down and expect HTTP to answer throughout.
    */
   exclusiveHttp?: boolean;
+  /**
+   * `POST /sleep` answers 500 and the device stays awake — the contract's only
+   * documented sleep failure (e.g. a USB host holding the SD volume).
+   */
+  failSleep?: boolean;
 };
 
 /**
@@ -26,22 +31,32 @@ export type ProvisioningStubOptions = {
  *
  * Commands handled: STATUS → `TRANSPORT:<state>`, GET_PREF, SCAN_WIFI →
  * `NETWORKS:`, `CONNECT:` → `CONNECTED:STA` + `WIFI_READY:<ip>` (or
- * `WIFI_FAILED` when `failConnect`), START_AP, PING, and `SWITCH:<kind>` →
- * the exclusive-energy-modes ack sequence.
+ * `WIFI_FAILED` when `failConnect`), START_AP, PING, `SLEEP` →
+ * `GOING_TO_SLEEP`, and `SWITCH:<kind>` → the transport-switch ack sequence.
+ *
+ * HTTP: `/health`, `/status`, `POST /transport` and `POST /sleep`, all gated on
+ * the same shared transport under `exclusiveHttp`.
  */
 export async function installProvisioningBluetoothStub(
   page: Page,
-  { failConnect = false, failSwitch = false, exclusiveHttp = false }: ProvisioningStubOptions = {},
+  {
+    failConnect = false,
+    failSwitch = false,
+    exclusiveHttp = false,
+    failSleep = false,
+  }: ProvisioningStubOptions = {},
 ) {
   await page.addInitScript(
     ({
       failConnect,
       failSwitch,
       exclusiveHttp,
+      failSleep,
     }: {
       failConnect: boolean;
       failSwitch: boolean;
       exclusiveHttp: boolean;
+      failSleep: boolean;
     }) => {
       const SERVICE = 'a1b2c3d4-1234-5678-9abc-def012345678';
       const DEVICE_INFO = '0000180a-0000-1000-8000-00805f9b34fb';
@@ -52,6 +67,14 @@ export async function installProvisioningBluetoothStub(
       const LOG_STREAM = 'a1b2c3d4-1234-5678-9abc-def01234567c';
 
       const STA_IP = '192.168.4.42';
+      // One full bunyan record as `Logger.cpp` emits it, one short internal
+      // variant (no name/hostname/pid), and one truncated line.
+      const logLines = [
+        '{"name":"esp32","hostname":"esp32-s3","pid":1,"level":30,"tag":"WIFI",' +
+          '"msg":"connected to HomeWiFi","time":123456,"v":0}\n',
+        '{"level":50,"tag":"LOGGER","msg":"SD write incomplete: 12/512 bytes","time":42}\n',
+        '{"level":30,"tag":"CAM","msg":"capturing fra\n',
+      ];
       const encoder = new TextEncoder();
       const decoder = new TextDecoder();
       let connectAttempts = 0;
@@ -60,7 +83,11 @@ export async function installProvisioningBluetoothStub(
       // transport. Only a `SWITCH:` moves it — the provisioning `CONNECT:`
       // flow reports association over its own tokens and leaves the device on
       // `idle` until the app latches a transport of its own.
-      const state = { transport: 'idle' as 'idle' | 'ble' | 'wifi_sta' };
+      // `sleeping` is terminal: once the device has gone down nothing answers
+      // on either surface, which is exactly what the app has to cope with.
+      const state = {
+        transport: 'idle' as 'idle' | 'ble' | 'wifi_sta' | 'wifi_ap' | 'sleeping',
+      };
 
       const mkChar = (uuid: string, value?: Uint8Array) => {
         const listeners: ((ev: Event) => void)[] = [];
@@ -92,6 +119,28 @@ export async function installProvisioningBluetoothStub(
                     (v as ArrayBufferView).byteOffset + (v as ArrayBufferView).byteLength,
                   );
             dataview = new DataView(ab);
+            if (uuid === LOG_CONTROL) {
+              // 0x01 = START, 0x00 = STOP. On START the device pushes lines on
+              // the Log Stream characteristic — including the two shapes a real
+              // reader has to survive: the Logger's short internal variant, and
+              // a truncated line (the framing contract is explicitly
+              // lossy-but-never-corrupt).
+              const opcode = new Uint8Array(ab)[0];
+              if (opcode === 0x01) {
+                // Deliberately NOT a microtask: `start()` writes the opcode and
+                // only installs the Log Stream subscription after that write
+                // resolves. A real device takes milliseconds to answer; emitting
+                // in the same tick would beat the subscriber and drop the lines.
+                setTimeout(() => {
+                  const stream = chars[LOG_STREAM];
+                  if (!stream) return;
+                  for (const payload of logLines) {
+                    stream.__emit(payload);
+                  }
+                }, 100);
+              }
+              return;
+            }
             if (uuid === COMMAND) {
               const cmd = decoder.decode(new Uint8Array(ab));
               const emit = (payload: string) => {
@@ -119,8 +168,17 @@ export async function installProvisioningBluetoothStub(
                     emit('WIFI_READY:' + STA_IP);
                   }
                 } else if (cmd === 'START_AP') {
+                  // Moves the SHARED transport, like the real bring-up does —
+                  // without this the hotspot mode was unexpressible even though
+                  // the tokens were emitted.
+                  state.transport = 'wifi_ap';
                   emit('CONNECTED:AP');
                   emit('WIFI_READY:192.168.4.1');
+                } else if (cmd === 'SLEEP') {
+                  // Device announces, then the link is gone. The app's session
+                  // hook turns this into the sleeping presentation.
+                  state.transport = 'sleeping';
+                  emit('GOING_TO_SLEEP');
                 } else if (cmd.startsWith('SWITCH:')) {
                   // Accepted-switch ack sequence (gatt-profile Command block):
                   // SWITCHING:<kind>, then either the new transport (the STA
@@ -221,7 +279,27 @@ export async function installProvisioningBluetoothStub(
         // Under `exclusiveHttp` the surface exists only while Wi-Fi is the
         // active transport; a request outside that window must fail like there
         // is no route, because there isn't one.
-        const httpUp = !exclusiveHttp || state.transport === 'wifi_sta';
+        const httpUp =
+          !exclusiveHttp || state.transport === 'wifi_sta' || state.transport === 'wifi_ap';
+
+        if (url.includes('/sleep') && init?.method === 'POST') {
+          // HTTP parity for the BLE SLEEP opcode: what makes "no connection"
+          // reachable from Wi-Fi without first walking back to Bluetooth.
+          if (!httpUp) throw new TypeError('Network request failed');
+          if (failSleep) {
+            return new Response(JSON.stringify({ error: 'SLEEP_REFUSED' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          // The device answers BEFORE tearing its radios down, so the body
+          // settles this call and only then does the surface go away.
+          state.transport = 'sleeping';
+          return new Response(JSON.stringify({ status: 'sleeping' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
 
         if (url.includes('/transport') && init?.method === 'POST') {
           // POST /transport {"transport":"ble"} — High→Low over HTTP.
@@ -262,7 +340,7 @@ export async function installProvisioningBluetoothStub(
         return originalFetch(input, init);
       };
     },
-    { failConnect, failSwitch, exclusiveHttp },
+    { failConnect, failSwitch, exclusiveHttp, failSleep },
   );
 }
 

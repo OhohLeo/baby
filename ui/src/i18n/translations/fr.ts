@@ -89,7 +89,6 @@ const fr: TranslationDictionary = {
     empty: 'Aucun journal.',
     stopped: 'Flux arrêté',
     bufferTruncated: 'Tampon plein — lignes les plus anciennes supprimées',
-    viewLabel: 'Vue des journaux pour {{name}}',
     collected: {
       zero: 'Aucun journal.',
       one: '{{count}} ligne collectée — ouvrez Journaux dans la barre latérale',
