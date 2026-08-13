@@ -110,6 +110,11 @@ export async function installProvisioningBluetoothStub(
                   if (failConnect && connectAttempts === 1) {
                     emit('WIFI_FAILED');
                   } else {
+                    // Association IS a Wi-Fi bring-up, so it moves the shared
+                    // transport: under `exclusiveHttp` the host surface has to
+                    // come alive here, exactly as the firmware's
+                    // `finalizeWifiBringUp()` makes it.
+                    state.transport = 'wifi_sta';
                     emit('CONNECTED:STA');
                     emit('WIFI_READY:' + STA_IP);
                   }

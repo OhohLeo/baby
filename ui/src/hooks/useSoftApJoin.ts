@@ -48,11 +48,11 @@ const SOFTAP_REJOIN_MAX = 3;
 /**
  * Live "retry the automatic join" handlers, keyed by device id.
  *
- * Module scope rather than context because the requester (`WifiSetup`, on the
+ * Module scope rather than context because the requester (`ConnectionModal`, on the
  * Settings screen) and the owner (`useSoftApJoin`, mounted from `DeviceBleSession`
  * under `AppShell`) are on opposite sides of the tree, and the retry MUST happen
  * inside the hook: it owns the binding and its release, so a join started from
- * `WifiSetup` would be unbound again the moment the user navigates to Photos.
+ * the modal would be unbound again the moment the user navigates to Photos.
  */
 const rejoinRequests = new Map<string, () => void>();
 
@@ -68,7 +68,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * keeps that binding alive for as long as the device says it is on `wifi_ap`.
  *
  * WHY IT LIVES AT APPSHELL LEVEL (mounted from `DeviceBleSession`)
- * It must NOT live in `WifiSetup`. The Maestro journey — and any real user —
+ * It must NOT live in the connection modal. The Maestro journey — and any real user —
  * taps Photos straight after starting the hotspot, which unmounts
  * `SettingsScreen`; a `releaseLocalNetwork()` in that cleanup would unbind the
  * network at the exact moment the user reaches the screen that needs it.
@@ -78,7 +78,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * TRIGGER
  * The transition into `currentTransport === 'wifi_ap'` with an `ip` — which
  * `useDeviceBleSession` → `applyBleV2StatusToken` already sets from the
- * `TRANSPORT:wifi_ap` notify. That is independent of `WifiSetup`'s lifetime, so
+ * `TRANSPORT:wifi_ap` notify. That is independent of the modal's lifetime, so
  * the join survives navigation away from Settings.
  *
  * TEARDOWN ORDERING (matters)
@@ -203,7 +203,9 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       // which doubles as the "offer to switch back" affordance.
       updateDevice(deviceId, {
         ...softApLostUpdate(),
-        ...energySwitchFailedUpdate('high'),
+        // Fail on whichever row the modal is showing — the AP can vanish while
+        // we are still joining it or after, once the poll gives up.
+        ...energySwitchFailedUpdate('high', energySwitchNow()?.step ?? 'joining'),
       });
 
       const current = deviceRef.current;
@@ -284,7 +286,28 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
         return;
       }
       apJoinStateRef.current = state;
-      updateDevice(deviceId, { apJoinState: state });
+      // Mirror the join onto the switch's progress row while a High switch is
+      // in flight — this hook owns the middle of that flow, and without the
+      // mirror the modal's list would sit still through the join and the
+      // health probe. `manual` / `unsupported` are left alone: the modal reads
+      // `apJoinState` directly to swap in the manual-join instructions.
+      const sw = energySwitchNow();
+      const mirrorsStep =
+        sw?.state === 'switching' &&
+        sw.target === 'high' &&
+        (state === 'joining' || state === 'rejoining' || state === 'joined');
+      updateDevice(deviceId, {
+        apJoinState: state,
+        ...(mirrorsStep
+          ? {
+              energySwitch: {
+                target: 'high' as const,
+                state: 'switching' as const,
+                step: state === 'joined' ? ('verifying' as const) : ('joining' as const),
+              },
+            }
+          : {}),
+      });
       if (state === 'joined') {
         maybeStartStatusPoll();
       } else {
@@ -318,18 +341,19 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
         console.warn('useSoftApJoin: GET /health failed', { deviceIp, joined });
         const sw = energySwitchNow();
         // A High switch in flight must not fail silently: mark it so the
-        // Settings surface (dialog / inline error) can offer the choices.
+        // connection modal can offer the choices. The health probe IS the
+        // verify leg, so that is the row that broke.
         updateDevice(deviceId, {
           ...wifiReachabilityErrorUpdate(),
           ...(sw?.state === 'switching' && sw.target === 'high'
-            ? energySwitchFailedUpdate('high')
+            ? energySwitchFailedUpdate('high', 'verifying')
             : {}),
         });
         return;
       }
       // Proven reachable over the AP ⇒ the device IS in High energy: flip the
       // mode, clear any in-flight `energySwitch` (this resolves the SoftAP
-      // path of `switchToHigh` AND the WifiSetup hotspot flow), and drop the
+      // path of `switchToHigh` AND the manual hotspot flow), and drop the
       // stale BLE-connected paint (exclusivity invariant).
       updateDevice(deviceId, {
         ...connectedDeviceUpdate(deviceIp, 'ap'),

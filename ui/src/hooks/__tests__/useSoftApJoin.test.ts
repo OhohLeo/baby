@@ -87,8 +87,10 @@ function makeDevice(overrides: Partial<Device> = {}): Device {
 /**
  * The full not-silent fallback patch (exclusive-energy-modes):
  * `softApLostUpdate()` — which now carries `energyMode: 'low'` (back on BLE IS
- * Low energy) — plus the `energySwitch: failed(high)` marker that drives the
- * Settings dialog / inline error ("offer to switch back" affordance).
+ * Low energy) — plus the `energySwitch: failed(high)` marker that keeps the
+ * connection modal open on its failure surface ("offer to switch back"
+ * affordance, plus the retry/manual routes). The failure marker carries the
+ * row that broke: the AP vanished while the join was still the live step.
  */
 const FALLBACK_TO_BLE_UPDATE = {
   ip: undefined,
@@ -97,7 +99,7 @@ const FALLBACK_TO_BLE_UPDATE = {
   httpRetrying: false,
   apJoinState: undefined,
   energyMode: 'low',
-  energySwitch: { target: 'high', state: 'failed' },
+  energySwitch: { target: 'high', state: 'failed', step: 'joining' },
 };
 
 interface HookProps {
@@ -285,7 +287,6 @@ describe('useSoftApJoin — health budgets', () => {
       paired: false,
     });
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      provisioningStrategy: 'rejoin_first',
       currentTransport: 'wifi_ap',
       wifiState: 'connected',
     });
@@ -648,20 +649,24 @@ describe('useSoftApJoin — status poll', () => {
 });
 
 describe('useSoftApJoin — energy switch interplay (exclusive-energy-modes)', () => {
-  const LOW_SWITCH = { energySwitch: { target: 'low', state: 'switching' } as const };
+  const LOW_SWITCH = {
+    energySwitch: { target: 'low', state: 'switching', step: 'requesting' } as const,
+  };
 
   it('health failure marks an in-flight High switch failed — never a silent stall', async () => {
     healthMock.mockResolvedValue(false);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const { updateDevice } = await mountJoin({
-      energySwitch: { target: 'high', state: 'switching' },
+      energySwitch: { target: 'high', state: 'switching', step: 'joining' },
     });
 
+    // The health probe IS the verify leg, so that is the row the modal paints
+    // the failure on.
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
       wifiState: 'error',
       httpRetrying: false,
-      energySwitch: { target: 'high', state: 'failed' },
+      energySwitch: { target: 'high', state: 'failed', step: 'verifying' },
     });
     warn.mockRestore();
   });

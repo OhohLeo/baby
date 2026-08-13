@@ -1,4 +1,4 @@
-import { DevicePrefs, DeviceStatus, UploadResult } from '@/types/device';
+import { DeviceStatus, UploadResult } from '@/types/device';
 import { z } from 'zod';
 import { fetchWithTimeout, withHttpRetries, type HttpRequestOptions } from '@/services/http-retry';
 
@@ -26,20 +26,16 @@ const DeviceTransportSchema = z.enum([
   'ethernet_reserved',
 ]);
 
-const ProvisioningStrategySchema = z.enum(['rejoin_first', 'scan_first']);
-
+// `provisioning_strategy` is still on the wire (the firmware keeps its boot
+// policy) but the app has no say in it any more, so it is not modelled here —
+// zod strips unknown keys, which is exactly the tolerance we want.
 const DeviceStatusSchema = z.object({
   mode: z.enum(['STA', 'AP', 'HOTSPOT', 'IDLE']),
   current_transport: DeviceTransportSchema,
-  provisioning_strategy: ProvisioningStrategySchema,
   ip: z.string().optional(),
   ssid: z.string().optional(),
   rssi: z.number().optional(),
   storage_free: z.number(),
-});
-
-const DevicePrefsSchema = z.object({
-  provisioning_strategy: ProvisioningStrategySchema,
 });
 
 const UploadResultSchema = z.object({
@@ -99,33 +95,6 @@ export async function fetchStatus(
     }
     const data = await response.json();
     return DeviceStatusSchema.parse(data);
-  }, options);
-}
-
-export async function putPrefs(
-  prefs: DevicePrefs,
-  baseUrl: string = API_BASE,
-  options?: HttpRequestOptions,
-): Promise<DevicePrefs> {
-  return withHttpRetries(async (timeoutMs) => {
-    const response = await fetchWithTimeout(
-      `${baseUrl}/prefs`,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(prefs),
-      },
-      timeoutMs,
-    );
-    if (response.status === 400) {
-      // Validation error — do not retry.
-      throw new Error('Unknown provisioning_strategy');
-    }
-    if (!response.ok) {
-      throw new Error('Failed to update device preferences');
-    }
-    const data = await response.json();
-    return DevicePrefsSchema.parse(data);
   }, options);
 }
 

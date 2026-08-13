@@ -1,20 +1,22 @@
-import { energyModeOf, normalizeDevice } from '@/utils/device-helpers';
+import { energyModeOf, isDeviceReachable, normalizeDevice } from '@/utils/device-helpers';
 
 describe('normalizeDevice', () => {
-  it('preserves v2 currentTransport and provisioningStrategy across updates', () => {
+  it('preserves v2 currentTransport and the associated ssid across updates', () => {
     const device = normalizeDevice({
       id: 'd1',
       name: 'baby',
       transport: 'bluetooth',
       currentTransport: 'idle',
-      provisioningStrategy: 'scan_first',
+      ssid: 'home-net',
       btState: 'connected',
       wifiState: 'disconnected',
       paired: true,
       connected: true,
     });
     expect(device.currentTransport).toBe('idle');
-    expect(device.provisioningStrategy).toBe('scan_first');
+    // Dropped here, the network row of the Settings connection-details section
+    // empties on the first updateDevice.
+    expect(device.ssid).toBe('home-net');
   });
 
   // normalizeDevice rebuilds the Device field by field, so an unlisted field is
@@ -57,11 +59,11 @@ describe('normalizeDevice', () => {
   });
 
   it.each([
-    [{ target: 'high', state: 'switching' }],
-    [{ target: 'low', state: 'failed' }],
+    [{ target: 'high', state: 'switching', step: 'joining' }],
+    [{ target: 'low', state: 'failed', step: 'verifying' }],
   ] as const)('preserves energySwitch %o across updates (silent-drop rule)', (energySwitch) => {
     // Same rebuild-field-by-field hazard as apJoinState: a dropped energySwitch
-    // would freeze the switching blink / failure dialog with no error anywhere.
+    // would strand the connection modal with no error anywhere.
     const device = normalizeDevice({
       id: 'd1',
       name: 'baby',
@@ -78,5 +80,19 @@ describe('energyModeOf', () => {
     expect(energyModeOf({ transport: 'wifi' })).toBe('high');
     expect(energyModeOf({ transport: 'wifi', energyMode: 'low' })).toBe('low');
     expect(energyModeOf({ transport: 'bluetooth', energyMode: 'high' })).toBe('high');
+  });
+});
+
+describe('isDeviceReachable', () => {
+  it('is an OR across both radios, not the mode-keyed channel', () => {
+    // A stale mode is exactly what the user would be trying to correct, so the
+    // energy picker must stay usable over whichever link is actually alive.
+    const base = { btState: 'disconnected', wifiState: 'disconnected' } as const;
+    expect(isDeviceReachable({ ...base, btState: 'connected' })).toBe(true);
+    expect(isDeviceReachable({ ...base, wifiState: 'connected', ip: '192.168.4.1' })).toBe(true);
+    // Wi-Fi "connected" with no IP is not something the app can talk to.
+    expect(isDeviceReachable({ ...base, wifiState: 'connected' })).toBe(false);
+    expect(isDeviceReachable({ ...base, wifiState: 'error', ip: '192.168.4.1' })).toBe(false);
+    expect(isDeviceReachable(base)).toBe(false);
   });
 });

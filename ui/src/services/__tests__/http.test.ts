@@ -103,11 +103,11 @@ describe('isRetryableError coverage (via withHttpRetries)', () => {
     const p = withHttpRetries(
       async () => {
         calls += 1;
-        throw new Error('Unknown provisioning_strategy');
+        throw new Error('Unknown transport');
       },
       { timeoutsMs: [50, 50], retryDelaysMs: [10] },
     );
-    await expect(p).rejects.toThrow('Unknown provisioning_strategy');
+    await expect(p).rejects.toThrow('Unknown transport');
     expect(calls).toBe(1);
   });
 });
@@ -141,7 +141,6 @@ describe('fetchStatus transport parsing', () => {
       json: async () => ({
         mode: 'IDLE',
         current_transport: currentTransport,
-        provisioning_strategy: 'rejoin_first',
         storage_free: 1024,
       }),
     })) as unknown as typeof fetch;

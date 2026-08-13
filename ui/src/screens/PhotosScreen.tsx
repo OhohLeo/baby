@@ -20,8 +20,12 @@ import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
 import { energyModeOf } from '@/utils/device-helpers';
 import { PHOTO_PREVIEW_TIMEOUT_MS, photoUrl } from '@/utils/photos';
 
-type PreviewState =
-  'empty' | 'needsHighEnergy' | 'waitingForWifi' | 'rejoining' | 'loading' | 'photo' | 'error';
+/**
+ * States of the preview card, which is HIGH-ENERGY ONLY — Low has no preview
+ * to be in any state of, so it never renders the card and this union has no
+ * "you need High energy" member.
+ */
+type PreviewState = 'empty' | 'waitingForWifi' | 'rejoining' | 'loading' | 'photo' | 'error';
 
 const PhotosScreen = () => {
   const t = useThemeTokens();
@@ -87,7 +91,7 @@ const PhotosScreen = () => {
 
   // Keyed on the identity-stable fields, NOT on `device`. `updateDevice`
   // rebuilds the Device object on every patch (normalizeDevice({...prev,
-  // ...updates})), so any TRANSPORT:/PREF: token, HTTP status sync or retry
+  // ...updates})), so any TRANSPORT: token, HTTP status sync or retry
   // hook used to re-run this effect. Its cleanup then tore down the
   // subscription mid-capture, and — because the cleanup also cleared the
   // capture/preview timers that the new effect body never re-arms — left
@@ -145,14 +149,10 @@ const PhotosScreen = () => {
   const resolvedPreview =
     imageKey !== null && previewStatus?.key === imageKey ? previewStatus.status : null;
 
+  // Only ever read while `isHigh` — the card it drives is not rendered in Low.
   const previewState: PreviewState = (() => {
     if (latestId === undefined) {
       return 'empty';
-    }
-    // Low energy: viewing photos structurally needs High — say so and point
-    // at the switch, instead of vague Wi-Fi advice.
-    if (!isHigh) {
-      return 'needsHighEnergy';
     }
     // A re-join is the app reattaching to a SoftAP the OS tore down (usually
     // because we were backgrounded). It is transient and self-healing, so it
@@ -232,9 +232,9 @@ const PhotosScreen = () => {
 
   // `useSoftApJoin` gave up on the automatic SoftAP join (declined, unsupported,
   // or out of retries) — but it is mounted from `DeviceBleSession` at AppShell
-  // level, not from `WifiSetup`, which unmounts the instant the user leaves
+  // level, not from the connection modal, which unmounts the instant the user leaves
   // Settings for Photos. Gated on `currentTransport === 'wifi_ap'` too: unlike
-  // `WifiSetup` (reset by its own local `phase`), `apJoinState` is never cleared
+  // the modal (reset by its own local state), `apJoinState` is never cleared
   // when the device moves off SoftAP, so a stale 'manual'/'unsupported' must not
   // be shown once the device is on a different transport.
   const showApManualFallback =
@@ -281,81 +281,85 @@ const PhotosScreen = () => {
             </M3Card>
           )}
 
-          <M3Card elevated style={styles.card} contentStyle={styles.previewCard}>
-            {previewState === 'empty' && (
-              <Text style={[styles.body, { color: t.onSurfaceVar }]}>
-                {translate('photos.empty')}
-              </Text>
-            )}
-            {previewState === 'needsHighEnergy' && (
-              <Text style={[styles.body, { color: t.onSurfaceVar }]}>
-                {translate('photos.needsHighEnergy')}
-              </Text>
-            )}
-            {previewState === 'waitingForWifi' && (
-              <Text style={[styles.body, { color: t.onSurfaceVar }]}>
-                {translate('photos.waitingForWifi')}
-              </Text>
-            )}
-            {previewState === 'rejoining' && (
-              <View style={styles.centered}>
-                <ActivityIndicator />
+          {/* Preview is a High-energy capability (it is an HTTP GET on the
+              device). In Low the whole card goes away rather than standing
+              there explaining itself: the screen is then just the one action
+              Low can actually perform. */}
+          {isHigh && (
+            <M3Card elevated style={styles.card} contentStyle={styles.previewCard}>
+              {previewState === 'empty' && (
                 <Text style={[styles.body, { color: t.onSurfaceVar }]}>
-                  {translate('wifi.rejoiningHotspot')}
+                  {translate('photos.empty')}
                 </Text>
-              </View>
-            )}
-            {previewState === 'loading' && (
-              <View style={styles.centered}>
-                <ActivityIndicator />
-                <Text style={[styles.body, { color: t.onSurfaceVar }]}>
-                  {translate('photos.loading')}
-                </Text>
-              </View>
-            )}
-            {previewState === 'error' && (
-              <View style={styles.centered}>
-                <Text style={[styles.body, { color: t.error }]}>
-                  {translate('photos.loadFailed')}
-                </Text>
-                <Pressable onPress={onRetryPreview} accessibilityLabel={translate('photos.retry')}>
-                  <Text style={[styles.retry, { color: t.primary }]}>
-                    {translate('photos.retry')}
-                  </Text>
-                </Pressable>
-              </View>
-            )}
-            {imageUri !== null &&
-              imageKey !== null &&
-              previewState !== 'error' &&
-              // Dropped while re-joining so the notice is the only thing in the
-              // card; remounting when apJoinState leaves 'rejoining' reloads the
-              // photo over the restored route.
-              previewState !== 'rejoining' && (
-                <Image
-                  key={imageKey}
-                  source={{ uri: imageUri }}
-                  style={[styles.image, previewState === 'loading' && styles.imageHidden]}
-                  resizeMode="contain"
-                  accessibilityLabel={translate('photos.previewLabel', { name: device.short })}
-                  onLoadStart={() => {
-                    setPreviewStatus({ key: imageKey, status: 'loading' });
-                    clearPreviewTimer();
-                    previewTimerRef.current = setTimeout(() => {
-                      setPreviewStatus({ key: imageKey, status: 'error' });
-                    }, PHOTO_PREVIEW_TIMEOUT_MS);
-                  }}
-                  onLoad={() => {
-                    clearPreviewTimer();
-                    setPreviewStatus({ key: imageKey, status: 'ok' });
-                  }}
-                  onError={() => {
-                    clearPreviewTimer();
-                    setPreviewStatus({ key: imageKey, status: 'error' });
-                  }}
-                />
               )}
-          </M3Card>
+              {previewState === 'waitingForWifi' && (
+                <Text style={[styles.body, { color: t.onSurfaceVar }]}>
+                  {translate('photos.waitingForWifi')}
+                </Text>
+              )}
+              {previewState === 'rejoining' && (
+                <View style={styles.centered}>
+                  <ActivityIndicator />
+                  <Text style={[styles.body, { color: t.onSurfaceVar }]}>
+                    {translate('wifi.rejoiningHotspot')}
+                  </Text>
+                </View>
+              )}
+              {previewState === 'loading' && (
+                <View style={styles.centered}>
+                  <ActivityIndicator />
+                  <Text style={[styles.body, { color: t.onSurfaceVar }]}>
+                    {translate('photos.loading')}
+                  </Text>
+                </View>
+              )}
+              {previewState === 'error' && (
+                <View style={styles.centered}>
+                  <Text style={[styles.body, { color: t.error }]}>
+                    {translate('photos.loadFailed')}
+                  </Text>
+                  <Pressable
+                    onPress={onRetryPreview}
+                    accessibilityLabel={translate('photos.retry')}
+                  >
+                    <Text style={[styles.retry, { color: t.primary }]}>
+                      {translate('photos.retry')}
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
+              {imageUri !== null &&
+                imageKey !== null &&
+                previewState !== 'error' &&
+                // Dropped while re-joining so the notice is the only thing in the
+                // card; remounting when apJoinState leaves 'rejoining' reloads the
+                // photo over the restored route.
+                previewState !== 'rejoining' && (
+                  <Image
+                    key={imageKey}
+                    source={{ uri: imageUri }}
+                    style={[styles.image, previewState === 'loading' && styles.imageHidden]}
+                    resizeMode="contain"
+                    accessibilityLabel={translate('photos.previewLabel', { name: device.short })}
+                    onLoadStart={() => {
+                      setPreviewStatus({ key: imageKey, status: 'loading' });
+                      clearPreviewTimer();
+                      previewTimerRef.current = setTimeout(() => {
+                        setPreviewStatus({ key: imageKey, status: 'error' });
+                      }, PHOTO_PREVIEW_TIMEOUT_MS);
+                    }}
+                    onLoad={() => {
+                      clearPreviewTimer();
+                      setPreviewStatus({ key: imageKey, status: 'ok' });
+                    }}
+                    onError={() => {
+                      clearPreviewTimer();
+                      setPreviewStatus({ key: imageKey, status: 'error' });
+                    }}
+                  />
+                )}
+            </M3Card>
+          )}
 
           {captureFailed && (
             <Text style={[styles.fail, { color: t.error }]}>

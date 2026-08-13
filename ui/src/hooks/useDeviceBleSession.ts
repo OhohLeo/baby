@@ -230,7 +230,7 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
     // One Status subscription does both jobs: `GOING_TO_SLEEP` ends the
     // session, and any other well-known token is proof the link carries
     // traffic (`LINK_READY` follows our CCCD subscribe, `PONG` answers a PING).
-    // v2 also parses TRANSPORT: / PREF: into Device fields for Settings gating.
+    // v2 also parses TRANSPORT: into Device fields.
     const statusSub = ble.subscribeStatusTokens(deviceId, (token) => {
       if (token === BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP) {
         endSession('notice');
@@ -258,13 +258,10 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       endSession('link-lost');
     });
 
-    // Ask the device for its current transport + provisioning preference once
-    // the session is up (non-mutating STATUS / GET_PREF).
+    // Ask the device for its current transport once the session is up
+    // (non-mutating STATUS).
     void ble.queryStatus(deviceId).catch((err: unknown) => {
       console.warn('useDeviceBleSession: queryStatus failed', { deviceId, err });
-    });
-    void ble.getPref(deviceId).catch((err: unknown) => {
-      console.warn('useDeviceBleSession: getPref failed', { deviceId, err });
     });
 
     return () => {

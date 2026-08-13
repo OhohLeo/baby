@@ -188,19 +188,9 @@ describe('ble service: wifi provisioning writers', () => {
     expect(decodeSoleCommandWrite()).toBe(BLE_COMMANDS.STATUS);
   });
 
-  it('getPref writes exactly the ASCII GET_PREF opcode', async () => {
-    await ble.getPref('device-1');
-    expect(decodeSoleCommandWrite()).toBe(BLE_COMMANDS.GET_PREF);
-  });
-
   it('capturePhoto writes exactly the ASCII CAPTURE opcode', async () => {
     await ble.capturePhoto('device-1');
     expect(decodeSoleCommandWrite()).toBe(BLE_COMMANDS.CAPTURE);
-  });
-
-  it('setPref writes SET_PREF:<value>', async () => {
-    await ble.setPref('device-1', 'scan_first');
-    expect(decodeSoleCommandWrite()).toBe('SET_PREF:scan_first');
   });
 
   it.each(['ble', 'wifi'] as const)(
@@ -311,7 +301,7 @@ describe('ble service: subscribeStatusTokens', () => {
 
     // The forward set: LINK_READY / PONG / GOING_TO_SLEEP, `CONNECTED:<mode>`
     // (double-notify success path — provisioning traffic is proof-of-life for
-    // useDeviceBleSession), TRANSPORT:/PREF: (v2), SWITCHING:/SWITCH_FAILED:
+    // useDeviceBleSession), TRANSPORT: (v2), SWITCHING:/SWITCH_FAILED:
     // (exclusive-energy-modes switch progress — this allowlist exists ONCE and
     // is shared with the Web Bluetooth arm via subscribeStatus), and the
     // PHOTO tokens. A non-token `LOG_REFUSED_MTU:200` must stay ignored
@@ -322,7 +312,6 @@ describe('ble service: subscribeStatusTokens', () => {
       BLE_PAYLOAD_TOKENS.GOING_TO_SLEEP,
       'CONNECTED:STA',
       'TRANSPORT:idle',
-      'PREF:rejoin_first',
       'SWITCHING:wifi',
       'SWITCH_FAILED:ble',
       'PHOTO:42',
@@ -828,7 +817,7 @@ describe('ble service: Web Bluetooth link recovery', () => {
       await pickWebDevice(fake.device);
     }
 
-    it('re-arms Status CCCD after disconnect so NETWORKS: reaches WifiSetup again', async () => {
+    it('re-arms Status CCCD after disconnect so NETWORKS: reaches the form again', async () => {
       // Regression: unpair left the Status fanout Map entry with an
       // already-resolved `ready` bound to a dead characteristic. Re-pair
       // awaited that stale ready, wrote SCAN_WIFI, and never received
@@ -849,7 +838,7 @@ describe('ble service: Web Bluetooth link recovery', () => {
       await ble.disconnectWeb('web-device-1');
       sub1.remove();
 
-      // Re-pair and subscribe again (WifiSetup remount after btState connected).
+      // Re-pair and subscribe again (form remount after btState connected).
       await ble.connectWeb('web-device-1');
       const second = jest.fn();
       const sub2 = ble.subscribeStatusWeb('web-device-1', second);

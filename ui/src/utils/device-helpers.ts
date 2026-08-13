@@ -11,22 +11,16 @@ export function energyModeOf(device: Pick<Device, 'energyMode' | 'transport'>): 
 }
 
 /**
- * The ONE channel a device can be controlled over, keyed on energy mode
- * (exclusive-energy-modes) — High is HTTP-only, Low is BLE-only, never
- * "whichever link happens to be up". `null` means unreachable, which is what
- * gates the settings controls and their section labels.
+ * Is any link to the device alive right now?
  *
- * Note this is deliberately NOT the gate used by `EnergyModePicker`: switching
- * mode has to stay offered whenever ANY link is alive, since a stale mode is
- * exactly what the user would be trying to correct.
+ * Deliberately an OR across both radios rather than the mode-keyed channel:
+ * switching mode has to stay offered whenever ANY link is up, since a stale
+ * mode is exactly what the user would be trying to correct. Shared by the
+ * energy picker's edit gate and the Settings connection-details section so the
+ * control and the readout can never disagree about being connected.
  */
-export function controlChannelOf(
-  device: Pick<Device, 'energyMode' | 'transport' | 'ip' | 'wifiState' | 'btState'>,
-): 'http' | 'ble' | null {
-  if (energyModeOf(device) === 'high') {
-    return device.ip != null && device.wifiState === 'connected' ? 'http' : null;
-  }
-  return device.btState === 'connected' ? 'ble' : null;
+export function isDeviceReachable(device: Pick<Device, 'ip' | 'wifiState' | 'btState'>): boolean {
+  return device.btState === 'connected' || (device.ip != null && device.wifiState === 'connected');
 }
 
 export function formatRssi(rssi?: number | string): string {
@@ -75,10 +69,9 @@ export function normalizeDevice(
     btState,
     wifiState,
     paired: raw.paired ?? false,
-    // v2 transport / boot policy — must survive updateDevice → normalizeDevice
-    // or Settings gating and the strategy picker snap back to defaults.
+    // v2 transport — must survive updateDevice → normalizeDevice or the
+    // connection-details section and the SoftAP join lose track of the link.
     currentTransport: raw.currentTransport,
-    provisioningStrategy: raw.provisioningStrategy,
     // Exclusive energy mode — the migration default lives HERE so it covers
     // storage load, addDevice and every updateDevice in one place: Wi-Fi-added
     // devices are High from the start; BLE-added devices start Low.
@@ -95,6 +88,9 @@ export function normalizeDevice(
     mac: raw.mac,
     btRssi: raw.btRssi ?? (raw.rssi !== undefined ? formatRssi(raw.rssi) : undefined),
     ip: raw.ip,
+    // Same rule once more: drop this and the network row of the
+    // connection-details section empties on the first updateDevice.
+    ssid: raw.ssid,
     httpRetrying: raw.httpRetrying,
   };
 }
@@ -113,7 +109,7 @@ export function createDeviceFromBle(id: string, name: string, mac: string, rssi?
     btRssi: formatRssi(rssi),
     // `ip` is intentionally left undefined here (feature: Smart Wi-Fi
     // configuration over BLE). The real IP is learned from the
-    // `WIFI_READY:<ip>` notification via `WifiSetup.onReady` →
+    // `WIFI_READY:<ip>` notification via `WifiManualForm` →
     // `updateDevice({ ip, ... })`; hardcoding `192.168.4.1` lied for AP
     // devices that obtained a different lease and for Station devices that
     // obtained a router-assigned IP.

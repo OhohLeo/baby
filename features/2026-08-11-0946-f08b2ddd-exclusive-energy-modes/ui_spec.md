@@ -231,10 +231,11 @@ optimistic value (`energySwitch.target` shown while switching), `canEdit` gate
   - `canCaptureHttp = energyMode==='high' && ip && wifiState==='connected'`;
     `canCaptureBle = energyMode!=='high' && btState==='connected'`.
   - BLE photo subscription mounts only in Low; preview (`canPreview`) only in
-    High. Preview states: Low → `photos.needsHighEnergy` ("Switch to High
-    energy to view photos."); High-but-unreachable → `photos.waitingForWifi`;
+    High. Preview states: High-but-unreachable → `photos.waitingForWifi`;
     `photos.needsWifi` / `photos.needsWifiAp` are replaced. Capture hint:
     Low+no BLE → `photos.needsBle`; High+unreachable → `photos.waitingForWifi`.
+    **Amended (§4.10): the preview card does not render at all in Low**, so
+    there is no Low preview state and `photos.needsHighEnergy` is gone.
 - `components/ConnectionIcons.tsx` (rewrite): props become `{device, size?,
   gap?}` (call sites `DeviceCard`, `DeviceRow` updated). **Exactly one**
   transport glyph: Bluetooth in Low (colored by `btState`; `sleeping` keeps the
@@ -258,10 +259,13 @@ optimistic value (`energySwitch.target` shown while switching), `canEdit` gate
   - `softApLostUpdate()` gains `energyMode:'low'` (name kept — the semantics
     are "the device is back on BLE").
   - `deviceNeedsWifiProvisioning` keys on `energyMode !== 'high'` (plus the
-    existing BLE-up + idle/ble transport conditions).
+    existing BLE-up + idle/ble transport conditions). **Amended (§4.10): it
+    now leads on `wifiSetupRequested === true`** — a merely-paired device
+    offers no Wi-Fi surface.
   - New `energyModeHighUpdate()`: `{energyMode:'high', energySwitch: undefined,
     btState:'disconnected', paired:false}` — one place encodes "arriving in
-    High implies the BLE side is gone" (exclusivity invariant).
+    High implies the BLE side is gone" (exclusivity invariant). **Amended
+    (§4.10): also clears `wifiSetupRequested`.**
 - `components/WifiSetup.tsx`: STA success (`WIFI_READY`) applies
   `energyModeHighUpdate()` with the existing `connectedDeviceUpdate` (HTTP
   verify unchanged); the AP path stays owned by `useSoftApJoin` (which flips
@@ -287,8 +291,52 @@ Added: `settings.energyMode`, `.energyModeHint`, `.energyLow`, `.energyHigh`,
 `.energySwitchingLow`, `.energySwitchingHigh`, `.energySwitchFailed`,
 `.energyLowUnavailable`, `.hotspotFailedTitle`, `.hotspotFailedBody`,
 `.retryHotspot`, `.useHomeWifi`; `wifi.switchesToHigh`;
-`photos.needsHighEnergy`, `photos.waitingForWifi` (replacing
-`photos.needsWifi`, `photos.needsWifiAp`).
+`photos.waitingForWifi` (replacing `photos.needsWifi`, `photos.needsWifiAp`).
+Amended (§4.10): `photos.needsHighEnergy` is removed (no Low preview card to
+carry it) and `wifi.setUpHint` is reworded to name the failed switch.
+
+### 4.10 Amendment — Wi-Fi is manual and High-only; Low Photos is capture-only
+
+Two behaviours from §4.6/§4.7 read as the app deciding for the user, and are
+revised here.
+
+**(a) Wi-Fi provisioning never starts on its own.** `deviceNeedsWifiProvisioning`
+returning true for *any* BLE-connected Low device mounted `WifiSetup` in two
+places (`SettingsScreen`, and the devices sheet right after pairing), and
+`WifiSetup`'s mount effect writes `SCAN_WIFI` with no user action — so pairing
+over Bluetooth was enough to make the device scan and join Wi-Fi. Wi-Fi belongs
+to High energy alone.
+
+- New per-session `Device.wifiSetupRequested?: boolean`, carried through
+  `normalizeDevice` and cleared on relaunch in `use-devices.ts` (both drop
+  unlisted fields silently — same rule as `energySwitch` / `apJoinState`).
+- Raised **only** by `energySwitchFailedUpdate('high')`, which every failure
+  path already funnels through (`transport-switch` orchestration, `useSoftApJoin`
+  lost-AP / health failure, and the device's own `SWITCH_FAILED:wifi` token —
+  `applyBleV2StatusToken` now routes through the same factory). A failed **Low**
+  switch does not raise it: there is no Wi-Fi remedy for that.
+- Cleared by `energyModeHighUpdate()` (reached High), `softApLostUpdate()` (back
+  on BLE), and `markSwitching()` in `transport-switch` (a retry must not leave a
+  stale scan under it).
+- `deviceNeedsWifiProvisioning` leads on `wifiSetupRequested === true`; the
+  BLE-up + idle/ble-transport + not-High conditions stay as sanity guards.
+- `DevicesSheet` drops its `WifiSetup` mount entirely — Settings, under the
+  energy picker, is the single home for provisioning.
+- `EnergyModePicker`: `dismissFailure()` clears `energySwitch` **only** — the
+  form is the remedy for the error being dismissed and must outlive it. Tapping
+  **Low** while already Low (previously a no-op) is the abandon affordance:
+  clears both fields.
+- Unchanged: `switchToHigh` remains the first attempt (Android device hotspot,
+  web/iOS stored credentials via `SWITCH:wifi`). `WifiSetup` itself needs no
+  change — auto-scan-on-mount is correct now that mounting requires an explicit,
+  failed High request.
+
+**(b) Low energy Photos is the capture button and nothing else.** The preview
+card only ever rendered in Low to explain what Low cannot do. `PhotosScreen`
+now renders the card under `isHigh`; `PreviewState` loses `'needsHighEnergy'`.
+Kept in Low: the `photos.capture` button (disabled per `canCaptureBle`), its
+capturing spinner, `photos.captureFailed`, and the `photos.needsBle` hint that
+explains a disabled button. Capture logic is untouched.
 
 ## 5. Commit Plan
 
@@ -325,11 +373,13 @@ Added: `settings.energyMode`, `.energyModeHint`, `.energyLow`, `.energyHigh`,
   High selected + `energyLowUnavailable` hint (Wi-Fi device).
 
 ### 02_nominal_capture/test_low_energy_capture.py — flows/02_nominal_capture/low_energy_capture.yaml
-- **User Story**: In Low, capture works over BLE and the preview area says
-  viewing needs High energy.
+- **User Story**: In Low, capture works over BLE and the screen offers nothing
+  else (amended §4.10 — no preview card at all, rather than a card explaining
+  that viewing needs High).
 - **Simulated state**: Bumble Status notifies `PHOTO:42` after `CAPTURE`.
-- **Assertions**: capture spinner resolves; `photos.needsHighEnergy` copy
-  visible; no preview image request hits Prism.
+- **Assertions**: capture spinner resolves; no preview-card copy on screen
+  (`photos.empty` / `photos.waitingForWifi` / `photos.loading` all absent); no
+  preview image request hits Prism.
 
 ### 02_nominal_capture/test_high_energy_capture_preview.py — flows/02_nominal_capture/high_energy_capture_preview.yaml
 - **User Story**: Switch Low→High (STA), capture over HTTP, preview loads.

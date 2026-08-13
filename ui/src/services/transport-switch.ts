@@ -8,7 +8,7 @@ import {
 import * as ble from '@/services/ble';
 import { fetchStatus, postTransport, type TransportSwitchOutcome } from '@/services/http';
 import { isLocalNetworkJoinSupported } from '@/services/network-binding';
-import type { Device, EnergyMode } from '@/types/device';
+import type { Device, DevicePatch, EnergyMode, EnergySwitchStep } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
   adoptedAsHighUpdate,
@@ -17,7 +17,7 @@ import {
   softApLostUpdate,
 } from '@/utils/wifi-provisioning';
 
-type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
+type UpdateDevice = (deviceId: string, updates: DevicePatch) => void;
 
 export type SwitchToHighOptions = {
   updateDevice: UpdateDevice;
@@ -32,12 +32,44 @@ export type SwitchToHighOptions = {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Open (or re-open) the switch: the marker's presence is what puts the
+ * connection modal on screen, and every attempt starts on the write step.
+ */
 function markSwitching(updateDevice: UpdateDevice, deviceId: string, target: EnergyMode): void {
-  updateDevice(deviceId, { energySwitch: { target, state: 'switching' } });
+  updateDevice(deviceId, { energySwitch: { target, state: 'switching', step: 'requesting' } });
 }
 
-function markFailed(updateDevice: UpdateDevice, deviceId: string, target: EnergyMode): void {
-  updateDevice(deviceId, energySwitchFailedUpdate(target));
+/**
+ * Advance the progress list. Every leg of every path reports through here, so
+ * the modal never has to infer where it is from the surrounding Device fields.
+ *
+ * FUNCTIONAL on purpose: this races the device's own `SWITCH_FAILED:` notify,
+ * which arrives on the BLE Status characteristic and can land BEFORE the write
+ * that triggered it has even resolved. A plain patch would overwrite that
+ * failure with `state: 'switching'` and leave the modal spinning on a switch
+ * the device has already refused.
+ */
+function markStep(
+  updateDevice: UpdateDevice,
+  deviceId: string,
+  target: EnergyMode,
+  step: EnergySwitchStep,
+): void {
+  updateDevice(deviceId, (current) =>
+    current.energySwitch?.state === 'failed'
+      ? {}
+      : { energySwitch: { target, state: 'switching', step } },
+  );
+}
+
+function markFailed(
+  updateDevice: UpdateDevice,
+  deviceId: string,
+  target: EnergyMode,
+  step: EnergySwitchStep,
+): void {
+  updateDevice(deviceId, energySwitchFailedUpdate(target, step));
 }
 
 /**
@@ -64,7 +96,7 @@ export async function switchToHigh(device: Device, options: SwitchToHighOptions)
   // Both entry points are BLE writes — without a live link there is nothing
   // to switch (the picker's canEdit gate should prevent this; fail closed).
   if (device.btState !== 'connected') {
-    markFailed(updateDevice, device.id, 'high');
+    markFailed(updateDevice, device.id, 'high', 'requesting');
     return;
   }
 
@@ -102,27 +134,36 @@ async function switchToHighViaHotspot(device: Device, updateDevice: UpdateDevice
     timer = setTimeout(() => done(null), WIFI_CONNECT_TIMEOUT_MS);
     void sub.ready
       .then(() => ble.startAccessPoint(device.id))
+      // The write landed; from here we are waiting on the device's radio, not
+      // on ourselves.
+      .then(() => markStep(updateDevice, device.id, 'high', 'bringUp'))
       .catch(() => {
         done(null);
       });
   });
 
   if (ip === null) {
-    markFailed(updateDevice, device.id, 'high');
+    markFailed(updateDevice, device.id, 'high', 'bringUp');
     return;
   }
   // `ip` + `currentTransport:'wifi_ap'` arm `useSoftApJoin`, which performs
   // the join + verify and resolves the switch (energyModeHighUpdate on proven
   // health, energySwitch 'failed' on join/health failure). The subsequent BLE
   // drop is expected — energySwitch is still {target:'high', 'switching'}.
-  updateDevice(device.id, connectedDeviceUpdate(ip, 'ap'));
+  // Handing the step over in the SAME patch keeps the modal's list moving
+  // across the ownership boundary rather than stalling on `bringUp` until the
+  // hook's first write.
+  updateDevice(device.id, {
+    ...connectedDeviceUpdate(ip, 'ap'),
+    energySwitch: { target: 'high', state: 'switching', step: 'joining' },
+  });
 }
 
 async function switchToHighViaSta(device: Device, updateDevice: UpdateDevice): Promise<void> {
   try {
     await ble.switchTransport(device.id, 'wifi');
   } catch {
-    markFailed(updateDevice, device.id, 'high');
+    markFailed(updateDevice, device.id, 'high', 'requesting');
     return;
   }
   // The device now emits SWITCHING:wifi (mirrored by the session into
@@ -131,6 +172,11 @@ async function switchToHighViaSta(device: Device, updateDevice: UpdateDevice): P
   // EXPO_PUBLIC_API_URL in e2e). A device-side SWITCH_FAILED:wifi (e.g. no
   // stored credentials) surfaces over BLE well before this budget expires;
   // marking failed again on exhaustion is idempotent.
+  //
+  // The device's own `SWITCHING:wifi` moves the list to `bringUp`; this confirm
+  // is the verify leg. There is no separate wait to show between them — the
+  // confirm IS how the app learns the bring-up finished.
+  markStep(updateDevice, device.id, 'high', 'verifying');
   try {
     const status = await fetchStatus(undefined, {
       timeoutsMs: ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS,
@@ -138,7 +184,7 @@ async function switchToHighViaSta(device: Device, updateDevice: UpdateDevice): P
     });
     updateDevice(device.id, adoptedAsHighUpdate(status));
   } catch {
-    markFailed(updateDevice, device.id, 'high');
+    markFailed(updateDevice, device.id, 'high', 'verifying');
   }
 }
 
@@ -163,11 +209,11 @@ export async function switchToLow(
   try {
     outcome = await postTransport('ble', baseUrl);
   } catch {
-    markFailed(updateDevice, device.id, 'low');
+    markFailed(updateDevice, device.id, 'low', 'requesting');
     return;
   }
   if (outcome.kind === 'rejected' || outcome.kind === 'failed') {
-    markFailed(updateDevice, device.id, 'low');
+    markFailed(updateDevice, device.id, 'low', 'requesting');
     return;
   }
 
@@ -176,8 +222,13 @@ export async function switchToLow(
   // the same BLE reconnect. Forced onto the BLE channel (the live Device still
   // says 'high' until the pair proves the switch) with the U8 boot probe off
   // (adopting the old HTTP surface as High would fight this switch).
+  //
+  // The device is re-advertising and we are chasing it: one `bringUp` row
+  // covers the wait, and the reconnect attempts themselves are the verify.
+  markStep(updateDevice, device.id, 'low', 'bringUp');
   for (let attempt = 0; attempt < ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS; attempt += 1) {
     await sleep(SOFTAP_BLE_RECONNECT_DELAY_MS);
+    markStep(updateDevice, device.id, 'low', 'verifying');
     try {
       await connectDevice(device, { updateDevice, via: 'ble', skipBootProbe: true });
       // Paired: BLE is the live channel again (LINK_READY / TRANSPORT:ble
@@ -186,10 +237,12 @@ export async function switchToLow(
       updateDevice(device.id, { ...softApLostUpdate(), energySwitch: undefined });
       return;
     } catch {
-      // Advertising may not be up yet — bounded retry.
+      // Advertising may not be up yet — bounded retry. Back to the wait row so
+      // the list does not sit on `verifying` through the whole sleep.
+      markStep(updateDevice, device.id, 'low', 'bringUp');
     }
   }
   // Out of attempts: the firmware's bounded wait expires and it reverts to
   // Wi-Fi (re-reports TRANSPORT:wifi_*); the app stays High and surfaces it.
-  markFailed(updateDevice, device.id, 'low');
+  markFailed(updateDevice, device.id, 'low', 'verifying');
 }

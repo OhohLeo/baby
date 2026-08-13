@@ -1,10 +1,19 @@
-# Settings Wi-Fi provisioning CTA (v2).
-# State-conditional: "Set up Wi-Fi" mounts only for a remembered Low-energy
-# device that still needs provisioning; a stateless bench (fresh install) has
-# no device at all, and a High-energy device legitimately hides the section
-# (deviceNeedsWifiProvisioning is false in High — exclusive-energy-modes).
-# The hard provisioning assertions live in the `wifi-ap` journey, which adds
-# a real device first.
+# Wi-Fi provisioning is a MANUAL FALLBACK inside the connection modal, never a
+# Settings section and never an automatic step.
+#
+# Wi-Fi belongs to High energy alone, so "Set up Wi-Fi" must NOT mount just
+# because a device is paired over Bluetooth — mounting it is what writes
+# SCAN_WIFI. It appears only inside the modal, after the user picks High and
+# the automatic route there (device hotspot on Android) has failed.
+#
+# The retired "Boot Wi-Fi policy" section is asserted absent here too: it is
+# the other Wi-Fi surface Settings used to carry, and it is gone for good.
+#
+# This flow is stateless-bench safe: it asserts the absence, which holds both
+# for a fresh install (no device at all) and for a remembered Low device. The
+# positive path — failed switch ⇒ form — needs a real failure to stage, so it
+# lives in the Playwright suite (settings-wifi-provisioning.spec.ts) where the
+# stub can refuse the switch on demand.
 appId: com.anonymous.ui
 ---
 - launchApp
@@ -16,14 +25,16 @@ appId: com.anonymous.ui
     visible: 'Selected device'
     timeout: 15000
 
-# Stateless bench: no device → the section must be absent.
+# Stateless bench: no device → nothing to provision.
 - runFlow:
     when:
       visible: 'No device selected'
     commands:
       - assertNotVisible: 'Set up Wi-Fi'
+      - assertNotVisible: 'Boot Wi-Fi policy'
 
-# Device remembered and needing provisioning: the section label renders.
+# A remembered device with no failed High switch on screen: the provisioning
+# section must be absent whatever the energy mode. THE regression this guards.
 - runFlow:
     when:
       notVisible: 'No device selected'
@@ -31,6 +42,9 @@ appId: com.anonymous.ui
     commands:
       - runFlow:
           when:
-            visible: 'Set up Wi-Fi'
+            notVisible: 'Could not switch energy mode'
           commands:
-            - assertVisible: 'Set up Wi-Fi'
+            - assertNotVisible: 'Set up Wi-Fi'
+            - assertNotVisible: 'Scanning for nearby networks…'
+            - assertNotVisible: 'Switching to High energy…'
+            - assertNotVisible: 'Boot Wi-Fi policy'

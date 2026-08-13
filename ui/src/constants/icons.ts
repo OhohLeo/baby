@@ -14,6 +14,8 @@ export const ICON_MAP: Record<string, string> = {
   bluetooth_searching: 'bluetooth-connect',
   check: 'check',
   check_circle: 'check-circle',
+  // Connection-progress list: a step not reached yet.
+  circle_outline: 'circle-outline',
   close: 'close',
   link: 'link-variant',
   edit: 'pencil',
@@ -36,6 +38,11 @@ export const ICON_MAP: Record<string, string> = {
   // family already wired through `paperSettings.icon` in `app/_layout.tsx`.
   eye: 'eye-outline',
   eye_off: 'eye-off-outline',
+  // Connection-details rows (network / address / signal).
+  router: 'router-wireless',
+  lan: 'ip-network-outline',
+  label: 'tag-outline',
+  signal: 'signal',
   sleep: 'sleep',
   photo_camera: 'camera',
 };

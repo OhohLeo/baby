@@ -43,3 +43,7 @@ appId: com.anonymous.ui
       - assertVisible: 'Energy mode'
       - assertVisible: 'Low energy'
       - assertVisible: 'High energy'
+      # Idle Settings: the connection modal is a switch surface only, so it
+      # must not be on screen when nothing is switching.
+      - assertNotVisible: 'Switching to High energy…'
+      - assertNotVisible: 'Switching to Low energy…'

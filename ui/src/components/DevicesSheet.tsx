@@ -17,10 +17,8 @@ import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { createShadow } from '@/utils/shadow';
-import { deviceNeedsWifiProvisioning } from '@/utils/wifi-provisioning';
 import DevicesList from './DevicesList';
 import DevicesAdd from './DevicesAdd';
-import WifiSetup from './WifiSetup';
 
 type DevicesSheetProps = {
   visible: boolean;
@@ -59,9 +57,6 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
     setSelectedDevice(device);
     handleClose();
   };
-
-  // First BLE device that still needs Wi-Fi provisioning.
-  const provisioningDevice = devices.find(deviceNeedsWifiProvisioning);
 
   if (!visible) {
     return null;
@@ -121,13 +116,11 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
           >
+            {/* No Wi-Fi surface here: adding a device over Bluetooth must not
+                lead anywhere near Wi-Fi. Provisioning lives in Settings, under
+                the energy picker that is the only thing allowed to ask for it. */}
             {effectiveView === 'list' && (
-              <>
-                {provisioningDevice && (
-                  <WifiSetup device={provisioningDevice} onNotify={handleNotify} />
-                )}
-                <DevicesList onSelect={handleSelect} onNotify={handleNotify} />
-              </>
+              <DevicesList onSelect={handleSelect} onNotify={handleNotify} />
             )}
             {effectiveView === 'add' && <DevicesAdd onDone={handleBack} onNotify={handleNotify} />}
           </ScrollView>

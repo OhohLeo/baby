@@ -43,20 +43,31 @@ test.describe('Settings energy-mode switch (web, STA-only)', () => {
     await expect(highSegment(page)).toBeVisible();
     await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible({ timeout: 10000 });
     await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
+    // …and no Wi-Fi surface: pairing over Bluetooth never offers provisioning.
+    await expect(page.getByText('Set up Wi-Fi')).toHaveCount(0);
 
-    // Web is STA-only: selecting High must go straight to SWITCH:wifi — no
-    // hotspot consent dialog exists anywhere in this flow.
+    // Web is STA-only: selecting High must go straight to SWITCH:wifi — the
+    // hotspot route does not exist here, so neither does its retry.
+    //
+    // The modal's TRANSIENT progress states are deliberately not asserted on
+    // the happy path: the stub answers inside the same microtask chain as the
+    // write, so React batches the whole switch into one commit and the
+    // in-flight rows may never be painted at all. The failure journey below
+    // (and the hardware Maestro flow, where the radio takes real time) is
+    // where the step list is asserted. What must hold here is the OUTCOME.
     await highSegment(page).click();
-    await expect(page.getByText('Device hotspot failed')).toHaveCount(0);
 
     // Stub: SWITCHING:wifi → CONNECTED:STA → WIFI_READY → TRANSPORT:wifi_sta,
-    // and /status starts answering. The switch resolves into High: single
-    // Wi-Fi glyph, no Bluetooth glyph, picker settled (no switching row).
+    // and /status starts answering. The switch resolves into High, the modal
+    // closes itself, and Settings shows a single Wi-Fi glyph.
+    await expect(page.getByText('Switching to High energy…')).toHaveCount(0, { timeout: 20000 });
+    await expect(page.getByText('Joining the device hotspot')).toHaveCount(0);
     await expect(page.getByLabel('Wi-Fi Connected').first()).toBeVisible({ timeout: 20000 });
     await expect(page.getByLabel('Bluetooth Connected')).toHaveCount(0);
-    await expect(page.getByText('Switching to High energy…')).toHaveCount(0);
-    // In High the (Low-only) Wi-Fi provisioning card is gone.
+    // The automatic route worked, so the manual form was never needed.
     await expect(page.getByText('Set up Wi-Fi')).toHaveCount(0);
+    // The result of the connection now has its own read-only section.
+    await expect(page.getByText('IP address', { exact: true })).toBeVisible({ timeout: 10000 });
 
     // High → Low: POST /transport {"transport":"ble"} (stub answers 200
     // switching and kills the HTTP surface), then the BLE reconnect brings the
@@ -66,11 +77,11 @@ test.describe('Settings energy-mode switch (web, STA-only)', () => {
     await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
     await expect(page.getByText('Switching to Low energy…')).toHaveCount(0);
     await expect(page.getByText('Could not switch energy mode', { exact: false })).toHaveCount(0);
+    // …and the section flips to the Bluetooth side of the same readout.
+    await expect(page.getByText('Device name', { exact: true })).toBeVisible({ timeout: 10000 });
   });
 
-  test('SWITCH_FAILED:wifi surfaces an inline failure and the device stays Low', async ({
-    page,
-  }) => {
+  test('SWITCH_FAILED:wifi fails the modal in place and the device stays Low', async ({ page }) => {
     await installStub(page, { failSwitch: true });
     await addBleDeviceAndOpenSettings(page);
 
@@ -78,21 +89,25 @@ test.describe('Settings energy-mode switch (web, STA-only)', () => {
     await highSegment(page).click();
 
     // Device answers SWITCHING:wifi then SWITCH_FAILED:wifi (no stored creds).
-    // Web is STA-only ⇒ the failure is the INLINE error (never the Android
-    // retry-hotspot dialog), and the device stays Low: Bluetooth glyph, no
-    // Wi-Fi glyph, and the provisioning card still offered.
+    // The modal stays open on the row that broke; web is STA-only, so there is
+    // no hotspot retry, and the device stays Low behind it.
     await expect(
       page.getByText('Could not switch energy mode. The device kept its current mode.'),
     ).toBeVisible({ timeout: 20000 });
-    await expect(page.getByText('Device hotspot failed')).toHaveCount(0);
+    await expect(page.getByLabel('Retry hotspot')).toHaveCount(0);
     await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
     await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible();
 
-    // OK dismisses the failure and the picker is usable again (retry possible).
-    await page.getByLabel('OK', { exact: true }).click();
+    // A failed High switch is what puts the manual Wi-Fi form on screen — the
+    // automatic route is out of moves, so picking a network by hand is left.
+    await expect(page.getByText('Set up Wi-Fi')).toBeVisible({ timeout: 10000 });
+
+    // Cancel abandons the attempt entirely: modal gone, picker usable again.
+    await page.getByLabel('Cancel', { exact: true }).click();
     await expect(
       page.getByText('Could not switch energy mode. The device kept its current mode.'),
     ).toHaveCount(0);
+    await expect(page.getByText('Set up Wi-Fi')).toHaveCount(0);
     await expect(highSegment(page)).toBeVisible();
   });
 });

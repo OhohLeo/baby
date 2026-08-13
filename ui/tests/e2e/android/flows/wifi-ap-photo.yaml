@@ -26,10 +26,10 @@
 #   "Capture failed. …"       - photos.captureFailed, retried below: the button
 #                               enables on WIFI_READY but the phone may still be
 #                               associating, so a first capture can lose the race
-#   "Latest photo from baby"  - photos.previewLabel, the <Image> a11y label
-#   "Switch to High energy to view photos."
-#                             - photos.needsHighEnergy, the LOW-mode preview
-#                               copy; its ABSENCE proves the app is in High
+#   "Latest photo from baby"  - photos.previewLabel, the <Image> a11y label.
+#                               In LOW energy the preview card does not render
+#                               at all, so this label's presence is itself the
+#                               proof that the app is in High.
 #   "Waiting for the Wi-Fi connection…"
 #                             - photos.waitingForWifi, High-but-unreachable;
 #                               also asserted ABSENT (real ellipsis)
@@ -107,9 +107,8 @@ tags:
 
 # Preview: previewState 'photo' is the ONLY state that shows none of these, so
 # asserting their absence pins it by elimination. Each names a different failed
-# leg:
-#   needsHighEnergy -> the app thinks the device is still LOW energy (the mode
-#                      flip on proven reachability never happened)
+# leg. (Low energy needs no member here: it renders no preview card whatsoever,
+# so the "Latest photo from baby" assertion at the end already excludes it.)
 #   waitingForWifi  -> High but no reachable IP (AP join or health failed)
 #   captureFailed   -> POST /capture answered 409/503, or never answered inside
 #                      the HTTP budget (all three re-taps above included)
@@ -150,7 +149,6 @@ tags:
           notVisible: 'Loading photo…'
           timeout: 40000
 
-- assertNotVisible: 'Switch to High energy to view photos\.'
 - assertNotVisible: 'Waiting for the Wi-Fi connection…'
 - assertNotVisible: 'Capture failed\. Try again\.'
 - assertNotVisible: 'Could not load the photo\.'

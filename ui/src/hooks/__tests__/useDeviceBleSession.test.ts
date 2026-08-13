@@ -32,7 +32,6 @@ jest.mock('@/services/ble', () => {
     stopLogStreaming: jest.fn().mockResolvedValue(undefined),
     disconnect: jest.fn().mockResolvedValue(undefined),
     queryStatus: jest.fn().mockResolvedValue(undefined),
-    getPref: jest.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -75,7 +74,6 @@ type BleMock = {
   stopLogStreaming: jest.Mock;
   disconnect: jest.Mock;
   queryStatus: jest.Mock;
-  getPref: jest.Mock;
 };
 const bleMock = ble as unknown as BleMock;
 const networkBindingMock = networkBinding as unknown as { releaseLocalNetwork: jest.Mock };
@@ -171,7 +169,6 @@ beforeEach(() => {
   bleMock.stopLogStreaming.mockResolvedValue(undefined);
   bleMock.disconnect.mockResolvedValue(undefined);
   bleMock.queryStatus.mockResolvedValue(undefined);
-  bleMock.getPref.mockResolvedValue(undefined);
   mockSetLatestPhotoId.mockClear();
 });
 
@@ -186,7 +183,6 @@ describe('useDeviceBleSession — heartbeat', () => {
     expect(bleMock.subscribeDisconnect).toHaveBeenCalledWith('device-1', expect.any(Function));
     expect(bleMock.subscribeStatusTokens).toHaveBeenCalledWith('device-1', expect.any(Function));
     expect(bleMock.queryStatus).toHaveBeenCalledWith('device-1');
-    expect(bleMock.getPref).toHaveBeenCalledWith('device-1');
     expect(bleMock.writePing).not.toHaveBeenCalled();
 
     act(() => {
@@ -550,7 +546,7 @@ describe('useDeviceBleSession — expected BLE teardown (exclusive energy modes)
   // switch is in flight or High is already established — including the STA
   // path, where `currentTransport` never passes through `wifi_ap` at all.
   const highSwitching: Partial<Device> = {
-    energySwitch: { target: 'high', state: 'switching' },
+    energySwitch: { target: 'high', state: 'switching', step: 'bringUp' },
   };
 
   it.each([
@@ -585,7 +581,7 @@ describe('useDeviceBleSession — expected BLE teardown (exclusive energy modes)
     // drop is a real event again (here: a proven link ⇒ sleeping).
     const updateDevice = jest.fn();
     renderSession({
-      device: makeDevice({ energySwitch: { target: 'high', state: 'failed' } }),
+      device: makeDevice({ energySwitch: { target: 'high', state: 'failed', step: 'bringUp' } }),
       updateDevice,
     });
     proveLink();
@@ -600,7 +596,7 @@ describe('useDeviceBleSession — expected BLE teardown (exclusive energy modes)
     // drop during it is not the expected-teardown case.
     const updateDevice = jest.fn();
     renderSession({
-      device: makeDevice({ energySwitch: { target: 'low', state: 'switching' } }),
+      device: makeDevice({ energySwitch: { target: 'low', state: 'switching', step: 'bringUp' } }),
       updateDevice,
     });
     proveLink();
@@ -611,7 +607,7 @@ describe('useDeviceBleSession — expected BLE teardown (exclusive energy modes)
   });
 });
 
-describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
+describe('useDeviceBleSession — v2 TRANSPORT', () => {
   it('maps TRANSPORT:idle onto currentTransport + wifiState', () => {
     const updateDevice = jest.fn();
     renderSession({ device: makeDevice(), updateDevice });
@@ -639,7 +635,9 @@ describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
     });
   });
 
-  it('stores PREF:scan_first as provisioningStrategy', () => {
+  it('ignores the retired boot-policy token', () => {
+    // The app no longer has a say in the device's boot Wi-Fi policy; the
+    // firmware still owns one, so its token must be dropped, not crash.
     const updateDevice = jest.fn();
     renderSession({ device: makeDevice(), updateDevice });
 
@@ -647,9 +645,7 @@ describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
       emitStatusToken('PREF:scan_first')();
     });
 
-    expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      provisioningStrategy: 'scan_first',
-    });
+    expect(updateDevice).not.toHaveBeenCalled();
   });
 
   it('mirrors SWITCHING: / SWITCH_FAILED: tokens into energySwitch', () => {
@@ -663,14 +659,16 @@ describe('useDeviceBleSession — v2 TRANSPORT / PREF', () => {
       emitStatusToken('SWITCHING:wifi')();
     });
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      energySwitch: { target: 'high', state: 'switching' },
+      energySwitch: { target: 'high', state: 'switching', step: 'bringUp' },
     });
 
     act(() => {
       emitStatusToken('SWITCH_FAILED:wifi')();
     });
+    // …and a device-reported failure lands on the connection modal's failure
+    // surface exactly like an app-side one.
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      energySwitch: { target: 'high', state: 'failed' },
+      energySwitch: { target: 'high', state: 'failed', step: 'bringUp' },
     });
   });
 });

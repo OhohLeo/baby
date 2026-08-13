@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Device } from '@/types/device';
+import { Device, DevicePatch } from '@/types/device';
 import { normalizeDevice } from '@/utils/device-helpers';
 
 const STORAGE_KEY = '@devices';
@@ -70,14 +70,21 @@ export function useDevices() {
     setSelectedDevice((prev) => (prev?.id === deviceId ? null : prev));
   }, []);
 
-  const updateDevice = useCallback((deviceId: string, updates: Partial<Device>) => {
+  const updateDevice = useCallback((deviceId: string, updates: DevicePatch) => {
+    // Resolved against the CURRENT device inside each updater, which is the
+    // whole point of the functional form: a caller holding a stale snapshot
+    // (any async orchestration step) can decide based on what is true now.
+    const patchOf = (current: Device): Partial<Device> =>
+      typeof updates === 'function' ? updates(current) : updates;
     setDevices((prev) => {
-      const next = prev.map((d) => (d.id === deviceId ? normalizeDevice({ ...d, ...updates }) : d));
+      const next = prev.map((d) =>
+        d.id === deviceId ? normalizeDevice({ ...d, ...patchOf(d) }) : d,
+      );
       void persistDevices(next);
       return next;
     });
     setSelectedDevice((prev) =>
-      prev?.id === deviceId ? normalizeDevice({ ...prev, ...updates }) : prev,
+      prev?.id === deviceId ? normalizeDevice({ ...prev, ...patchOf(prev) }) : prev,
     );
   }, []);
 

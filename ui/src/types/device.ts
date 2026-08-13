@@ -8,8 +8,6 @@ export type Transport = 'bluetooth' | 'wifi';
  */
 export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 'idle';
 
-export type ProvisioningStrategy = 'rejoin_first' | 'scan_first';
-
 /**
  * Exclusive energy modes (feature: exclusive-energy-modes).
  * - `'low'` — BLE-only: capture + status notifications; no photo preview.
@@ -20,15 +18,34 @@ export type ProvisioningStrategy = 'rejoin_first' | 'scan_first';
 export type EnergyMode = 'low' | 'high';
 
 /**
- * In-flight or failed energy-mode switch. Cleared (set `undefined`) once the
- * target mode is confirmed. `state: 'failed'` drives the Settings failure
- * surface (Android hotspot dialog / inline error) — a failed switch is never
- * silent. Also doubles as the `expectingBleTeardown` flag: while
- * `{target:'high', state:'switching'}` the BLE central drop is EXPECTED.
+ * Which leg of a switch is running. The modal renders one row per step, so
+ * these are user-visible stages, not internal bookkeeping.
+ * - `'requesting'` — the command is being written (`SWITCH:wifi` / `START_AP` /
+ *   `CONNECT:` over BLE, or `POST /transport {"transport":"ble"}`).
+ * - `'bringUp'` — the device is raising its radio: awaiting `WIFI_READY:<ip>`,
+ *   or re-advertising after accepting a switch back to BLE.
+ * - `'joining'` — this phone is joining the device hotspot (`useSoftApJoin`).
+ * - `'verifying'` — proving the new link: `GET /health` + `/status`, the STA
+ *   confirm, or the bounded BLE reconnect.
+ * - `'scanning'` / `'selecting'` — the manual fallback only: `SCAN_WIFI` in
+ *   flight, then waiting for the user to pick a network and type a password.
  */
-export type EnergySwitch = { target: EnergyMode; state: 'switching' | 'failed' };
+export type EnergySwitchStep =
+  'requesting' | 'bringUp' | 'joining' | 'verifying' | 'scanning' | 'selecting';
 
-export type ConnectionPhase = 'idle' | 'detecting' | 'wifi' | 'done' | 'error';
+/**
+ * In-flight or failed energy-mode switch. Cleared (set `undefined`) once the
+ * target mode is confirmed. Its presence is what opens the connection modal,
+ * and `step` is what the modal's progress list reads; `state: 'failed'` turns
+ * that list into the failure surface — a failed switch is never silent. Also
+ * doubles as the `expectingBleTeardown` flag: while `{target:'high',
+ * state:'switching'}` the BLE central drop is EXPECTED.
+ */
+export type EnergySwitch = {
+  target: EnergyMode;
+  state: 'switching' | 'failed';
+  step: EnergySwitchStep;
+};
 
 /** In-app SoftAP join progress — see `Device.apJoinState`. */
 export type ApJoinState = 'joining' | 'joined' | 'rejoining' | 'manual' | 'unsupported';
@@ -55,11 +72,10 @@ export interface Device {
   paired: boolean;
   /**
    * Device-side radio transport from `TRANSPORT:<kind>` / HTTP `current_transport`.
-   * Used to gate WifiSetup on Settings (show only when `'idle'`).
+   * Distinguishes the two Wi-Fi shapes (`wifi_ap` is the device hotspot) for the
+   * connection-details section and the SoftAP join.
    */
   currentTransport?: DeviceTransport;
-  /** NVS-backed boot provisioning policy (from PREF: / HTTP). */
-  provisioningStrategy?: ProvisioningStrategy;
   /**
    * Exclusive energy mode. Always populated by `normalizeDevice` (defaults:
    * Wi-Fi-added devices are `'high'` from the start — and can never go
@@ -86,30 +102,35 @@ export interface Device {
   btRssi?: string;
   ip?: string;
   /**
+   * Network the device is associated with, for the connection-details section.
+   * Known only when the app itself put it there (the manual Wi-Fi form) or read
+   * it back from `GET /status`; a device adopted on boot may have none, and the
+   * row is omitted rather than guessed. The SoftAP case does not use this — its
+   * SSID is the fixed `SOFTAP_SSID` constant.
+   */
+  ssid?: string;
+  /**
    * True while an HTTP call to this device is in a post-timeout retry.
    * Drives the green loading spinner beside the Wi-Fi glyph.
    */
   httpRetrying?: boolean;
 }
 
-export interface LinkState {
-  deviceId: string | null;
-  phase: ConnectionPhase;
-  error?: string;
-}
+/**
+ * A patch for `updateDevice`. The FUNCTIONAL form exists for updates that must
+ * not clobber concurrent state — notably switch-progress writes, which race
+ * against the device's own `SWITCH_FAILED:` notify and must never revive a
+ * switch it has already failed.
+ */
+export type DevicePatch = Partial<Device> | ((current: Device) => Partial<Device>);
 
 export interface DeviceStatus {
   mode: 'STA' | 'AP' | 'HOTSPOT' | 'IDLE';
   current_transport: DeviceTransport | 'ethernet_reserved';
-  provisioning_strategy: ProvisioningStrategy;
   ip?: string;
   ssid?: string;
   rssi?: number;
   storage_free: number;
-}
-
-export interface DevicePrefs {
-  provisioning_strategy: ProvisioningStrategy;
 }
 
 export interface UploadResult {

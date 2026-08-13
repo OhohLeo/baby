@@ -41,10 +41,6 @@ export const BLE_COMMANDS = {
   SLEEP: 'SLEEP',
   /** Non-mutating transport query → `TRANSPORT:<kind>` notify (v2). */
   STATUS: 'STATUS',
-  /** Read NVS provisioning_strategy → `PREF:<value>` (v2). */
-  GET_PREF: 'GET_PREF',
-  /** Write provisioning_strategy → `PREF:<value>` echo (v2). */
-  SET_PREF: (value: string) => `SET_PREF:${value}`,
   /**
    * Bare capture opcode — no argument. A trailing argument is malformed and
    * silently ignored by the device (feature.md §2).
@@ -105,11 +101,6 @@ export const BLE_PAYLOAD_TOKENS = {
    */
   TRANSPORT: 'TRANSPORT',
   /**
-   * `PREF:<value>` — reply to GET_PREF / echo for SET_PREF (v2).
-   * value ∈ rejoin_first | scan_first.
-   */
-  PREF: 'PREF',
-  /**
    * `PHOTO:<id>` — a photo was captured and durably stored. Split on the
    * first `:` only; the tail is the decimal identifier.
    */
@@ -135,7 +126,7 @@ export const BLE_PAYLOAD_TOKENS = {
  * `cfg::WIFI_CONNECT_TIMEOUT_MS` (60 s — Arduino-ESP32
  * `waitForConnectResult` default) plus BLE notify slack; a `setTimeout` on
  * this value is treated as failure if no `WIFI_READY:` / `WIFI_FAILED`
- * arrives. See `WifiSetup.tsx`.
+ * arrives. See `WifiManualForm.tsx`.
  */
 export const WIFI_CONNECT_TIMEOUT_MS = 70_000;
 
@@ -272,8 +263,8 @@ export const BLE_HEARTBEAT_INTERVAL_MS = 30_000;
  * while someone is actively looking at the app, and exactly why polling stops
  * the moment the app backgrounds — a poll that never stopped would keep the
  * AP (and its power draw) alive forever, defeating the idle timeout entirely.
- * 20 s is short enough that `current_transport` / `provisioning_strategy`
- * stay reasonably fresh for the Photos screen, and long enough (8x margin)
+ * 20 s is short enough that `current_transport` stays reasonably fresh for
+ * the Photos screen, and long enough (8x margin)
  * that it reads as "occasional traffic", not a keep-alive hack.
  */
 export const SOFTAP_STATUS_POLL_INTERVAL_MS = 20_000;

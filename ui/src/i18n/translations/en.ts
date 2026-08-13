@@ -3,6 +3,7 @@ const en = {
     welcome: 'Welcome',
     ok: 'OK',
     cancel: 'Cancel',
+    close: 'Close',
     connect: 'Connect',
     disconnect: 'Disconnect',
     delete: 'Delete',
@@ -86,8 +87,9 @@ const en = {
     viewLabel: 'Log view for {{name}}',
   },
   wifi: {
+    // Heading of the manual fallback form INSIDE the connection modal — it is
+    // no longer a Settings section of its own.
     setUp: 'Set up Wi-Fi',
-    setUpHint: 'Choose a network for this device, or use the device hotspot as a fallback.',
     connected: 'Connected',
     connectedWithIp: 'Connected · {{name}} · {{ip}}',
     reachabilityFailed: 'Wi-Fi up but unreachable · {{name}} · {{ip}}',
@@ -123,13 +125,6 @@ const en = {
       'Join the device hotspot on your phone, then return here. SSID and password shown below.',
     hotspotReachabilityHint:
       'The device IP (192.168.4.1) is only reachable after you join the baby hotspot — ping from another network will fail.',
-    provisioningStrategy: 'Boot Wi-Fi policy',
-    provisioningStrategyHint:
-      'Choose what the device does on boot: rejoin the last network, or scan first.',
-    rejoinFirst: 'Rejoin first',
-    scanFirst: 'Scan first',
-    // Exclusive energy modes: provisioning IS a switch to High on success.
-    switchesToHigh: 'Setting up Wi-Fi switches the device to High energy.',
   },
   devicesSheet: {
     title: 'Devices',
@@ -155,15 +150,31 @@ const en = {
     blePrefix: 'BLE',
     httpSuffix: 'HTTP',
   },
+  // One row per `EnergySwitchStep` in the connection modal. The request,
+  // bring-up and verify legs read differently in each direction, so they carry
+  // a High / Low variant; joining and the manual fallback exist in one
+  // direction only.
   connectSteps: {
-    detecting: 'Detecting equipment',
-    detectingSub: 'Searching over Bluetooth',
-    wifiLink: 'Linking over Wi-Fi',
-    wifiLinkSub: 'Bluetooth triggers the Wi-Fi link',
-    wifiDirect: 'Connecting over Wi-Fi',
-    wifiDirectSub: 'Direct Wi-Fi link',
-    done: 'Connected',
-    doneSub: 'Equipment ready',
+    requestingHigh: 'Asking the device to switch',
+    requestingHighSub: 'Sending the request over Bluetooth',
+    requestingLow: 'Asking the device to switch',
+    requestingLowSub: 'Sending the request over Wi-Fi',
+    bringUpHigh: 'Starting Wi-Fi on the device',
+    bringUpHighSub: 'Bluetooth shuts down as Wi-Fi comes up',
+    bringUpLow: 'Restarting Bluetooth on the device',
+    bringUpLowSub: 'Waiting for the device to advertise again',
+    joining: 'Joining the device hotspot',
+    joiningSub: 'Connecting this phone to the device network',
+    verifyingHigh: 'Checking the connection',
+    verifyingHighSub: 'Confirming the device answers over Wi-Fi',
+    verifyingLow: 'Reconnecting over Bluetooth',
+    verifyingLowSub: 'Pairing with the device again',
+    scanning: 'Looking for networks',
+    scanningSub: 'The device is scanning nearby Wi-Fi',
+    selecting: 'Choose a network',
+    selectingSub: 'Pick a network and enter its password',
+    doneHigh: 'Connected over Wi-Fi',
+    doneLow: 'Connected over Bluetooth',
   },
   permissions: {
     message: 'Bluetooth and location permissions are required to discover and connect to devices.',
@@ -202,14 +213,13 @@ const en = {
     empty: 'No photo yet. Capture one to preview it here.',
     // Exclusive energy modes: in Low the photo screen captures over BLE and
     // viewing needs a mode switch — this replaces the old `needsWifi` copy.
-    needsHighEnergy: 'Switch to High energy to view photos.',
     // High energy but the HTTP surface is not reachable yet (hotspot join /
     // STA confirm still in flight).
     waitingForWifi: 'Waiting for the Wi-Fi connection…',
     needsBle: 'Connect over Bluetooth to capture.',
     // Manual SoftAP fallback banner — shown when `useSoftApJoin` gave up on the
     // automatic join (declined/unsupported/out of retries) while this screen,
-    // unlike `WifiSetup`, stays mounted after `TRANSPORT:wifi_ap` lands. Detail
+    // unlike the connection modal, stays mounted after `TRANSPORT:wifi_ap` lands. Detail
     // copy + credentials + retry re-use the `wifi.*` strings verbatim.
     hotspotJoinTitle: 'Photo preview needs the device hotspot',
     previewLabel: 'Latest photo from {{name}}',
@@ -224,6 +234,7 @@ export type TranslationDictionary = {
     welcome: string;
     ok: string;
     cancel: string;
+    close: string;
     connect: string;
     disconnect: string;
     delete: string;
@@ -301,7 +312,6 @@ export type TranslationDictionary = {
   };
   wifi: {
     setUp: string;
-    setUpHint: string;
     connected: string;
     ipAddress: string;
     credentials: string;
@@ -326,11 +336,6 @@ export type TranslationDictionary = {
     hotspotReachabilityHint: string;
     connectedWithIp: string;
     reachabilityFailed: string;
-    provisioningStrategy: string;
-    provisioningStrategyHint: string;
-    rejoinFirst: string;
-    scanFirst: string;
-    switchesToHigh: string;
   };
   devicesSheet: {
     title: string;
@@ -355,14 +360,26 @@ export type TranslationDictionary = {
     httpSuffix: string;
   };
   connectSteps: {
-    detecting: string;
-    detectingSub: string;
-    wifiLink: string;
-    wifiLinkSub: string;
-    wifiDirect: string;
-    wifiDirectSub: string;
-    done: string;
-    doneSub: string;
+    requestingHigh: string;
+    requestingHighSub: string;
+    requestingLow: string;
+    requestingLowSub: string;
+    bringUpHigh: string;
+    bringUpHighSub: string;
+    bringUpLow: string;
+    bringUpLowSub: string;
+    joining: string;
+    joiningSub: string;
+    verifyingHigh: string;
+    verifyingHighSub: string;
+    verifyingLow: string;
+    verifyingLowSub: string;
+    scanning: string;
+    scanningSub: string;
+    selecting: string;
+    selectingSub: string;
+    doneHigh: string;
+    doneLow: string;
   };
   permissions: {
     message: string;
@@ -398,7 +415,6 @@ export type TranslationDictionary = {
     loadFailed: string;
     retry: string;
     empty: string;
-    needsHighEnergy: string;
     waitingForWifi: string;
     needsBle: string;
     hotspotJoinTitle: string;

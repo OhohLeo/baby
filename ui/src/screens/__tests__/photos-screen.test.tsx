@@ -210,7 +210,7 @@ describe('PhotosScreen', () => {
       expect(screen.getByText('photos.capturing')).toBeTruthy();
 
       // Same device, brand-new object identity — exactly what updateDevice does.
-      mockPanelDevice = { ...mockBaseDevice, provisioningStrategy: 'scan_first' };
+      mockPanelDevice = { ...mockBaseDevice, ssid: 'home-net' };
       await act(async () => {
         rerender(<PhotosScreen />);
       });
@@ -238,16 +238,6 @@ describe('PhotosScreen', () => {
       expect(screen.getByLabelText('photos.capture')).toBeTruthy();
     });
 
-    it('a known photo id points at the mode switch — viewing structurally needs High', () => {
-      // Whatever the Wi-Fi fields say (this Low device even has an ip and a
-      // green wifiState), Low ⇒ no preview: the copy names the fix (switch to
-      // High), never vague Wi-Fi advice.
-      mockLatestByDeviceId['device-1'] = 42;
-      render(<PhotosScreen />);
-      expect(screen.getByText('photos.needsHighEnergy')).toBeTruthy();
-      expect(screen.queryByText('photos.waitingForWifi')).toBeNull();
-    });
-
     it('shows needsBle as the capture hint when BLE is down', () => {
       mockPanelDevice = { ...mockBaseDevice, btState: 'disconnected' };
       render(<PhotosScreen />);
@@ -255,9 +245,30 @@ describe('PhotosScreen', () => {
       expect(screen.getByText('photos.needsBle')).toBeTruthy();
     });
 
-    it('shows empty when no identifier is known', () => {
+    it('renders the capture button and NOTHING from the preview card', () => {
+      // Low can capture and nothing else, so the screen is that one action —
+      // no preview card standing there explaining what Low cannot do. Whatever
+      // the Wi-Fi fields say (this Low device even has an ip and a green
+      // wifiState), and whether or not a photo id is known.
+      mockLatestByDeviceId['device-1'] = 42;
       render(<PhotosScreen />);
-      expect(screen.getByText('photos.empty')).toBeTruthy();
+      expect(screen.getByLabelText('photos.capture')).toBeTruthy();
+      for (const key of [
+        'photos.empty',
+        'photos.waitingForWifi',
+        'photos.loading',
+        'photos.loadFailed',
+        'photos.retry',
+      ]) {
+        expect(screen.queryByText(key)).toBeNull();
+      }
+      expect(screen.queryByLabelText('photos.previewLabel')).toBeNull();
+    });
+
+    it('shows no preview card either when no photo id is known', () => {
+      render(<PhotosScreen />);
+      expect(screen.getByLabelText('photos.capture')).toBeTruthy();
+      expect(screen.queryByText('photos.empty')).toBeNull();
     });
   });
 
@@ -363,7 +374,6 @@ describe('PhotosScreen', () => {
 
       // Twice on purpose: once as the preview state, once as the capture hint.
       expect(screen.getAllByText('photos.waitingForWifi').length).toBeGreaterThan(0);
-      expect(screen.queryByText('photos.needsHighEnergy')).toBeNull();
     });
 
     it('shows the transient re-join state instead of waitingForWifi', () => {
@@ -378,13 +388,16 @@ describe('PhotosScreen', () => {
       });
       render(<PhotosScreen />);
       expect(screen.getByText('wifi.rejoiningHotspot')).toBeTruthy();
-      expect(screen.queryByText('photos.needsHighEnergy')).toBeNull();
+      // Exactly one occurrence — the capture hint. The preview card shows the
+      // re-join notice INSTEAD of the waiting copy (which would read as
+      // "nothing is happening"), so the second occurrence is what is missing.
+      expect(screen.getAllByText('photos.waitingForWifi')).toHaveLength(1);
     });
   });
 
   describe('SoftAP manual-fallback banner', () => {
     // `useSoftApJoin` is mounted at AppShell level (`DeviceBleSession`), not from
-    // `WifiSetup`, which unmounts the instant the user leaves Settings for
+    // the connection modal, which unmounts the instant the user leaves Settings for
     // Photos. This banner is what makes 'manual'/'unsupported' reachable again
     // once the user is on the Photos screen.
     it.each(['manual', 'unsupported'] as const)(

@@ -37,6 +37,12 @@ jest.mock('react-native', () => ({
   StyleSheet: { create: <T>(s: T): T => s, flatten: <T>(s: T): T => s },
   Pressable: 'Pressable',
   Text: 'Text',
+  // Host component: the component under test gates on `visible` itself and
+  // returns null when closed, so the stub can render its children plainly.
+  Modal: 'Modal',
+  // Host component so `fireEvent.changeText` works — the Paper mocks in the
+  // component suites render their TextInput through this.
+  TextInput: 'TextInput',
   Image: 'Image',
   ActivityIndicator: 'ActivityIndicator',
   Linking: { openSettings: jest.fn(), openURL: jest.fn() },

@@ -81,7 +81,7 @@ export function emitAppState(next: string): void {
 }
 
 /**
- * Shared across `WifiSetup` and `PhotosScreen` tests — both mount the manual
+ * Shared across the `ConnectionModal` and `PhotosScreen` tests — both mount the manual
  * SoftAP fallback and both need to assert a retry tap reaches
  * `requestSoftApRejoin`. A module-scope `jest.fn()`, not one created inside the
  * mock factory: babel-plugin-jest-hoist hoists the factory above every
@@ -98,7 +98,7 @@ export const useSoftApJoinMock = () => ({
 /**
  * Asserts the manual SoftAP fallback (`SoftApManualFallback`) rendered: the
  * decline/instructions copy, the literal credentials, and the retry control.
- * Shared so `WifiSetup` and `PhotosScreen` tests do not re-list the same six
+ * Shared so the `ConnectionModal` and `PhotosScreen` tests do not re-list the same six
  * assertions for the same shared component.
  */
 export function expectSoftApManualFallback(): void {

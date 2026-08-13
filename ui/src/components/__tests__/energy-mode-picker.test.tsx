@@ -13,12 +13,6 @@ jest.mock('@/services/transport-switch', () => ({
   switchToLow: (...args: unknown[]) => mockSwitchToLow(...args),
 }));
 
-const mockIsJoinSupported = jest.fn(() => true);
-jest.mock('@/services/network-binding', () => ({
-  __esModule: true,
-  isLocalNetworkJoinSupported: () => mockIsJoinSupported(),
-}));
-
 // Shared stubs — see `@/__tests__/test-support` for why they are not inline.
 // require(), not import: babel-plugin-jest-hoist moves jest.mock() above every
 // import in the file, so a factory may only reference `mock*`-prefixed
@@ -81,21 +75,7 @@ jest.mock('react-native-paper', () => {
       ))}
     </ReactNative.View>
   );
-  const Portal = ({ children }: { children: React.ReactNode }) => (
-    <ReactNative.View>{children}</ReactNative.View>
-  );
-  const Dialog = ({ visible, children }: { visible: boolean; children: React.ReactNode }) =>
-    visible ? <ReactNative.View>{children}</ReactNative.View> : null;
-  const DialogTitle = ({ children }: { children: React.ReactNode }) => (
-    <ReactNative.Text>{children}</ReactNative.Text>
-  );
-  const DialogSection = ({ children }: { children: React.ReactNode }) => (
-    <ReactNative.View>{children}</ReactNative.View>
-  );
-  Dialog.Title = DialogTitle;
-  Dialog.Content = DialogSection;
-  Dialog.Actions = DialogSection;
-  return { Text: ReactNative.Text, Button, SegmentedButtons, Portal, Dialog };
+  return { Text: ReactNative.Text, Button, SegmentedButtons };
 });
 
 /** Low-energy BLE device (the migration default — no explicit energyMode). */
@@ -116,7 +96,6 @@ function makeHighDevice(overrides: Partial<Device> = {}): Device {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockIsJoinSupported.mockReturnValue(true);
 });
 
 describe('EnergyModePicker — rendering', () => {
@@ -137,16 +116,16 @@ describe('EnergyModePicker — rendering', () => {
 });
 
 describe('EnergyModePicker — dispatch', () => {
-  it('selecting High dispatches switchToHigh with the platform hotspot preference', () => {
+  it('selecting High dispatches switchToHigh', () => {
     const device = makeLowDevice();
     render(<EnergyModePicker device={device} />);
 
     fireEvent.press(screen.getByLabelText('settings.energyHigh'));
 
-    expect(mockSwitchToHigh).toHaveBeenCalledWith(device, {
-      updateDevice: mockUpdateDevice,
-      preferHotspot: true,
-    });
+    // No `preferHotspot` — the picker is not where the route is chosen. The
+    // orchestration defaults to the platform capability, and the connection
+    // modal is what offers the alternative after a failure.
+    expect(mockSwitchToHigh).toHaveBeenCalledWith(device, { updateDevice: mockUpdateDevice });
     expect(mockSwitchToLow).not.toHaveBeenCalled();
   });
 
@@ -160,7 +139,7 @@ describe('EnergyModePicker — dispatch', () => {
     expect(mockSwitchToHigh).not.toHaveBeenCalled();
   });
 
-  it('re-selecting the current mode is a no-op', () => {
+  it('re-selecting the current mode never dispatches a switch', () => {
     render(<EnergyModePicker device={makeLowDevice()} />);
 
     fireEvent.press(screen.getByLabelText('settings.energyLow'));
@@ -172,14 +151,16 @@ describe('EnergyModePicker — dispatch', () => {
 
 describe('EnergyModePicker — in-flight switch', () => {
   const switchingDevice = () =>
-    makeLowDevice({ energySwitch: { target: 'high', state: 'switching' } });
+    makeLowDevice({ energySwitch: { target: 'high', state: 'switching', step: 'bringUp' } });
 
-  it('optimistically shows the TARGET mode with the switching row', () => {
+  it('optimistically shows the TARGET mode, and narrates nothing itself', () => {
     render(<EnergyModePicker device={switchingDevice()} />);
 
     // Still a Low device, but the picker must not snap back mid-flight.
     expect(screen.getByText('selected:high')).toBeTruthy();
-    expect(screen.getByText('settings.energySwitchingHigh')).toBeTruthy();
+    // The progress copy belongs to the connection modal now — Settings used to
+    // narrate the same transition in three places at once.
+    expect(screen.queryByText('settings.energySwitchingHigh')).toBeNull();
   });
 
   it('disables both segments while switching — the re-entrancy guard', () => {
@@ -192,13 +173,15 @@ describe('EnergyModePicker — in-flight switch', () => {
     expect(mockSwitchToLow).not.toHaveBeenCalled();
   });
 
-  it('labels a Low-bound switch with the Low copy', () => {
+  it('shows the Low target optimistically for a Low-bound switch', () => {
     render(
       <EnergyModePicker
-        device={makeHighDevice({ energySwitch: { target: 'low', state: 'switching' } })}
+        device={makeHighDevice({
+          energySwitch: { target: 'low', state: 'switching', step: 'requesting' },
+        })}
       />,
     );
-    expect(screen.getByText('settings.energySwitchingLow')).toBeTruthy();
+    expect(screen.getByText('selected:low')).toBeTruthy();
   });
 });
 
@@ -228,74 +211,5 @@ describe('EnergyModePicker — unreachable device (canEdit gate)', () => {
     fireEvent.press(screen.getByLabelText('settings.energyHigh'));
 
     expect(mockSwitchToHigh).not.toHaveBeenCalled();
-  });
-});
-
-describe('EnergyModePicker — failed switch surfaces', () => {
-  const failedHigh = () => makeLowDevice({ energySwitch: { target: 'high', state: 'failed' } });
-
-  it('a failed High switch on a hotspot-capable platform opens the dialog', () => {
-    render(<EnergyModePicker device={failedHigh()} />);
-
-    expect(screen.getByText('settings.hotspotFailedTitle')).toBeTruthy();
-    expect(screen.getByText('settings.hotspotFailedBody')).toBeTruthy();
-    // The dialog replaces the inline error, not doubles it.
-    expect(screen.queryByText('settings.energySwitchFailed')).toBeNull();
-  });
-
-  it('dialog: Cancel clears the failure marker', () => {
-    const device = failedHigh();
-    render(<EnergyModePicker device={device} />);
-
-    fireEvent.press(screen.getByLabelText('common.cancel'));
-
-    expect(mockUpdateDevice).toHaveBeenCalledWith('device-1', { energySwitch: undefined });
-    expect(mockSwitchToHigh).not.toHaveBeenCalled();
-  });
-
-  it('dialog: Use home Wi-Fi retries over STA', () => {
-    const device = failedHigh();
-    render(<EnergyModePicker device={device} />);
-
-    fireEvent.press(screen.getByLabelText('settings.useHomeWifi'));
-
-    expect(mockSwitchToHigh).toHaveBeenCalledWith(device, {
-      updateDevice: mockUpdateDevice,
-      preferHotspot: false,
-    });
-  });
-
-  it('dialog: Retry hotspot retries the SoftAP path', () => {
-    const device = failedHigh();
-    render(<EnergyModePicker device={device} />);
-
-    fireEvent.press(screen.getByLabelText('settings.retryHotspot'));
-
-    expect(mockSwitchToHigh).toHaveBeenCalledWith(device, {
-      updateDevice: mockUpdateDevice,
-      preferHotspot: true,
-    });
-  });
-
-  it('a failed High switch on an STA-only platform is an inline error, not the dialog', () => {
-    mockIsJoinSupported.mockReturnValue(false);
-    render(<EnergyModePicker device={failedHigh()} />);
-
-    expect(screen.getByText('settings.energySwitchFailed')).toBeTruthy();
-    expect(screen.queryByText('settings.hotspotFailedTitle')).toBeNull();
-  });
-
-  it('a failed Low switch is an inline error with an OK dismiss', () => {
-    render(
-      <EnergyModePicker
-        device={makeHighDevice({ energySwitch: { target: 'low', state: 'failed' } })}
-      />,
-    );
-
-    expect(screen.getByText('settings.energySwitchFailed')).toBeTruthy();
-    expect(screen.queryByText('settings.hotspotFailedTitle')).toBeNull();
-
-    fireEvent.press(screen.getByLabelText('common.ok'));
-    expect(mockUpdateDevice).toHaveBeenCalledWith('device-1', { energySwitch: undefined });
   });
 });

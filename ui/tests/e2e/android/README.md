@@ -183,7 +183,7 @@ This requires **Android 13+ (API 33)**. When running Maestro directly (not via
 | `device-connectivity.yaml` | Devices sheet, Wi-Fi tab, manual HTTP entry |
 | `bluetooth-permission.yaml` | Permission banner asks for Bluetooth + location |
 | `i18n-locale-switching.yaml` | Language switching en → fr → en |
-| `settings-wifi-provisioning.yaml` | Settings shows the "Set up Wi-Fi" section |
+| `settings-wifi-provisioning.yaml` | Settings offers no Wi-Fi surface of its own — provisioning lives in the connection modal, behind a failed High switch |
 | `wifi-ap-journey.yaml` | *(tag `wifi-ap`)* the whole SoftAP journey; composes establish + photo via `runFlow` |
 | `wifi-ap-establish.yaml` | *(tag `wifi-ap`)* BLE connect → SoftAP → consent dialog → device IP |
 | `wifi-ap-dialog.yaml` | *(tag `wifi-ap`)* conditional taps on the platform local-network consent dialog; `runFlow`-ed from *inside* establish, because the dialog pops while establish is still polling for the IP |

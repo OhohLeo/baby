@@ -1,10 +1,10 @@
 import { BLE_PAYLOAD_TOKENS } from '@/constants/ble';
-import type { Device, DeviceTransport, EnergyMode, ProvisioningStrategy } from '@/types/device';
+import type { Device, DeviceTransport, EnergyMode, EnergySwitchStep } from '@/types/device';
 import { applyDeviceTransport, isWifiTransport } from '@/utils/device-transport';
 
 /**
  * Device-side Wi-Fi association (`WIFI_READY:<ip>`).
- * - STA: also latches `currentTransport` so WifiSetup can unmount.
+ * - STA: also latches `currentTransport` so the manual Wi-Fi form can unmount.
  * - SoftAP: omit transport (`omitTransport`) so SoftAP credentials stay mounted
  *   until host health succeeds (or the session ends).
  *
@@ -34,7 +34,7 @@ export function wifiReachabilityErrorUpdate(): Partial<Device> {
   return { wifiState: 'error', httpRetrying: false };
 }
 
-/** Clear SoftAP/STA paint so WifiSetup stays mounted (association failed). */
+/** Clear SoftAP/STA paint after a failed association. */
 export function clearedProvisionedState(): Partial<Device> {
   return {
     ip: undefined,
@@ -52,7 +52,7 @@ export function clearedProvisionedState(): Partial<Device> {
  * and restored BLE advertising. Move the device off `wifi_ap` toward `'ble'`
  * so `useSoftApJoin` releases the binding (its cleanup fires once
  * `currentTransport` leaves `'wifi_ap'`) and `useDeviceBleSession` /
- * `deviceNeedsWifiProvisioning` treat it like any other BLE-only device again,
+ * `canProvisionWifi` treat it like any other BLE-only device again,
  * instead of leaving the UI pointed at a `'manual join'` banner for an AP that
  * can never be joined again.
  */
@@ -90,14 +90,23 @@ export function energyModeHighUpdate(): Partial<Device> {
  * A failed energy switch, as a named patch. Every failure path goes through
  * this one factory (`transport-switch`'s orchestration AND `useSoftApJoin`'s
  * lost-AP / health-failure paths) so "how a failure is recorded" has a single
- * definition — the marker is what drives the Settings dialog / inline error.
+ * definition — the marker is what turns the connection modal's progress list
+ * into its failure surface, with `step` naming the row that broke.
+ *
+ * The modal stays open on a failed switch to High and offers the remaining
+ * routes there (retry the hotspot, or pick a network by hand), so no separate
+ * "provisioning was requested" flag is needed: the failure marker itself is
+ * the request that has not been satisfied yet.
  */
-export function energySwitchFailedUpdate(target: EnergyMode): Partial<Device> {
-  return { energySwitch: { target, state: 'failed' } };
+export function energySwitchFailedUpdate(
+  target: EnergyMode,
+  step: EnergySwitchStep,
+): Partial<Device> {
+  return { energySwitch: { target, state: 'failed', step } };
 }
 
 /**
- * Hooks for `fetchHealth` / `fetchStatus` / `putPrefs` so ConnectionIcons can
+ * Hooks for `fetchHealth` / `fetchStatus` so ConnectionIcons can
  * show a green spinner beside Wi-Fi while timeout retries are in flight.
  */
 export function httpRetryDeviceHooks(
@@ -113,14 +122,18 @@ export function httpRetryDeviceHooks(
 /**
  * Merge HTTP /status into Device. Caller already passed health — restore a
  * green glyph if a prior reachability error left wifiState at `'error'`.
+ *
+ * `ssid` is adopted when the device reports one: it is the only source for the
+ * network row of a device the app did not itself provision (adopted on boot).
  */
 export function statusSyncUpdate(status: {
-  provisioning_strategy: ProvisioningStrategy;
   current_transport: DeviceTransport | 'ethernet_reserved';
+  ssid?: string;
 }): Partial<Device> {
-  const updates: Partial<Device> = {
-    provisioningStrategy: status.provisioning_strategy,
-  };
+  const updates: Partial<Device> = {};
+  if (status.ssid) {
+    updates.ssid = status.ssid;
+  }
   const mapped = applyDeviceTransport(status.current_transport);
   if (mapped) {
     Object.assign(updates, mapped);
@@ -143,7 +156,7 @@ export function statusSyncUpdate(status: {
  */
 export function adoptedAsHighUpdate(status: {
   ip?: string;
-  provisioning_strategy: ProvisioningStrategy;
+  ssid?: string;
   current_transport: DeviceTransport | 'ethernet_reserved';
 }): Partial<Device> {
   return {
@@ -155,19 +168,19 @@ export function adoptedAsHighUpdate(status: {
 }
 
 /**
- * Show WifiSetup while BLE is up and the device is not on Wi-Fi. SoftAP may
+ * Can the manual Wi-Fi fallback still be driven for this device?
+ *
+ * Wi-Fi belongs to High energy alone, and pairing over BLE must never scan or
+ * join anything on its own — so this is asked ONLY from inside the connection
+ * modal, which a failed switch to High is what opens. It is a reachability
+ * guard, not a trigger: provisioning is written over the live BLE link, and a
+ * device already on Wi-Fi has nothing to provision. `'ble'` counts the same as
+ * `'idle'` — both mean there is no Wi-Fi to speak of. SoftAP mid-flow may
  * already have a green/red glyph + IP with transport still idle until host
  * health succeeds.
- *
- * `'ble'` counts the same as `'idle'`: both mean there is no Wi-Fi to speak of,
- * and a device sitting on a live BLE link is precisely the one the user needs
- * to be able to (re-)provision.
  */
-export function deviceNeedsWifiProvisioning(device: Device): boolean {
+export function canProvisionWifi(device: Device): boolean {
   const transport = device.currentTransport ?? 'idle';
-  // Keyed on energy mode, not the legacy `transport` axis: only a Low-energy
-  // device with a live BLE link can be provisioned (High is HTTP-only and
-  // already on Wi-Fi by definition; provisioning itself switches to High).
   return (
     device.energyMode !== 'high' &&
     device.btState === 'connected' &&
@@ -187,21 +200,13 @@ function energyTargetOf(kind: string): 'low' | 'high' | null {
 }
 
 /**
- * Map a BLE Status token (`TRANSPORT:` / `PREF:` / `SWITCHING:` /
+ * Map a BLE Status token (`TRANSPORT:` / `SWITCHING:` /
  * `SWITCH_FAILED:`) onto Device field updates.
  */
 export function applyBleV2StatusToken(token: string): Partial<Device> | null {
   const transportPrefix = `${BLE_PAYLOAD_TOKENS.TRANSPORT}:`;
   if (token.startsWith(transportPrefix)) {
     return applyDeviceTransport(token.slice(transportPrefix.length));
-  }
-  const prefPrefix = `${BLE_PAYLOAD_TOKENS.PREF}:`;
-  if (token.startsWith(prefPrefix)) {
-    const value = token.slice(prefPrefix.length);
-    if (value === 'rejoin_first' || value === 'scan_first') {
-      return { provisioningStrategy: value };
-    }
-    return null;
   }
   // Energy-mode switch progress (exclusive-energy-modes). `SWITCHING:<kind>`
   // mirrors the in-flight state (blinking target glyph, disabled picker);
@@ -210,12 +215,17 @@ export function applyBleV2StatusToken(token: string): Partial<Device> | null {
   const switchFailedPrefix = `${BLE_PAYLOAD_TOKENS.SWITCH_FAILED}:`;
   if (token.startsWith(switchFailedPrefix)) {
     const target = energyTargetOf(token.slice(switchFailedPrefix.length));
-    return target ? { energySwitch: { target, state: 'failed' } } : null;
+    // Through the shared factory, so a device-reported failure lands on the
+    // modal's failure surface exactly like an app-side one. The device only
+    // ever fails a switch it had accepted, so the failing step is the bring-up.
+    return target ? energySwitchFailedUpdate(target, 'bringUp') : null;
   }
   const switchingPrefix = `${BLE_PAYLOAD_TOKENS.SWITCHING}:`;
   if (token.startsWith(switchingPrefix)) {
     const target = energyTargetOf(token.slice(switchingPrefix.length));
-    return target ? { energySwitch: { target, state: 'switching' } } : null;
+    // The device acknowledged the request and is raising the radio — the write
+    // step is behind us by definition.
+    return target ? { energySwitch: { target, state: 'switching', step: 'bringUp' } } : null;
   }
   return null;
 }

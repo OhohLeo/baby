@@ -15,7 +15,7 @@ type DeviceBleSessionProps = {
  * `AppShell` so subscriptions stay alive for every bluetooth device, not only the
  * currently selected tile.
  *
- * `useSoftApJoin` is here rather than in `WifiSetup` deliberately: navigating to
+ * `useSoftApJoin` is here rather than in the connection modal deliberately: navigating to
  * Photos unmounts `SettingsScreen`, and releasing the bound network in that
  * cleanup would kill the AP route just as the user arrives at the screen that
  * needs it. Anything that must reach the device over HTTP while tearing the AP

@@ -22,7 +22,7 @@ let manager: BleManager | null = null;
  * notifications are actually enabled (CCCD written). Callers that write a
  * command expecting a Status reply (e.g. SCAN_WIFI → NETWORKS:) MUST await
  * `ready` before the write, otherwise the notify can race past an unsubscribed
- * CCCD — which is exactly what stuck WifiSetup on "Scanning…".
+ * CCCD — which is exactly what stuck the manual Wi-Fi form on "Scanning…".
  */
 export type StatusSubscription = {
   remove: () => void;
@@ -284,11 +284,8 @@ export function subscribeStatusTokens(
       onToken(payload);
       return;
     }
-    // v2 query replies — forwarded so session + Settings can update transport/pref.
-    if (
-      payload.startsWith(`${BLE_PAYLOAD_TOKENS.TRANSPORT}:`) ||
-      payload.startsWith(`${BLE_PAYLOAD_TOKENS.PREF}:`)
-    ) {
+    // v2 query reply — forwarded so the session can update the transport.
+    if (payload.startsWith(`${BLE_PAYLOAD_TOKENS.TRANSPORT}:`)) {
       onToken(payload);
       return;
     }
@@ -320,16 +317,6 @@ export function subscribeStatusTokens(
 /** Non-mutating STATUS query; device replies with `TRANSPORT:<kind>`. */
 export async function queryStatus(deviceId: string): Promise<void> {
   await sendCommand(deviceId, BLE_COMMANDS.STATUS);
-}
-
-/** Read NVS provisioning_strategy; device replies with `PREF:<value>`. */
-export async function getPref(deviceId: string): Promise<void> {
-  await sendCommand(deviceId, BLE_COMMANDS.GET_PREF);
-}
-
-/** Write NVS provisioning_strategy; device echoes `PREF:<value>` on success. */
-export async function setPref(deviceId: string, value: string): Promise<void> {
-  await sendCommand(deviceId, BLE_COMMANDS.SET_PREF(value));
 }
 
 // ---------------------------------------------------------------------------
@@ -427,7 +414,7 @@ export interface WifiProvisioningHandlers {
  *
  * Returns a {@link StatusSubscription}; await `ready` before writing commands
  * that expect a Status reply. `remove()` reverses this subscriber only (web
- * Status CCCD is shared/refcounted across session + WifiSetup).
+ * Status CCCD is shared/refcounted across session + the manual Wi-Fi form).
  */
 export function subscribeWifiProvisioning(
   deviceId: string,
@@ -681,7 +668,7 @@ async function resolveWebEntry(deviceId: string): Promise<WebDeviceEntry> {
  * The shared Status CCCD fanout must be invalidated here too: its
  * `characteristic` object dies with the link, but the Map entry (and an
  * already-resolved `ready`) used to survive. Re-pair then awaited that stale
- * `ready`, wrote SCAN_WIFI, and never heard NETWORKS: — WifiSetup stuck on
+ * `ready`, wrote SCAN_WIFI, and never heard NETWORKS: — the manual Wi-Fi form stuck on
  * "Scanning…" while firmware still logged the notify.
  */
 function hookDisconnect(entry: WebDeviceEntry): void {
@@ -1100,7 +1087,7 @@ function subscribeNotificationWeb(
 }
 
 /**
- * Per-device Status CCCD fanout. `useDeviceBleSession` and `WifiSetup` both
+ * Per-device Status CCCD fanout. `useDeviceBleSession` and `WifiManualForm` both
  * subscribe to Status; a naive per-subscriber `stopNotifications()` would
  * mute NETWORKS:/WIFI_READY: for the other listener (firmware logs showed
  * subscribe→notify→unsubscribe while the UI stayed on "Scanning…").
