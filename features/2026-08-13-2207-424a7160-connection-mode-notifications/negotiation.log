@@ -1,0 +1,7 @@
+# Negotiation Log — 2026-08-13-2207-424a7160-connection-mode-notifications
+# Append-only. One line per action. Never edit or delete prior lines.
+# Created and used ONLY during the implementation phase — not during scaffolding or negotiation.
+# (Negotiation state lives in the status / objection_count frontmatter of the spec files.)
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = esp32 | ui | main | hitl
+#   action = issue | resolved | implemented | tested | resumed
