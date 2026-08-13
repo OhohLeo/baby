@@ -220,6 +220,36 @@ TinyUSB itself adds ~10 KB of flash and one task; `esp32-hal-tinyusb.c.o` is alr
 today's builds, so only the MSC class is new code. No PSRAM use — DMA descriptors must live in
 internal RAM.
 
+### 4.6b Where the serial console lives (bench-verified correction)
+
+The first implementation set `ARDUINO_USB_CDC_ON_BOOT=1` alongside `ARDUINO_USB_MODE=0`, on
+the assumption that the composite CDC+MSC device would keep the console alive. On this bench
+that is wrong, and silently so.
+
+This board is reached through a **CH343 USB-UART bridge** (`1a86:55d3` → `/dev/ttyACM0`), not
+through the S3's native USB port. `ARDUINO_USB_CDC_ON_BOOT=1` re-binds `Serial` to `USBCDC`
+(`USBCDC.h:141`), so every application log line moved onto the native connector — which had
+no cable in it. The bridge still carried ESP-IDF's own UART0 logging (`log_d` from
+`esp32-hal-tinyusb.c`, NimBLE), so the board looked *partly* alive rather than redirected,
+which is the worst kind of failure to debug.
+
+**Decision: `ARDUINO_USB_CDC_ON_BOOT` stays 0 by default.** `Serial` remains on UART0. This is
+strictly better on a two-port board:
+- `log.sh`, `deploy.sh` port detection, the `BLE_WINDOW` / `USB_MSC_ON` bench hooks and every
+  serial-assertion E2E test keep working with no changes at all.
+- Flashing keeps going over the bridge, so the "hold BOOT and tap RESET" recovery risk that
+  §Risks warned about does not arise on this bench.
+- The native port becomes a **clean MSC-only device**, which is what allows the E2E suite to
+  hold the console open while the host has the drive mounted.
+
+`USB_MSC_CDC=1` opts back into composite CDC+MSC for a board whose only connection is the
+native port. Verified after the change: `USB MSC initialised (sharing allowed)`, camera init,
+BLE advertising and the full JSON log stream all present on `/dev/ttyACM0`.
+
+**Operational consequence**: sharing needs a **second cable**, from the board's native USB-C
+port to the host. Without it the firmware correctly never takes the card (`s_hostPresent`
+stays false) — the fail-safe direction, and exactly what the bench showed.
+
 ### 4.7 Pin configuration
 
 **No new GPIO.** USB D+/D- are fixed at GPIO 19/20 by the SoC and are not part of any bus this
@@ -310,8 +340,24 @@ After all commits: `./test.sh all`, `pio test -e wokwi -f test_usb_msc`, results
 ## 6. E2E Test Plan
 
 USB MSC cannot be simulated — Wokwi has no USB device model and the `wokwi` env does not even
-build the feature. All coverage is real-hardware, under the `bleak`/real marker, plus a manual
-host checklist for the parts no automated harness on this rig can observe.
+build the feature. All coverage is real-hardware under a new `usb_msc` pytest marker, plus a
+manual host checklist for the parts no automated harness on this rig can observe.
+
+**Gating (`tests/e2e/usb_msc_conftest.py`).** Every witness skips — never fails — unless the
+bench can actually satisfy it. Three independent gates, each with its own diagnostic:
+1. **Serial device present** — `/dev/ttyACM*` / `/dev/ttyUSB*`, else skip.
+2. **Firmware is a USB_MSC build** — proved by the `USB MSC initialised` boot banner rather
+   than assumed, so a bench reflashed with the default firmware skips with "reflash with
+   `USB_MSC=1 ./build.sh --deploy`" instead of failing tests on a board never asked to do this.
+3. **A USB host is attached to the NATIVE port** — probed by sending `USB_MSC_ON` and watching
+   for `MSC active`. A UART-bridge port cannot carry a device class, so on this bench the
+   missing second cable is the common case, and the skip message says so.
+
+The fixture also always sends `USB_MSC_OFF` on teardown, so a failed test never leaves the
+bench board with its card locked to the host for the next one.
+
+`test.sh` marker filters: `simulate` → `-m 'not bleak and not usb_msc'`; `real` → `-m 'bleak or
+usb_msc'`. Selecting them in `real` is safe precisely because of gate 2.
 
 ### 03_robustness_and_limits/test_usb_msc_toggle.py
 - **User Story**: the user turns SD sharing off and back on without unplugging the cable.
@@ -338,14 +384,19 @@ host checklist for the parts no automated harness on this rig can observe.
 
 ### Manual host checklist (recorded in `negotiation.log` as `e2e_tested:`)
 Not automatable on this rig — the harness host is also the flashing host.
-1. `USB_MSC=1 ./build.sh --deploy -c OV2640`; if flashing stalls, hold BOOT and tap RESET.
-2. Plug into a Linux host: `lsblk` shows a new removable device; `dmesg | tail` shows the
-   composite CDC + MSC enumeration.
+1. `USB_MSC=1 ./build.sh --deploy -c OV2640` over the UART bridge (no BOOT+RESET needed with
+   the §4.6b default).
+2. **Connect a second cable from the board's native USB-C port to the host.** Sharing cannot
+   work over the bridge port. `lsblk` then shows a new removable device and `dmesg | tail`
+   shows the MSC enumeration.
 3. Mount it: the photo directory and the system log are readable; copy a photo off and open it.
 4. Write a file from the host, eject, confirm the device remounted the card, and confirm the
    file is present on the next `GET /photos`.
 5. Repeat step 2 from an Android phone and a Windows host to confirm cross-OS mounting.
 6. Unplug without ejecting; confirm the device recovers the card and capture works.
+
+With the native cable connected, the automated witnesses above cover 1 and most of 3–6; the
+checklist is what proves the host-side filesystem view, which no on-device assertion can.
 
 ## Examples
 

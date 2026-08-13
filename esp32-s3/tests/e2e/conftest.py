@@ -26,6 +26,10 @@ from device_driver import WokwiDevice
 # them. Safe without bleak installed: bleak_conftest guards its own import.
 from bleak_conftest import real_ble_device, status_collector  # noqa: F401
 
+# Same story for the USB Mass Storage witnesses: `usb_msc_conftest.py` is not a
+# conftest by name, so its fixture has to be imported here to be registered.
+from usb_msc_conftest import usb_msc_console  # noqa: F401
+
 
 def pytest_configure(config: pytest.Config) -> None:
     """Register custom markers so `-m "not bleak"` does not warn."""
@@ -34,6 +38,14 @@ def pytest_configure(config: pytest.Config) -> None:
         "bleak: hardware-required — talks to a real ESP32-S3 over BLE via the "
         "Python `bleak` library. Deselect with `-m \"not bleak\"` "
         "(or `SKIP_HARDWARE_E2E=1 ./test.sh e2e`).",
+    )
+    config.addinivalue_line(
+        "markers",
+        "usb_msc: hardware-required — drives the USB Mass Storage SD-card "
+        "sharing over the device's serial console. Needs a board attached AND a "
+        "firmware built with `USB_MSC=1`; the fixture skips with a precise "
+        "reason when either is missing. Not simulable (Wokwi has no USB device "
+        'model). Deselect with `-m "not usb_msc"`.',
     )
 
 
@@ -52,16 +64,20 @@ def device(project_dir: Path) -> WokwiDevice:
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """If hardware is skipped via `SKIP_HARDWARE_E2E=1`, deselect `bleak` tests
-    instead of running them (mirrors the `-m "not bleak"` filter set in test.sh)."""
+    """If hardware is skipped via `SKIP_HARDWARE_E2E=1`, deselect the
+    hardware-required tests instead of running them (mirrors the marker filters
+    set in test.sh)."""
     skip_hw = config.getoption("-m") in (None, "") and _env_truthy("SKIP_HARDWARE_E2E")
     if not skip_hw:
         return
     skip_marker = pytest.mark.skip(
-        reason="SKIP_HARDWARE_E2E=1 set — bleak (real-hardware) tests deselected"
+        reason="SKIP_HARDWARE_E2E=1 set — real-hardware tests deselected"
     )
     for item in items:
-        if item.get_closest_marker("bleak") is not None:
+        if (
+            item.get_closest_marker("bleak") is not None
+            or item.get_closest_marker("usb_msc") is not None
+        ):
             item.add_marker(skip_marker)
 
 

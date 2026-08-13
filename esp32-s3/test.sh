@@ -72,7 +72,10 @@ e2e() {
     case "$kind" in
         simulate)
             info "E2E mode: simulate (Wokwi serial only — no hardware required)"
-            pytest_marker=(-m 'not bleak')
+            # `usb_msc` joins `bleak` on the deselect list: USB mass storage has
+            # no Wokwi device model, and its witnesses additionally need a
+            # firmware built with USB_MSC=1.
+            pytest_marker=(-m 'not bleak and not usb_msc')
             ;;
         real)
             info "E2E mode: real (bleak real-hardware witnesses only)"
@@ -82,7 +85,10 @@ e2e() {
                 return 1
             fi
             info "ESP32-S3 detected on $hw_port"
-            pytest_marker=(-m bleak)
+            # The usb_msc witnesses self-skip (with a precise reason) unless the
+            # attached board is running a USB_MSC=1 build, so selecting them here
+            # is safe on a bench flashed with the default firmware.
+            pytest_marker=(-m 'bleak or usb_msc')
             ;;
         both)
             info "E2E mode: both (Wokwi serial + bleak real-hardware witnesses)"

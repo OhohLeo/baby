@@ -20,3 +20,14 @@
 [2026-08-13T16:09:00Z] main tested: `pio test -e wokwi -f test_usb_msc --without-uploading --without-testing` PASS (12 tests compiled + linked); on-target execution pending hardware
 [2026-08-13T16:09:00Z] main tested: `./test.sh all` PASS — 0 HIGH defects (16 MEDIUM / 1 LOW all pre-existing in src/main.cpp)
 [2026-08-13T16:09:00Z] main tested: clang-format --dry-run --Werror clean on all touched files
+[2026-08-13T17:05:00Z] main tested: `pio test -e wokwi -f test_usb_msc` on target — 19/19 PASSED
+[2026-08-13T17:05:00Z] main implemented: test(e2e) usb_msc marker + 3 device-gated witnesses
+[2026-08-13T17:05:00Z] esp32 issue: bench reaches the board via a CH343 USB-UART bridge (1a86:55d3), not the native port; ARDUINO_USB_CDC_ON_BOOT=1 moved every app log line onto the unplugged native connector while ESP-IDF UART0 logging kept flowing — looked like a partial hang, not a redirect
+[2026-08-13T17:05:00Z] main resolved: ARDUINO_USB_CDC_ON_BOOT now defaults to 0 (Serial stays on UART0); USB_MSC_CDC=1 opts into composite CDC+MSC for single-port boards. Removes the BOOT+RESET flashing risk and leaves the native port MSC-only
+[2026-08-13T17:05:00Z] main tested: `USB_MSC=1 ./build.sh --deploy` flashed over the bridge, no BOOT+RESET needed; boot log shows "Interface CDC enabled"/"Interface MSC enabled", if_mask 0x11
+[2026-08-13T17:05:00Z] main tested: after the CDC fix, full JSON log stream back on /dev/ttyACM0 — "USB MSC initialised (sharing allowed)", camera init OK, BLE advertising OK
+[2026-08-13T17:05:00Z] main tested: MSC correctly did NOT take the card with no host on the native port (s_hostPresent false) — fail-safe direction confirmed on hardware
+[2026-08-13T17:05:00Z] main tested: e2e gate 2 verified — usb_msc witnesses SKIP on a default (non-USB_MSC) firmware with the reflash instruction
+[2026-08-13T17:05:00Z] main tested: e2e gate 3 verified — usb_msc witnesses SKIP with "no USB host attached to the native port" against the USB_MSC firmware over the bridge alone
+[2026-08-13T17:05:00Z] main tested: pytest collection clean — 5 usb_msc tests selected by -m usb_msc, deselected by the simulate filter
+[2026-08-13T17:05:00Z] hitl blocked: e2e_tested pending — needs a second cable from the board's NATIVE USB-C port (D+/D- GPIO 19/20) to the host; the bridge port cannot carry a device class
