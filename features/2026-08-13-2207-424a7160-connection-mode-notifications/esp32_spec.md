@@ -137,13 +137,23 @@ Unchanged. The EXT1 wake source (GPIO 0) and the pre-sleep flush window
 (`cfg::SLEEP_NOTIFY_FLUSH_MS`, 200 ms) are inherited from
 `ble-heartbeat-deep-sleep-status` and untouched.
 
-### `GOING_TO_SLEEP` on the Wi-Fi path
+### `GOING_TO_SLEEP` on the Wi-Fi path — verified safe, no change needed
 `enterDeepSleepWithNotice()` calls `bleConnectivity::notifyStatus(BLE_PAYLOAD_GOING_TO_SLEEP)`
-(`src/main.cpp:1986`). Under the exclusivity invariant, BLE is fully torn down whenever a
-Wi-Fi transport is active, so on this path there is no subscriber and the call must be a
-safe no-op. **Verify this before shipping** — if `notifyStatus` dereferences a characteristic
-pointer without a null guard, add one there rather than branching in the sleep sequence;
-the sequence must stay single-shaped for both entry points.
+(`src/main.cpp:1986`). Under the exclusivity invariant BLE is fully torn down whenever a
+Wi-Fi transport is active, so on this path there is no subscriber.
+
+**Checked during implementation: it is already a safe no-op.**
+`lib/BleConnectivity/BleConnectivity.cpp` guards on both a `NotifyGate` and
+`pStatusChar == nullptr` before touching the characteristic. The sleep sequence therefore
+stays single-shaped for both entry points, with no branch on which one asked.
+
+### `contracts/mockoon-env.json` — deliberately NOT extended
+The stub was planned, then dropped on inspection: that file only carries `GET /health`,
+`GET /status`, `GET /revisions` and `POST /upload`. Neither `/transport` nor `/capture` has
+an entry, and both work — the web E2E stack drives its HTTP surface from the Prism mock of
+`openapi.yaml` plus the hand-written page stub in
+`ui/tests/e2e/web/tests/helpers/provisioning-stub.ts`. Adding `/sleep` there alone would
+imply a role the file does not have.
 
 ### Tests
 `esp32-s3/tests/unit/test_http_server/`:
@@ -161,7 +171,8 @@ Run `./test.sh all` (build + `pio check`, the CI gate) after implementation.
 2. `feat(sys): wire http sleep to deferred shutdown` — `handleHttpSleepRequest` in
    `main.cpp`, injected beside the existing setters; MSC-active guard.
 3. `fix(contracts): allow bunyan fields on LogStreamEvent` — declare `name`/`hostname`/`pid`
-   so the schema matches what `Logger.cpp` actually emits; add the `/sleep` mock stub.
+   so the schema matches what `Logger.cpp` actually emits, and drop them from `required`
+   so the Logger's short internal variant validates too.
 4. `test(http): cover sleep route outcome mapping` — Unity tests for the three cases.
 
 After all commits run `./test.sh all` and record the result in `negotiation.log`.

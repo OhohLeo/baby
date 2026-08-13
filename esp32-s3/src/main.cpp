@@ -1504,6 +1504,40 @@ static bool requestCapture(bool waitForDone) {
 // `POST /capture` backend — HTTP parity for the BLE CAPTURE opcode. Runs on
 // loopTask via WebServer::handleClient, so it may block on the Core-1
 // rendezvous (bounded + watchdog-fed inside requestCapture).
+/**
+ * Backend for `POST /sleep` — HTTP parity for the BLE `SLEEP` opcode, which is
+ * what lets a phone on Wi-Fi put the device to sleep without first walking it
+ * back to BLE.
+ *
+ * Records the request and returns; `loop()` runs the sequence on its next tick
+ * (see the ShutdownRequest note at the top of this file). Doing it inline would
+ * free the BLE/Wi-Fi stacks from inside the HTTP callback that is still holding
+ * the client socket, and `esp_deep_sleep_start()` never returns, so the 200
+ * would never reach the wire.
+ *
+ * The one refusal: a USB host holding the SD volume. Cutting power with a dirty
+ * FAT cache mounted is the corruption path this firmware can actually control,
+ * and an explicit request does not make it safe — the idle path declines for the
+ * same reason (see the mscBusy gate in loop()). Note the BLE `SLEEP` opcode does
+ * NOT make this check; widening it is out of scope here, and USB_MSC=1 is not a
+ * default build.
+ *
+ * Nothing else is refused. In particular a live SoftAP does NOT block this: the
+ * idle-sleep suppression exists so a phone pulling photos is not cut off
+ * mid-transfer, but this request arrives over that very AP and is the user
+ * asking for exactly this. The deferred-shutdown switch in loop() runs before
+ * that gate, so the bypass is structural rather than a special case here.
+ */
+static httpServer::SleepOutcome handleHttpSleepRequest() {
+    if (usbMsc::isMscActive()) {
+        LOG_WARNING(TAG_HTTP, "POST /sleep refused: USB host holds the SD volume");
+        return httpServer::SleepOutcome::Refused;
+    }
+    LOG_INFO(TAG_HTTP, "POST /sleep accepted, requesting noticed shutdown");
+    s_shutdownRequest = ShutdownRequest::SleepWithNotice;
+    return httpServer::SleepOutcome::Accepted;
+}
+
 static httpServer::CaptureOutcome handleHttpCaptureRequest(uint32_t& outId) {
     // s_captureRequested covers a BLE CAPTURE queued this tick but not yet
     // posted — handleClient() runs before processPendingCapture() in loop().
@@ -1675,6 +1709,7 @@ void setup() {
     httpServer::setTransportKindProvider(activeTransportKind);
     httpServer::setTransportSwitchHandler(handleTransportSwitchRequest);
     httpServer::setCaptureHandler(handleHttpCaptureRequest);
+    httpServer::setSleepHandler(handleHttpSleepRequest);
 
     // Advertise first so the app can connect over BLE while boot Wi-Fi
     // rejoin/scan runs non-blocking on loop() (was blocking setup for ≤10s).

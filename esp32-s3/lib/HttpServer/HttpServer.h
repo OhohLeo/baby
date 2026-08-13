@@ -64,6 +64,24 @@ enum class CaptureOutcome : uint8_t { Ok, InFlight, Failed };
 using CaptureHandler = CaptureOutcome (*)(uint32_t& outId);
 void setCaptureHandler(CaptureHandler handler);
 
+// Outcome of a `POST /sleep` request: 200 `{"status":"sleeping"}` or 500.
+// `Refused` exists because a sleep request is not always safe to honour — a
+// USB host holding the SD volume is the one case the device must not sleep
+// through (dirty FAT cache + power cut = the corruption path we can control).
+enum class SleepOutcome : uint8_t { Accepted, Refused };
+
+// Backend for `POST /sleep` — HTTP parity for the BLE `SLEEP` opcode, so a
+// phone on Wi-Fi can put the device to sleep without first walking it back to
+// BLE. Injected by main.cpp for the same link-time reason as the handlers
+// above (src/ is not compiled into `pio test`). Unset → the route answers 500.
+//
+// The backend only RECORDS the request — it must not sleep inline. See the
+// deferred-shutdown note in src/main.cpp: tearing the radios down from inside
+// a request callback would free the stack the callback is running on, and the
+// response would never reach the wire.
+using SleepHandler = SleepOutcome (*)();
+void setSleepHandler(SleepHandler handler);
+
 // True while a `POST /upload` is in flight (set on UPLOAD_FILE_START, cleared
 // on UPLOAD_FILE_END / UPLOAD_FILE_ABORTED, and on stop() so a server torn
 // down mid-upload cannot latch it). Used by the SWITCH handler's

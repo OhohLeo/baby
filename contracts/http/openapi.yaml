@@ -817,10 +817,33 @@ components:
         One device log line, byte-for-byte the same JSON the BLE Log Stream
         characteristic notifies (minus the BLE trailing `\n`). JSON-array
         element of `LogsPage.entries` (HTTP) and the BLE Log Stream notify
-        payload (BLE). Emitted by the ESP32 Logger
-        (`{"level":<int>,"tag":"<string>","msg":"<string>","time":<uint>,
-        "v":0}`).
+        payload (BLE).
+
+        The firmware Logger emits the full bunyan record —
+        `{"name":"esp32","hostname":"esp32-s3","pid":1,"level":<int>,
+        "tag":"<string>","msg":"<string>","time":<uint>,"v":0}` — so `name`,
+        `hostname` and `pid` are declared here. They were previously omitted
+        while `additionalProperties` was `false`, which made this schema reject
+        every genuine device line.
+
+        Recursion-safe internal paths inside the Logger emit a SHORTER variant
+        without `name`/`hostname`/`pid` (and occasionally without `v`), so only
+        the fields a consumer actually needs are required. A reader must
+        tolerate both shapes.
       properties:
+        name:
+          type: string
+          description: Bunyan logger name
+          example: "esp32"
+        hostname:
+          type: string
+          description: Emitting device
+          example: "esp32-s3"
+        pid:
+          type: integer
+          minimum: 0
+          description: Bunyan process id; always 1 on the device (single process)
+          example: 1
         level:
           type: integer
           description: Bunyan log level (e.g. 30=INFO, 40=WARN, 50=ERROR, 60=FATAL)
@@ -843,7 +866,7 @@ components:
           enum: [0]
           description: Bunyan log schema version
           example: 0
-      required: [level, tag, msg, time, v]
+      required: [level, tag, msg, time]
       additionalProperties: false
 
     LogsPage:

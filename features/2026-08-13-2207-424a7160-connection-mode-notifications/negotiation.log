@@ -5,3 +5,11 @@
 # Format: [ISO-8601 timestamp] <actor> <action>: <detail>
 #   actor  = esp32 | ui | main | hitl
 #   action = issue | resolved | implemented | tested | resumed
+[2026-08-13T22:07:00Z] main implemented: refactor(ui) rename energy mode to connection mode — 293 jest tests + yarn run check green
+[2026-08-13T22:07:00Z] main implemented: feat(ui) split wifi into direct and rejoin-network modes — 299 jest tests green
+[2026-08-13T22:07:00Z] main implemented: feat(ui) no-connection mode (switchToOff + postSleep) — 307 jest tests green
+[2026-08-13T22:07:00Z] esp32 issue: ui_spec §4.3 — direct<->network is unreachable (both entry points are BLE writes, BLE is down while Wi-Fi is up); UI must not offer it
+[2026-08-13T22:07:00Z] main resolved: picker HIDES the unreachable Wi-Fi mode and states the Bluetooth detour (feature.md §2 Behavior + AC)
+[2026-08-13T22:07:00Z] main resolved: esp32_spec — notifyStatus already null-guards pStatusChar, so the Wi-Fi sleep path needs no branch
+[2026-08-13T22:07:00Z] main resolved: esp32_spec — mockoon-env.json stub dropped; it carries neither /transport nor /capture, Prism + the page stub drive the web E2E surface
+[2026-08-13T22:07:00Z] main implemented: feat(http) POST /sleep route + deferred-shutdown backend — pio build SUCCESS, pio check 0 HIGH

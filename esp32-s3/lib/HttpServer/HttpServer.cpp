@@ -24,6 +24,7 @@ static httpServer::ActivityCallback s_activityCallback = nullptr;
 static httpServer::TransportKindProvider s_transportKindProvider = nullptr;
 static httpServer::TransportSwitchHandler s_transportSwitchHandler = nullptr;
 static httpServer::CaptureHandler s_captureHandler = nullptr;
+static httpServer::SleepHandler s_sleepHandler = nullptr;
 
 static void noteActivity() {
     if (s_activityCallback != nullptr) {
@@ -395,6 +396,30 @@ void handlePostCapture() {
     }
 }
 
+// POST /sleep — HTTP parity for the BLE SLEEP opcode
+// (contracts/http/openapi.yaml `/sleep`). The endpoint has been in the contract
+// since the transport-parity work; this is the handler it never had.
+//
+// RESPOND FIRST, SLEEP LATER. The injected backend only records the request;
+// `loop()` runs the actual sequence on its next tick. Two reasons this ordering
+// is not optional: `esp_deep_sleep_start()` never returns, so anything after it
+// is dead code; and tearing the radios down from inside `handleClient()` would
+// free the stack that owns this very connection. The app needs the 200 to tell
+// "accepted" from "the device fell over", and the socket closing right after is
+// the expected teardown, not a fault.
+void handlePostSleep() {
+    noteActivity();
+    if (s_sleepHandler == nullptr) {
+        sendError(500, "sleep unavailable");
+        return;
+    }
+    if (s_sleepHandler() == httpServer::SleepOutcome::Refused) {
+        sendError(500, "SLEEP_REFUSED");
+        return;
+    }
+    pServer->send(200, "application/json", "{\"status\":\"sleeping\"}");
+}
+
 void handleNotFound() {
     noteActivity();
     pServer->send(404, "application/json", "{\"error\":\"not found\"}");
@@ -420,6 +445,7 @@ void start() {
     pServer->on("/upload", HTTP_POST, []() {}, handleUpload);
     pServer->on("/transport", HTTP_POST, handlePostTransport);
     pServer->on("/capture", HTTP_POST, handlePostCapture);
+    pServer->on("/sleep", HTTP_POST, handlePostSleep);
     pServer->on(UriBraces("/photos/{}"), HTTP_GET, handleGetPhoto);
     // "/photos/" needs no route of its own — UriBraces("/photos/{}") already
     // matches it with an empty arg, which parseId rejects.
@@ -464,6 +490,8 @@ void setTransportSwitchHandler(TransportSwitchHandler handler) {
 }
 
 void setCaptureHandler(CaptureHandler handler) { s_captureHandler = handler; }
+
+void setSleepHandler(SleepHandler handler) { s_sleepHandler = handler; }
 
 bool isUploading() {
     // Set on UPLOAD_FILE_START, cleared on UPLOAD_FILE_END / UPLOAD_FILE_ABORTED
