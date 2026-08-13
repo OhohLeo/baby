@@ -9,8 +9,8 @@ import {
 import * as ble from '@/services/ble';
 import { fetchStatus, postTransport } from '@/services/http';
 import * as networkBinding from '@/services/network-binding';
-import { switchToHigh, switchToLow } from '@/services/transport-switch';
-import { energySwitchFailedUpdate } from '@/utils/wifi-provisioning';
+import { switchToWifi, switchToBluetooth } from '@/services/transport-switch';
+import { connectionSwitchFailedUpdate } from '@/utils/wifi-provisioning';
 import type { Device } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 
@@ -72,13 +72,13 @@ const STA_STATUS = {
 // Every attempt opens on the write step; `step` is what the connection modal's
 // progress list reads, so which row a failure lands on is asserted too.
 const SWITCHING_HIGH = {
-  energySwitch: { target: 'high', state: 'switching', step: 'requesting' },
+  connectionSwitch: { target: 'wifi', state: 'switching', step: 'requesting' },
 };
 const failedHigh = (step: string) => ({
-  energySwitch: { target: 'high', state: 'failed', step },
+  connectionSwitch: { target: 'wifi', state: 'failed', step },
 });
 const failedLow = (step: string) => ({
-  energySwitch: { target: 'low', state: 'failed', step },
+  connectionSwitch: { target: 'bluetooth', state: 'failed', step },
 });
 
 function makeLowDevice(overrides: Partial<Device> = {}): Device {
@@ -87,7 +87,7 @@ function makeLowDevice(overrides: Partial<Device> = {}): Device {
 
 function makeHighDevice(overrides: Partial<Device> = {}): Device {
   return makeDevice({
-    energyMode: 'high',
+    connectionMode: 'wifi',
     currentTransport: 'wifi_ap',
     ip: '192.168.4.1',
     wifiState: 'connected',
@@ -116,11 +116,11 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-describe('switchToHigh — guards and path selection', () => {
+describe('switchToWifi — guards and path selection', () => {
   it('marks switching optimistically, then fails closed without a live BLE link', async () => {
     const updateDevice = jest.fn();
 
-    await switchToHigh(makeLowDevice({ btState: 'disconnected' }), { updateDevice });
+    await switchToWifi(makeLowDevice({ btState: 'disconnected' }), { updateDevice });
 
     // Both entry points (START_AP / SWITCH:wifi) are BLE writes — nothing to
     // switch with. The picker's canEdit gate should prevent this; fail closed.
@@ -135,19 +135,19 @@ describe('switchToHigh — guards and path selection', () => {
     joinSupportedMock.mockReturnValue(false);
     const updateDevice = jest.fn();
 
-    await switchToHigh(makeLowDevice(), { updateDevice });
+    await switchToWifi(makeLowDevice(), { updateDevice });
 
     expect(bleMock.switchTransport).toHaveBeenCalledWith('device-1', 'wifi');
     expect(bleMock.subscribeWifiProvisioning).not.toHaveBeenCalled();
   });
 });
 
-describe('switchToHigh — SoftAP path (Android)', () => {
+describe('switchToWifi — SoftAP path (Android)', () => {
   // Wrapped in an object: an async function RETURNING a promise would have
   // that promise adopted by the caller's `await`, i.e. the test would block on
   // the whole switch before it ever got to fire a provisioning event.
   async function startHotspotSwitch(updateDevice: jest.Mock): Promise<{ promise: Promise<void> }> {
-    const promise = switchToHigh(makeLowDevice(), { updateDevice, preferHotspot: true });
+    const promise = switchToWifi(makeLowDevice(), { updateDevice, preferHotspot: true });
     await flush(); // subscribe → ready → START_AP write
     return { promise };
   }
@@ -164,8 +164,8 @@ describe('switchToHigh — SoftAP path (Android)', () => {
     await promise;
 
     // `ip` + `wifi_ap` arm the always-mounted useSoftApJoin, which OWNS the
-    // resolution (energyMode flips only on proven health) — so no
-    // energyModeHighUpdate here, and the switch stays 'switching'.
+    // resolution (connectionMode flips only on proven health) — so no
+    // connectionModeWifiUpdate here, and the switch stays 'switching'.
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
       ip: '192.168.4.1',
       connected: true,
@@ -173,11 +173,11 @@ describe('switchToHigh — SoftAP path (Android)', () => {
       currentTransport: 'wifi_ap',
       // The step moves in the SAME patch as the hand-off, so the modal's list
       // does not stall on `bringUp` until useSoftApJoin's first write.
-      energySwitch: { target: 'high', state: 'switching', step: 'joining' },
+      connectionSwitch: { target: 'wifi', state: 'switching', step: 'joining' },
     });
     expect(updateDevice).not.toHaveBeenCalledWith(
       'device-1',
-      expect.objectContaining({ energyMode: 'high' }),
+      expect.objectContaining({ connectionMode: 'wifi' }),
     );
     expect(mockSubRemove).toHaveBeenCalled();
   });
@@ -214,11 +214,11 @@ describe('switchToHigh — SoftAP path (Android)', () => {
   });
 });
 
-describe('switchToHigh — STA path', () => {
-  it('writes SWITCH:wifi then confirms over HTTP and lands in High', async () => {
+describe('switchToWifi — STA path', () => {
+  it('writes SWITCH:wifi then confirms over HTTP and lands on Wi-Fi', async () => {
     const updateDevice = jest.fn();
 
-    await switchToHigh(makeLowDevice(), { updateDevice, preferHotspot: false });
+    await switchToWifi(makeLowDevice(), { updateDevice, preferHotspot: false });
 
     expect(bleMock.switchTransport).toHaveBeenCalledWith('device-1', 'wifi');
     // Confirm runs against the DEFAULT base (baby.local / EXPO_PUBLIC_API_URL)
@@ -228,7 +228,7 @@ describe('switchToHigh — STA path', () => {
       timeoutsMs: ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS,
       retryDelaysMs: ENERGY_SWITCH_STA_CONFIRM_RETRY_DELAYS_MS,
     });
-    // statusSyncUpdate + energyModeHighUpdate in one patch: mode flips, the
+    // statusSyncUpdate + connectionModeWifiUpdate in one patch: mode flips, the
     // in-flight switch clears, and the stale BLE paint drops (exclusivity).
     expect(updateDevice).toHaveBeenLastCalledWith('device-1', {
       connected: true,
@@ -236,8 +236,8 @@ describe('switchToHigh — STA path', () => {
       ssid: 'home-net',
       currentTransport: 'wifi_sta',
       wifiState: 'connected',
-      energyMode: 'high',
-      energySwitch: undefined,
+      connectionMode: 'wifi',
+      connectionSwitch: undefined,
       btState: 'disconnected',
       paired: false,
     });
@@ -247,7 +247,7 @@ describe('switchToHigh — STA path', () => {
     statusMock.mockRejectedValue(new Error('no route'));
     const updateDevice = jest.fn();
 
-    await switchToHigh(makeLowDevice(), { updateDevice, preferHotspot: false });
+    await switchToWifi(makeLowDevice(), { updateDevice, preferHotspot: false });
 
     expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedHigh('verifying'));
   });
@@ -259,17 +259,17 @@ describe('switchToHigh — STA path', () => {
     // modal spinning on a switch the device has already refused — hence the
     // functional form, resolved here against the state that notify produced.
     statusMock.mockRejectedValue(new Error('no route'));
-    const alreadyFailed = makeLowDevice(energySwitchFailedUpdate('high', 'bringUp'));
+    const alreadyFailed = makeLowDevice(connectionSwitchFailedUpdate('wifi', 'bringUp'));
     const patches: Partial<Device>[] = [];
     const updateDevice = jest.fn((_id: string, patch: unknown) => {
       patches.push(typeof patch === 'function' ? patch(alreadyFailed) : patch);
     });
 
-    await switchToHigh(alreadyFailed, { updateDevice, preferHotspot: false });
+    await switchToWifi(alreadyFailed, { updateDevice, preferHotspot: false });
 
     // The `verifying` step advance resolved to a no-op.
     expect(patches).not.toContainEqual({
-      energySwitch: { target: 'high', state: 'switching', step: 'verifying' },
+      connectionSwitch: { target: 'wifi', state: 'switching', step: 'verifying' },
     });
     expect(patches).toContainEqual({});
   });
@@ -278,20 +278,20 @@ describe('switchToHigh — STA path', () => {
     bleMock.switchTransport.mockRejectedValue(new Error('gatt write failed'));
     const updateDevice = jest.fn();
 
-    await switchToHigh(makeLowDevice(), { updateDevice, preferHotspot: false });
+    await switchToWifi(makeLowDevice(), { updateDevice, preferHotspot: false });
 
     expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedHigh('requesting'));
     expect(statusMock).not.toHaveBeenCalled();
   });
 });
 
-describe('switchToLow', () => {
+describe('switchToBluetooth', () => {
   async function runSwitchToLow(
     device: Device,
     updateDevice: jest.Mock,
     reconnectRounds = 1,
   ): Promise<void> {
-    const promise = switchToLow(device, { updateDevice });
+    const promise = switchToBluetooth(device, { updateDevice });
     for (let i = 0; i < reconnectRounds; i++) {
       await jest.advanceTimersByTimeAsync(SOFTAP_BLE_RECONNECT_DELAY_MS);
       await flush();
@@ -299,31 +299,31 @@ describe('switchToLow', () => {
     await promise;
   }
 
-  it('POSTs /transport ble to the device IP, reconnects BLE, and lands in Low', async () => {
+  it('POSTs /transport ble to the device IP, reconnects BLE, and lands on Bluetooth', async () => {
     const updateDevice = jest.fn();
 
     await runSwitchToLow(makeHighDevice(), updateDevice);
 
     expect(updateDevice).toHaveBeenNthCalledWith(1, 'device-1', {
-      energySwitch: { target: 'low', state: 'switching', step: 'requesting' },
+      connectionSwitch: { target: 'bluetooth', state: 'switching', step: 'requesting' },
     });
     expect(postTransportMock).toHaveBeenCalledWith('ble', 'http://192.168.4.1');
     // The reconnect is forced onto BLE (even though the live Device still says
-    // 'high') with the U8 boot probe off — the old HTTP surface must not be
-    // adopted as High mid-switch.
+    // 'wifi') with the U8 boot probe off — the old HTTP surface must not be
+    // adopted as Wi-Fi mid-switch.
     expect(connectDeviceMock).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'device-1' }),
       expect.objectContaining({ updateDevice, via: 'ble', skipBootProbe: true }),
     );
-    // Pair success: back on BLE IS Low — softApLostUpdate + cleared switch.
+    // Pair success: back on BLE IS Bluetooth — softApLostUpdate + cleared switch.
     expect(updateDevice).toHaveBeenLastCalledWith('device-1', {
       ip: undefined,
       wifiState: 'disconnected',
       currentTransport: 'ble',
       httpRetrying: false,
       apJoinState: undefined,
-      energyMode: 'low',
-      energySwitch: undefined,
+      connectionMode: 'bluetooth',
+      connectionSwitch: undefined,
     });
   });
 
@@ -336,7 +336,7 @@ describe('switchToLow', () => {
     expect(connectDeviceMock).toHaveBeenCalled();
     expect(updateDevice).toHaveBeenLastCalledWith(
       'device-1',
-      expect.objectContaining({ energyMode: 'low', energySwitch: undefined }),
+      expect.objectContaining({ connectionMode: 'bluetooth', connectionSwitch: undefined }),
     );
   });
 
@@ -347,7 +347,7 @@ describe('switchToLow', () => {
     postTransportMock.mockResolvedValue(outcome);
     const updateDevice = jest.fn();
 
-    await switchToLow(makeHighDevice(), { updateDevice });
+    await switchToBluetooth(makeHighDevice(), { updateDevice });
 
     expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedLow('requesting'));
     expect(connectDeviceMock).not.toHaveBeenCalled();
@@ -357,7 +357,7 @@ describe('switchToLow', () => {
     postTransportMock.mockRejectedValue(new Error('network down'));
     const updateDevice = jest.fn();
 
-    await switchToLow(makeHighDevice(), { updateDevice });
+    await switchToBluetooth(makeHighDevice(), { updateDevice });
 
     expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedLow('requesting'));
     expect(connectDeviceMock).not.toHaveBeenCalled();
@@ -371,11 +371,11 @@ describe('switchToLow', () => {
 
     expect(connectDeviceMock).toHaveBeenCalledTimes(ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS);
     // The firmware's bounded LINK_READY wait expires and it reverts to Wi-Fi;
-    // the app stays High and surfaces the failure.
+    // the app stays on Wi-Fi and surfaces the failure.
     expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedLow('verifying'));
     expect(updateDevice).not.toHaveBeenCalledWith(
       'device-1',
-      expect.objectContaining({ energyMode: 'low', energySwitch: undefined }),
+      expect.objectContaining({ connectionMode: 'bluetooth', connectionSwitch: undefined }),
     );
   });
 

@@ -17,13 +17,13 @@ import { requestSoftApRejoin } from '@/hooks/useSoftApJoin';
 import * as ble from '@/services/ble';
 import { postCapture } from '@/services/http';
 import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
-import { energyModeOf } from '@/utils/device-helpers';
+import { connectionModeOf } from '@/utils/device-helpers';
 import { PHOTO_PREVIEW_TIMEOUT_MS, photoUrl } from '@/utils/photos';
 
 /**
- * States of the preview card, which is HIGH-ENERGY ONLY — Low has no preview
+ * States of the preview card, which is WI-FI-MODE ONLY — Bluetooth mode has no preview
  * to be in any state of, so it never renders the card and this union has no
- * "you need High energy" member.
+ * "you need Wi-Fi mode" member.
  */
 type PreviewState = 'empty' | 'waitingForWifi' | 'rejoining' | 'loading' | 'photo' | 'error';
 
@@ -38,12 +38,12 @@ const PhotosScreen = () => {
   );
   const setLatestPhotoId = usePhotosStore((state) => state.setLatestPhotoId);
 
-  // Capture is a STRICT split by energy mode (exclusive-energy-modes): Low ⇒
-  // BLE `CAPTURE` (result via `PHOTO:<id>` token), High ⇒ `POST /capture`
+  // Capture is a STRICT split by connection mode (exclusive-energy-modes): Bluetooth ⇒
+  // BLE `CAPTURE` (result via `PHOTO:<id>` token), Wi-Fi ⇒ `POST /capture`
   // (synchronous, id in the response). Never by "whichever link happens to be
   // up" — mixing the paths would race two different capture-result deliveries,
-  // and in High there IS no BLE by contract. Preview exists only in High.
-  const isHigh = device != null && energyModeOf(device) === 'high';
+  // and on Wi-Fi there IS no BLE by contract. Preview exists only on Wi-Fi.
+  const isHigh = device != null && connectionModeOf(device) === 'wifi';
   const canCaptureHttp = isHigh && device?.ip != null && device.wifiState === 'connected';
   const canCaptureBle = !isHigh && device?.btState === 'connected';
   const canCapture = canCaptureHttp || canCaptureBle;
@@ -98,7 +98,7 @@ const PhotosScreen = () => {
   // capturingRef stuck true: a permanent 'photos.capturing' spinner with a
   // Capture button that no-ops forever.
   const deviceId = device?.id ?? null;
-  // BLE photo tokens exist only in Low energy — in High the capture result is
+  // BLE photo tokens exist only in Bluetooth mode — on Wi-Fi the capture result is
   // the HTTP response body and there is no BLE central to subscribe with.
   const bleConnected = !isHigh && device?.btState === 'connected';
 
@@ -149,7 +149,7 @@ const PhotosScreen = () => {
   const resolvedPreview =
     imageKey !== null && previewStatus?.key === imageKey ? previewStatus.status : null;
 
-  // Only ever read while `isHigh` — the card it drives is not rendered in Low.
+  // Only ever read while `isHigh` — the card it drives is not rendered on Bluetooth.
   const previewState: PreviewState = (() => {
     if (latestId === undefined) {
       return 'empty';
@@ -281,10 +281,10 @@ const PhotosScreen = () => {
             </M3Card>
           )}
 
-          {/* Preview is a High-energy capability (it is an HTTP GET on the
-              device). In Low the whole card goes away rather than standing
+          {/* Preview is a Wi-Fi-mode capability (it is an HTTP GET on the
+              device). In Bluetooth mode the whole card goes away rather than standing
               there explaining itself: the screen is then just the one action
-              Low can actually perform. */}
+              Bluetooth mode can actually perform. */}
           {isHigh && (
             <M3Card elevated style={styles.card} contentStyle={styles.previewCard}>
               {previewState === 'empty' && (

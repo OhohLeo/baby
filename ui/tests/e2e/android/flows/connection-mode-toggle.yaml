@@ -1,10 +1,10 @@
-# Settings Energy mode picker (exclusive-energy-modes).
+# Settings Connection mode picker (exclusive-energy-modes).
 # State-conditional: the picker renders only when a device is selected, and a
 # stateless bench (fresh install) legitimately has none — so this flow asserts
 # the CORRECT rendering for whichever state the bench is in:
 #   - no device remembered  → the empty-state card copy is visible and the
-#     Energy mode section is absent;
-#   - device remembered     → the Energy mode section renders BOTH segments.
+#     Connection mode section is absent;
+#   - device remembered     → the Connection mode section renders BOTH segments.
 # Rendering only — no switch is driven here (that is the hardware `wifi-ap`
 # journey's job, which also owns the hard end-to-end assertions after it adds
 # a real device).
@@ -24,13 +24,13 @@ appId: com.anonymous.ui
     visible: 'Selected device'
     timeout: 15000
 
-# Stateless bench: no device → empty-state copy, and no Energy mode section.
+# Stateless bench: no device → empty-state copy, and no Connection mode section.
 - runFlow:
     when:
       visible: 'No device selected'
     commands:
       - assertVisible: 'Open Devices from the sidebar to add or select equipment.'
-      - assertNotVisible: 'Energy mode'
+      - assertNotVisible: 'Connection mode'
 
 # Device remembered: the picker renders with both segments.
 - runFlow:
@@ -38,12 +38,12 @@ appId: com.anonymous.ui
       notVisible: 'No device selected'
     commands:
       - extendedWaitUntil:
-          visible: 'Energy mode'
+          visible: 'Connection mode'
           timeout: 15000
-      - assertVisible: 'Energy mode'
-      - assertVisible: 'Low energy'
-      - assertVisible: 'High energy'
+      - assertVisible: 'Connection mode'
+      - assertVisible: 'Bluetooth'
+      - assertVisible: 'Wi-Fi'
       # Idle Settings: the connection modal is a switch surface only, so it
       # must not be on screen when nothing is switching.
-      - assertNotVisible: 'Switching to High energy…'
-      - assertNotVisible: 'Switching to Low energy…'
+      - assertNotVisible: 'Switching to Wi-Fi…'
+      - assertNotVisible: 'Switching to Bluetooth…'

@@ -29,12 +29,12 @@ appId: com.anonymous.ui
 tags:
   - wifi-ap
 ---
-# 1. Pair over BLE, drive the Energy mode picker to High (SoftAP path),
+# 1. Pair over BLE, drive the Connection mode picker to Wi-Fi (SoftAP path),
 #    approve the consent dialog (establish embeds wifi-ap-dialog.yaml itself —
 #    the dialog pops while the IP assertion is still polling, so it cannot be
 #    handled out here), read back 192.168.4.1.
 - runFlow: wifi-ap-establish.yaml
 
-# 2. Capture over HTTP (High energy — BLE is torn down by now), then prove the
+# 2. Capture over HTTP (Wi-Fi mode — BLE is torn down by now), then prove the
 #    preview rendered over the AP.
 - runFlow: wifi-ap-photo.yaml

@@ -9,7 +9,7 @@ import M3Card from '@/components/M3Card';
 import InfoRow from '@/components/InfoRow';
 import PermissionBanner from '@/components/PermissionBanner';
 import LogsSection from '@/components/LogsSection';
-import EnergyModePicker from '@/components/EnergyModePicker';
+import ConnectionModePicker from '@/components/ConnectionModePicker';
 import ConnectionModal from '@/components/ConnectionModal';
 import ConnectionDetails from '@/components/ConnectionDetails';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
@@ -19,7 +19,7 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { mapIcon } from '@/constants/icons';
 import type { NotifyPayload } from '@/types/notification';
-import { energyModeOf, isDeviceReachable } from '@/utils/device-helpers';
+import { connectionModeOf, isDeviceReachable } from '@/utils/device-helpers';
 
 const SettingsScreen = () => {
   const t = useThemeTokens();
@@ -96,10 +96,10 @@ const SettingsScreen = () => {
 
       {device ? (
         <>
-          <SectionLabel>{translate('settings.energyMode')}</SectionLabel>
-          <EnergyModePicker device={device} />
+          <SectionLabel>{translate('settings.connectionMode')}</SectionLabel>
+          <ConnectionModePicker device={device} />
           {/* Establishing the connection happens here and nowhere else — the
-              modal opens off the `energySwitch` marker the picker's dispatch
+              modal opens off the `connectionSwitch` marker the picker's dispatch
               creates, so there is no second entry point to keep in sync. */}
           <ConnectionModal device={device} onNotify={handleNotify} />
         </>
@@ -108,7 +108,7 @@ const SettingsScreen = () => {
       {showConnection && device ? (
         <>
           <SectionLabel>
-            {translate(energyModeOf(device) === 'high' ? 'common.wifi' : 'common.bluetooth')}
+            {translate(connectionModeOf(device) === 'wifi' ? 'common.wifi' : 'common.bluetooth')}
           </SectionLabel>
           <ConnectionDetails device={device} />
         </>

@@ -289,8 +289,8 @@ export function subscribeStatusTokens(
       onToken(payload);
       return;
     }
-    // Energy-mode switch progress (exclusive-energy-modes) — forwarded so the
-    // session can mirror `energySwitch` state (blink / failure surface). This
+    // Connection-mode switch progress (exclusive-energy-modes) — forwarded so the
+    // session can mirror `connectionSwitch` state (blink / failure surface). This
     // allowlist exists ONCE: the Web Bluetooth arm shares it via
     // `subscribeStatus` → `subscribeStatusWeb`, so both platforms get these.
     // NOTE: SWITCH_FAILED is checked before SWITCHING would not matter — the

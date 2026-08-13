@@ -86,8 +86,8 @@ function makeDevice(overrides: Partial<Device> = {}): Device {
 
 /**
  * The full not-silent fallback patch (exclusive-energy-modes):
- * `softApLostUpdate()` — which now carries `energyMode: 'low'` (back on BLE IS
- * Low energy) — plus the `energySwitch: failed(high)` marker that keeps the
+ * `softApLostUpdate()` — which now carries `connectionMode: 'bluetooth'` (back on BLE IS
+ * Bluetooth mode) — plus the `connectionSwitch: failed(high)` marker that keeps the
  * connection modal open on its failure surface ("offer to switch back"
  * affordance, plus the retry/manual routes). The failure marker carries the
  * row that broke: the AP vanished while the join was still the live step.
@@ -98,8 +98,8 @@ const FALLBACK_TO_BLE_UPDATE = {
   currentTransport: 'ble',
   httpRetrying: false,
   apJoinState: undefined,
-  energyMode: 'low',
-  energySwitch: { target: 'high', state: 'failed', step: 'joining' },
+  connectionMode: 'bluetooth',
+  connectionSwitch: { target: 'wifi', state: 'failed', step: 'joining' },
 };
 
 interface HookProps {
@@ -202,7 +202,7 @@ describe('useSoftApJoin — trigger', () => {
     ['transport is not wifi_ap', { currentTransport: 'wifi_sta' as const }],
     ['there is no IP yet', { ip: undefined }],
     // NOT `btState` — see "useSoftApJoin — BLE is not a gate" below: the join
-    // deliberately does not require live BLE under the current energy model.
+    // deliberately does not require live BLE under the current connection model.
   ])('does nothing while %s', async (_label, overrides) => {
     const { updateDevice } = await mountJoin(overrides);
 
@@ -269,11 +269,11 @@ describe('useSoftApJoin — health budgets', () => {
     expect(binding.joinLocalNetwork).not.toHaveBeenCalled();
   });
 
-  it('latches the AP transport, flips High energy, and syncs /status once health passes', async () => {
+  it('latches the AP transport, flips Wi-Fi mode, and syncs /status once health passes', async () => {
     const { updateDevice } = await mountJoin();
 
-    // `connectedDeviceUpdate(ip,'ap')` + `energyModeHighUpdate()` in ONE patch:
-    // proven reachability over the AP means the device IS High energy, any
+    // `connectedDeviceUpdate(ip,'ap')` + `connectionModeWifiUpdate()` in ONE patch:
+    // proven reachability over the AP means the device IS Wi-Fi mode, any
     // in-flight switch is resolved, and the stale BLE-connected paint drops
     // (exclusivity invariant — the firmware tore BLE down at bring-up).
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
@@ -281,8 +281,8 @@ describe('useSoftApJoin — health budgets', () => {
       connected: true,
       wifiState: 'connected',
       currentTransport: 'wifi_ap',
-      energyMode: 'high',
-      energySwitch: undefined,
+      connectionMode: 'wifi',
+      connectionSwitch: undefined,
       btState: 'disconnected',
       paired: false,
     });
@@ -406,7 +406,7 @@ describe('useSoftApJoin — re-join', () => {
 
   it('bounds re-joins and falls back to BLE — the AP is presumed gone, not "ask the user to join by hand"', async () => {
     // Unlike a first join's decline (BLE guaranteed up, so 'manual' is a real
-    // path), this is AFTER having been 'joined' — by the energy model, BLE may
+    // path), this is AFTER having been 'joined' — by the connection model, BLE may
     // already be torn down, so the fallback moves off wifi_ap instead.
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { updateDevice } = await mountJoin();
@@ -436,7 +436,7 @@ describe('useSoftApJoin — re-join', () => {
       expect.objectContaining({ id: 'device-1', transport: 'bluetooth' }),
       // Forced onto BLE even on a snapshot that predates the fallback patch,
       // with the U8 boot probe off — the AP that just vanished is exactly the
-      // HTTP surface it would otherwise adopt as High.
+      // HTTP surface it would otherwise adopt as Wi-Fi.
       expect.objectContaining({ updateDevice, via: 'ble', skipBootProbe: true }),
     );
     warn.mockRestore();
@@ -481,7 +481,7 @@ describe('useSoftApJoin — re-join', () => {
   });
 });
 
-describe('useSoftApJoin — BLE is not a gate (energy model)', () => {
+describe('useSoftApJoin — BLE is not a gate (connection model)', () => {
   it('holds the binding through a BLE drop while still on wifi_ap', async () => {
     const { rerender, updateDevice } = await mountJoin();
 
@@ -648,17 +648,17 @@ describe('useSoftApJoin — status poll', () => {
   });
 });
 
-describe('useSoftApJoin — energy switch interplay (exclusive-energy-modes)', () => {
+describe('useSoftApJoin — connection switch interplay (exclusive-energy-modes)', () => {
   const LOW_SWITCH = {
-    energySwitch: { target: 'low', state: 'switching', step: 'requesting' } as const,
+    connectionSwitch: { target: 'bluetooth', state: 'switching', step: 'requesting' } as const,
   };
 
-  it('health failure marks an in-flight High switch failed — never a silent stall', async () => {
+  it('health failure marks an in-flight Wi-Fi switch failed — never a silent stall', async () => {
     healthMock.mockResolvedValue(false);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const { updateDevice } = await mountJoin({
-      energySwitch: { target: 'high', state: 'switching', step: 'joining' },
+      connectionSwitch: { target: 'wifi', state: 'switching', step: 'joining' },
     });
 
     // The health probe IS the verify leg, so that is the row the modal paints
@@ -666,15 +666,15 @@ describe('useSoftApJoin — energy switch interplay (exclusive-energy-modes)', (
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
       wifiState: 'error',
       httpRetrying: false,
-      energySwitch: { target: 'high', state: 'failed', step: 'verifying' },
+      connectionSwitch: { target: 'wifi', state: 'failed', step: 'verifying' },
     });
     warn.mockRestore();
   });
 
-  it('poll misses stand down during a Low switch — the AP vanishing IS the switch', async () => {
+  it('poll misses stand down during a Bluetooth switch — the AP vanishing IS the switch', async () => {
     // `POST /transport {"transport":"ble"}` was accepted: the HTTP surface is
     // going away by contract. Counting the silence toward the AP-lost verdict
-    // would clobber `switchToLow`'s outcome with failed(high).
+    // would clobber `switchToBluetooth`'s outcome with failed(high).
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { updateDevice } = await mountJoin(LOW_SWITCH);
     updateDevice.mockClear();
@@ -692,12 +692,12 @@ describe('useSoftApJoin — energy switch interplay (exclusive-energy-modes)', (
     );
     expect(updateDevice).not.toHaveBeenCalledWith(
       'device-1',
-      expect.objectContaining({ energySwitch: { target: 'high', state: 'failed' } }),
+      expect.objectContaining({ connectionSwitch: { target: 'wifi', state: 'failed' } }),
     );
     warn.mockRestore();
   });
 
-  it('onNetworkLost during a Low switch does not chase the deliberately-dropped AP', async () => {
+  it('onNetworkLost during a Bluetooth switch does not chase the deliberately-dropped AP', async () => {
     await mountJoin(LOW_SWITCH);
     expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(1);
 

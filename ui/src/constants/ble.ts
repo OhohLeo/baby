@@ -109,14 +109,14 @@ export const BLE_PAYLOAD_TOKENS = {
   PHOTO_FAILED: 'PHOTO_FAILED',
   /**
    * `SWITCHING:<kind>` — switch request accepted, new link being established
-   * (exclusive-energy-modes). Maps to `energySwitch: {target, 'switching'}`
+   * (exclusive-energy-modes). Maps to `connectionSwitch: {target, 'switching'}`
    * and drives the blinking transport glyph.
    */
   SWITCHING: 'SWITCHING',
   /**
    * `SWITCH_FAILED:<kind>` — switch failed; the device reverted to the prior
    * active transport (re-emits `TRANSPORT:<old_kind>`). Maps to
-   * `energySwitch: {target, 'failed'}` — surfaced, never silent.
+   * `connectionSwitch: {target, 'failed'}` — surfaced, never silent.
    */
   SWITCH_FAILED: 'SWITCH_FAILED',
 } as const;
@@ -296,7 +296,7 @@ export const SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES = 2;
 export const SOFTAP_BLE_RECONNECT_DELAY_MS = 2_000;
 
 /**
- * Per-attempt budgets for the Low→High (STA) confirm loop — after a
+ * Per-attempt budgets for the Bluetooth→Wi-Fi (STA) confirm loop — after a
  * `SWITCH:wifi` write the device joins the stored home network with a bounded
  * association window, registers mDNS, and only then answers
  * `GET http://baby.local/status`. ~60 s wall clock total: generous enough for
@@ -318,7 +318,7 @@ export const ENERGY_SWITCH_STA_CONFIRM_RETRY_DELAYS_MS = [
 ] as const;
 
 /**
- * BLE reconnect attempts after a High→Low `POST /transport` was accepted. The
+ * BLE reconnect attempts after a Wi-Fi→Bluetooth `POST /transport` was accepted. The
  * firmware re-advertises and waits ≤30 s for a central before reverting to
  * Wi-Fi; 3 attempts spaced `SOFTAP_BLE_RECONNECT_DELAY_MS` apart (plus the
  * pair attempts' own duration) stay inside that window.
@@ -327,8 +327,8 @@ export const ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS = 3;
 
 /**
  * Single-attempt budget for the U8 boot-reconciliation probe: BLE
- * discovery/connect failed for a Low device, so ask `http://baby.local/status`
- * ONCE whether the device woke into High via boot rejoin. Deliberately short
+ * discovery/connect failed for a Bluetooth-mode device, so ask `http://baby.local/status`
+ * ONCE whether the device woke into Wi-Fi mode via boot rejoin. Deliberately short
  * and retry-free — a genuinely sleeping device must not stall the connect
  * failure path.
  */

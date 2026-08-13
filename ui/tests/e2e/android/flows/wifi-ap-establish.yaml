@@ -1,10 +1,10 @@
-# Wi-Fi SoftAP: switch to High energy and establish the device IP (part 1 of 2).
+# Wi-Fi SoftAP: switch to Wi-Fi mode and establish the device IP (part 1 of 2).
 #
 # exclusive-energy-modes: the hotspot is no longer raised from WifiSetup's
-# "Use device hotspot" CTA — High energy is a MODE the user selects in the
-# Settings Energy picker, and on Android the High switch prefers the device
+# "Use device hotspot" CTA — Wi-Fi mode is a MODE the user selects in the
+# Settings Connection mode picker, and on Android the Wi-Fi switch prefers the device
 # hotspot (SoftAP) path. This flow connects to the real ESP32-S3 over BLE,
-# drives the picker to High, approves the platform's local-network consent
+# drives the picker to Wi-Fi, approves the platform's local-network consent
 # dialog if it appears, and asserts the app learned the IP from the
 # `WIFI_READY:<ip>` Status token. Once the app proves reachability over the AP
 # the firmware has ALREADY torn BLE down (`wifi active: BLE torn down
@@ -38,9 +38,9 @@
 #                                sentinel. ("Set up Wi-Fi" used to serve here,
 #                                but Wi-Fi provisioning is no longer offered to
 #                                a merely-paired device — see below.)
-#   "Energy mode"              - settings.energyMode, the picker's SectionLabel
-#   "High energy"              - settings.energyHigh, the segment driven here
-#   "Switching to High energy…" - settings.energySwitchingHigh, the connection
+#   "Connection mode"              - settings.connectionMode, the picker's SectionLabel
+#   "Wi-Fi"              - settings.modeWifi, the segment driven here
+#   "Switching to Wi-Fi…" - settings.modeSwitchingWifi, the connection
 #                                modal's title while the attempt runs
 #   "Joining the device hotspot" - connectSteps.joining, the SoftAP progress row
 #   "Retry hotspot"            - settings.retryHotspot, only rendered while the
@@ -94,7 +94,7 @@ tags:
 - tapOn: 'Add'
 - tapOn: 'Close devices'
 
-# --- Drive the Energy mode picker to High ------------------------------------
+# --- Drive the Connection mode picker to Wi-Fi ------------------------------------
 # A BLE-added device starts Low. The picker's canEdit gate needs a live BLE
 # link, so wait for the Bluetooth glyph to go Connected before tapping. Budget
 # covers the whole GATT bring-up: connect, service discovery, Status CCCD
@@ -103,28 +103,28 @@ tags:
     visible: 'Bluetooth Connected'
     timeout: 60000
 - extendedWaitUntil:
-    visible: 'Energy mode'
+    visible: 'Connection mode'
     timeout: 15000
 - extendedWaitUntil:
-    visible: 'High energy'
+    visible: 'Wi-Fi'
     timeout: 15000
 # Pairing must not have produced any Wi-Fi activity or UI: provisioning is a
 # manual fallback for a FAILED High switch, nothing here has asked for High yet.
 # This also retires the old wait for the automatic SCAN_WIFI to finish — the
 # device serialises radio work, so a scan still in flight made queueWifiOp
-# refuse the START_AP the High switch writes (serial log: `START_AP command`
+# refuse the START_AP the Wi-Fi switch writes (serial log: `START_AP command`
 # straight into `BLE notify: WIFI_FAILED`, no `START_AP executing` between).
 # With no scan to race, that hazard is gone rather than waited out.
 - assertNotVisible: 'Set up Wi-Fi'
 - assertNotVisible: 'Scanning for nearby networks…'
 # Android High is SoftAP-priority: this single tap runs subscribe → START_AP →
 # WIFI_READY:<ip> → the always-mounted useSoftApJoin performs the in-app join.
-- tapOn: 'High energy'
+- tapOn: 'Wi-Fi'
 # The connection modal is blocking and lives for the whole attempt, so unlike
 # the old inline row it is safe to assert: it is the single progress surface,
 # and the hotspot leg is the row this journey is really exercising.
 - extendedWaitUntil:
-    visible: 'Switching to High energy…'
+    visible: 'Switching to Wi-Fi…'
     timeout: 15000
 - assertVisible: 'Joining the device hotspot'
 
@@ -162,7 +162,7 @@ tags:
 # Do NOT assert on anything inside the manual Wi-Fi form here — on the happy
 # path it never mounts at all (the automatic hotspot route is what delivers
 # High, and the form exists only for the failure), and even after a failed
-# attempt reaching High clears `energySwitch`, closing the whole modal.
+# attempt reaching Wi-Fi mode clears `connectionSwitch`, closing the whole modal.
 #
 # The durable witness is the IP on the DeviceCard, which renders `device.ip` as
 # soon as connectedDeviceUpdate applies. Text selectors are regex — the dots

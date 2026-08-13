@@ -1,86 +1,87 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { SegmentedButtons, Text } from 'react-native-paper';
-import type { Device, EnergyMode } from '@/types/device';
+import type { Device, ConnectionMode } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
-import { switchToHigh, switchToLow } from '@/services/transport-switch';
-import { energyModeOf, isDeviceReachable } from '@/utils/device-helpers';
+import { switchToWifi, switchToBluetooth } from '@/services/transport-switch';
+import { connectionModeOf, isDeviceReachable } from '@/utils/device-helpers';
 
-type EnergyModePickerProps = {
+type ConnectionModePickerProps = {
   device: Device;
 };
 
 /**
- * Exclusive energy mode control (feature: exclusive-energy-modes). Pure render
- * + dispatch: Low = BLE-only, High = Wi-Fi/HTTP-only, and the switch itself is
+ * Exclusive connection mode control (feature: exclusive-energy-modes). Pure render
+ * + dispatch: Bluetooth = BLE-only, Wi-Fi = HTTP-only, and the switch itself is
  * orchestrated by `services/transport-switch.ts`.
  *
  * Deliberately owns NO progress or failure UI. Everything about establishing
  * the connection — the step list, errors, the hotspot choices and the manual
  * Wi-Fi form — lives in `ConnectionModal`, which opens off the same
- * `device.energySwitch` marker this dispatch creates. Settings previously
+ * `device.connectionSwitch` marker this dispatch creates. Settings previously
  * narrated a switch in three places at once (this component's spinner row, the
  * device card's blinking glyph, and a separate "Set up Wi-Fi" section); now it
  * narrates it in one.
  *
  * - Both segments are disabled mid-switch (re-entrancy guard — mirrors the
  *   firmware's 409) and when the device is unreachable on every channel.
- * - Low is permanently disabled for Wi-Fi-added devices (no BLE identity).
+ * - Bluetooth mode is permanently disabled for Wi-Fi-added devices (no BLE identity).
  */
-const EnergyModePicker: React.FC<EnergyModePickerProps> = ({ device }) => {
+const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const { updateDevice } = useDevicesPanel();
 
-  const mode: EnergyMode = energyModeOf(device);
-  const switching = device.energySwitch?.state === 'switching';
-  const lowLocked = device.transport === 'wifi';
+  const mode: ConnectionMode = connectionModeOf(device);
+  const switching = device.connectionSwitch?.state === 'switching';
+  const bluetoothLocked = device.transport === 'wifi';
   const canEdit = isDeviceReachable(device);
   // Optimistic: show the target while the switch runs (Paper SegmentedButtons
   // would otherwise snap back mid-flight).
-  const shown: EnergyMode = switching && device.energySwitch ? device.energySwitch.target : mode;
+  const shown: ConnectionMode =
+    switching && device.connectionSwitch ? device.connectionSwitch.target : mode;
 
   const onChange = (value: string) => {
     if (switching || value === mode) {
       return;
     }
-    if (value === 'low' && !lowLocked) {
-      void switchToLow(device, { updateDevice });
+    if (value === 'bluetooth' && !bluetoothLocked) {
+      void switchToBluetooth(device, { updateDevice });
       return;
     }
-    if (value === 'high') {
-      void switchToHigh(device, { updateDevice });
+    if (value === 'wifi') {
+      void switchToWifi(device, { updateDevice });
     }
   };
 
   return (
     <View style={styles.wrap}>
       <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
-        {translate('settings.energyModeHint')}
+        {translate('settings.connectionModeHint')}
       </Text>
       <SegmentedButtons
         value={shown}
         onValueChange={onChange}
         buttons={[
           {
-            value: 'low',
-            label: translate('settings.energyLow'),
-            disabled: switching || lowLocked || !canEdit,
-            accessibilityLabel: translate('settings.energyLow'),
+            value: 'bluetooth',
+            label: translate('settings.modeBluetooth'),
+            disabled: switching || bluetoothLocked || !canEdit,
+            accessibilityLabel: translate('settings.modeBluetooth'),
           },
           {
-            value: 'high',
-            label: translate('settings.energyHigh'),
+            value: 'wifi',
+            label: translate('settings.modeWifi'),
             disabled: switching || !canEdit,
-            accessibilityLabel: translate('settings.energyHigh'),
+            accessibilityLabel: translate('settings.modeWifi'),
           },
         ]}
       />
-      {lowLocked ? (
+      {bluetoothLocked ? (
         <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
-          {translate('settings.energyLowUnavailable')}
+          {translate('settings.modeBluetoothUnavailable')}
         </Text>
       ) : null}
     </View>
@@ -98,4 +99,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default EnergyModePicker;
+export default ConnectionModePicker;

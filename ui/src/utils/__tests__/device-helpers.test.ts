@@ -1,4 +1,4 @@
-import { energyModeOf, isDeviceReachable, normalizeDevice } from '@/utils/device-helpers';
+import { connectionModeOf, isDeviceReachable, normalizeDevice } from '@/utils/device-helpers';
 
 describe('normalizeDevice', () => {
   it('preserves v2 currentTransport and the associated ssid across updates', () => {
@@ -39,54 +39,60 @@ describe('normalizeDevice', () => {
   // exclusive-energy-modes: the migration default lives in normalizeDevice so
   // it covers storage load, addDevice and every updateDevice in one place.
   it.each([
-    ['bluetooth', 'low'],
-    ['wifi', 'high'],
-  ] as const)('always emits energyMode: a %s-added device defaults to %s', (transport, mode) => {
-    const device = normalizeDevice({ id: 'd1', name: 'baby', transport });
-    expect(device.energyMode).toBe(mode);
-  });
+    ['bluetooth', 'bluetooth'],
+    ['wifi', 'wifi'],
+  ] as const)(
+    'always emits connectionMode: a %s-added device defaults to %s',
+    (transport, mode) => {
+      const device = normalizeDevice({ id: 'd1', name: 'baby', transport });
+      expect(device.connectionMode).toBe(mode);
+    },
+  );
 
-  it('preserves an explicit energyMode over the transport default', () => {
-    // A BLE-added device that switched to High must not snap back to 'low' on
+  it('preserves an explicit connectionMode over the transport default', () => {
+    // A BLE-added device that switched to Wi-Fi must not snap back to 'bluetooth' on
     // the next updateDevice pass.
     const device = normalizeDevice({
       id: 'd1',
       name: 'baby',
       transport: 'bluetooth',
-      energyMode: 'high',
+      connectionMode: 'wifi',
     });
-    expect(device.energyMode).toBe('high');
+    expect(device.connectionMode).toBe('wifi');
   });
 
   it.each([
-    [{ target: 'high', state: 'switching', step: 'joining' }],
-    [{ target: 'low', state: 'failed', step: 'verifying' }],
-  ] as const)('preserves energySwitch %o across updates (silent-drop rule)', (energySwitch) => {
-    // Same rebuild-field-by-field hazard as apJoinState: a dropped energySwitch
-    // would strand the connection modal with no error anywhere.
-    const device = normalizeDevice({
-      id: 'd1',
-      name: 'baby',
-      transport: 'bluetooth',
-      energySwitch,
-    });
-    expect(device.energySwitch).toEqual(energySwitch);
-  });
+    [{ target: 'wifi', state: 'switching', step: 'joining' }],
+    [{ target: 'bluetooth', state: 'failed', step: 'verifying' }],
+  ] as const)(
+    'preserves connectionSwitch %o across updates (silent-drop rule)',
+    (connectionSwitch) => {
+      // Same rebuild-field-by-field hazard as apJoinState: a dropped connectionSwitch
+      // would strand the connection modal with no error anywhere.
+      const device = normalizeDevice({
+        id: 'd1',
+        name: 'baby',
+        transport: 'bluetooth',
+        connectionSwitch,
+      });
+      expect(device.connectionSwitch).toEqual(connectionSwitch);
+    },
+  );
 });
 
-describe('energyModeOf', () => {
+describe('connectionModeOf', () => {
   it('applies the same migration default without mutating the device', () => {
-    expect(energyModeOf({ transport: 'bluetooth' })).toBe('low');
-    expect(energyModeOf({ transport: 'wifi' })).toBe('high');
-    expect(energyModeOf({ transport: 'wifi', energyMode: 'low' })).toBe('low');
-    expect(energyModeOf({ transport: 'bluetooth', energyMode: 'high' })).toBe('high');
+    expect(connectionModeOf({ transport: 'bluetooth' })).toBe('bluetooth');
+    expect(connectionModeOf({ transport: 'wifi' })).toBe('wifi');
+    expect(connectionModeOf({ transport: 'wifi', connectionMode: 'bluetooth' })).toBe('bluetooth');
+    expect(connectionModeOf({ transport: 'bluetooth', connectionMode: 'wifi' })).toBe('wifi');
   });
 });
 
 describe('isDeviceReachable', () => {
   it('is an OR across both radios, not the mode-keyed channel', () => {
     // A stale mode is exactly what the user would be trying to correct, so the
-    // energy picker must stay usable over whichever link is actually alive.
+    // connection picker must stay usable over whichever link is actually alive.
     const base = { btState: 'disconnected', wifiState: 'disconnected' } as const;
     expect(isDeviceReachable({ ...base, btState: 'connected' })).toBe(true);
     expect(isDeviceReachable({ ...base, wifiState: 'connected', ip: '192.168.4.1' })).toBe(true);

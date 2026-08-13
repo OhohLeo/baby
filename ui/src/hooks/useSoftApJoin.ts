@@ -24,12 +24,12 @@ import {
   joinedSsid,
   releaseLocalNetwork,
 } from '@/services/network-binding';
-import type { ApJoinState, Device, EnergySwitch } from '@/types/device';
+import type { ApJoinState, Device, ConnectionSwitch } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
   connectedDeviceUpdate,
-  energyModeHighUpdate,
-  energySwitchFailedUpdate,
+  connectionModeWifiUpdate,
+  connectionSwitchFailedUpdate,
   httpRetryDeviceHooks,
   softApLostUpdate,
   statusSyncUpdate,
@@ -89,9 +89,9 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * that ordering survivable on the device side (it keeps pumping
  * `handleClient()` so the response flushes before the radio drops).
  *
- * BLE IS NOT A GATE (energy model)
+ * BLE IS NOT A GATE (connection model)
  * The effect used to require `btState === 'connected'` too, and released the
- * binding the moment BLE dropped. Under the current energy model that is
+ * binding the moment BLE dropped. Under the current connection model that is
  * wrong: once the app is provably joined to the SoftAP (associated + served
  * one HTTP request), the firmware FULLY TEARS BLE DOWN — advertising and
  * central — to save power, and restores it only after
@@ -155,15 +155,16 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
     let statusPollFailures = 0;
 
     /**
-     * Energy-mode switch state, read off `deviceRef` inside the long-lived
+     * Connection-mode switch state, read off `deviceRef` inside the long-lived
      * poll/rejoin closures (a dependency would tear the join down and restart
-     * it). While a HIGH switch runs this hook owns the resolution (health OK ⇒
-     * High, failure ⇒ surfaced); while a LOW switch runs the AP going away is
+     * it). While a WI-FI switch runs this hook owns the resolution (health OK ⇒
+     * Wi-Fi mode, failure ⇒ surfaced); while a BLUETOOTH switch runs the AP going away is
      * the EXPECTED teardown, so the fallback/poll-miss machinery must stand
-     * down instead of declaring the AP lost and clobbering `switchToLow`.
+     * down instead of declaring the AP lost and clobbering `switchToBluetooth`.
      */
-    const energySwitchNow = (): EnergySwitch | undefined => deviceRef.current?.energySwitch;
-    const lowSwitchInFlight = (): boolean => energySwitchNow()?.target === 'low';
+    const connectionSwitchNow = (): ConnectionSwitch | undefined =>
+      deviceRef.current?.connectionSwitch;
+    const bluetoothSwitchInFlight = (): boolean => connectionSwitchNow()?.target === 'bluetooth';
 
     const stopStatusPoll = (): void => {
       if (statusPollTimer !== null) {
@@ -186,9 +187,9 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       if (cancelled) {
         return;
       }
-      // A Low switch tearing the AP down lands here via racing listeners —
-      // that teardown is expected and `switchToLow` owns the outcome.
-      if (lowSwitchInFlight()) {
+      // A Bluetooth switch tearing the AP down lands here via racing listeners —
+      // that teardown is expected and `switchToBluetooth` owns the outcome.
+      if (bluetoothSwitchInFlight()) {
         return;
       }
       console.warn('useSoftApJoin: SoftAP appears to be gone, falling back to BLE', {
@@ -197,15 +198,15 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       });
       stopStatusPoll();
       // NOT silent (exclusive-energy-modes): losing the AP is either a failed
-      // High switch or the hotspot idle timeout ending High on its own. Both
-      // must be surfaced — `energySwitch: failed(high)` drives the Settings
+      // Wi-Fi switch or the hotspot idle timeout ending Wi-Fi mode on its own. Both
+      // must be surfaced — `connectionSwitch: failed(high)` drives the Settings
       // dialog (Android: Retry hotspot / Use home Wi-Fi) or inline error,
       // which doubles as the "offer to switch back" affordance.
       updateDevice(deviceId, {
         ...softApLostUpdate(),
         // Fail on whichever row the modal is showing — the AP can vanish while
         // we are still joining it or after, once the poll gives up.
-        ...energySwitchFailedUpdate('high', energySwitchNow()?.step ?? 'joining'),
+        ...connectionSwitchFailedUpdate('wifi', connectionSwitchNow()?.step ?? 'joining'),
       });
 
       const current = deviceRef.current;
@@ -218,7 +219,7 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
         }
         // Forced onto BLE even if the snapshot pre-dates the softApLostUpdate
         // above, with the U8 boot probe off — the AP that just vanished is
-        // exactly the HTTP surface it would otherwise adopt as High.
+        // exactly the HTTP surface it would otherwise adopt as Wi-Fi.
         return connectDevice(current, {
           updateDevice,
           via: 'ble',
@@ -245,10 +246,10 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
           if (cancelled) {
             return;
           }
-          // Expected silence during a High→Low switch: `POST /transport` was
+          // Expected silence during a Wi-Fi→Bluetooth switch: `POST /transport` was
           // accepted and the HTTP surface is going away by contract. Do not
-          // count it toward the AP-lost verdict — `switchToLow` owns this.
-          if (lowSwitchInFlight()) {
+          // count it toward the AP-lost verdict — `switchToBluetooth` owns this.
+          if (bluetoothSwitchInFlight()) {
             return;
           }
           statusPollFailures += 1;
@@ -286,22 +287,22 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
         return;
       }
       apJoinStateRef.current = state;
-      // Mirror the join onto the switch's progress row while a High switch is
+      // Mirror the join onto the switch's progress row while a Wi-Fi switch is
       // in flight — this hook owns the middle of that flow, and without the
       // mirror the modal's list would sit still through the join and the
       // health probe. `manual` / `unsupported` are left alone: the modal reads
       // `apJoinState` directly to swap in the manual-join instructions.
-      const sw = energySwitchNow();
+      const sw = connectionSwitchNow();
       const mirrorsStep =
         sw?.state === 'switching' &&
-        sw.target === 'high' &&
+        sw.target === 'wifi' &&
         (state === 'joining' || state === 'rejoining' || state === 'joined');
       updateDevice(deviceId, {
         apJoinState: state,
         ...(mirrorsStep
           ? {
-              energySwitch: {
-                target: 'high' as const,
+              connectionSwitch: {
+                target: 'wifi' as const,
                 state: 'switching' as const,
                 step: state === 'joined' ? ('verifying' as const) : ('joining' as const),
               },
@@ -339,25 +340,25 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       }
       if (!ok) {
         console.warn('useSoftApJoin: GET /health failed', { deviceIp, joined });
-        const sw = energySwitchNow();
-        // A High switch in flight must not fail silently: mark it so the
+        const sw = connectionSwitchNow();
+        // A Wi-Fi switch in flight must not fail silently: mark it so the
         // connection modal can offer the choices. The health probe IS the
         // verify leg, so that is the row that broke.
         updateDevice(deviceId, {
           ...wifiReachabilityErrorUpdate(),
-          ...(sw?.state === 'switching' && sw.target === 'high'
-            ? energySwitchFailedUpdate('high', 'verifying')
+          ...(sw?.state === 'switching' && sw.target === 'wifi'
+            ? connectionSwitchFailedUpdate('wifi', 'verifying')
             : {}),
         });
         return;
       }
-      // Proven reachable over the AP ⇒ the device IS in High energy: flip the
-      // mode, clear any in-flight `energySwitch` (this resolves the SoftAP
-      // path of `switchToHigh` AND the manual hotspot flow), and drop the
+      // Proven reachable over the AP ⇒ the device IS in Wi-Fi mode: flip the
+      // mode, clear any in-flight `connectionSwitch` (this resolves the SoftAP
+      // path of `switchToWifi` AND the manual hotspot flow), and drop the
       // stale BLE-connected paint (exclusivity invariant).
       updateDevice(deviceId, {
         ...connectedDeviceUpdate(deviceIp, 'ap'),
-        ...energyModeHighUpdate(),
+        ...connectionModeWifiUpdate(),
       });
       try {
         const status = await fetchStatus(baseUrl, retryHooks);
@@ -461,17 +462,17 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       if (cancelled || inFlight) {
         return;
       }
-      // The AP disappearing during a High→Low switch is the expected teardown
+      // The AP disappearing during a Wi-Fi→Bluetooth switch is the expected teardown
       // — chasing it would rejoin a network the device is deliberately
-      // dropping. `switchToLow` owns the outcome.
-      if (lowSwitchInFlight()) {
+      // dropping. `switchToBluetooth` owns the outcome.
+      if (bluetoothSwitchInFlight()) {
         return;
       }
       if (rejoins >= SOFTAP_REJOIN_MAX) {
         // Unlike a FIRST join's decline/timeout (which still falls to
         // 'manual' — BLE is guaranteed up at that point, so a human really can
         // join by hand), this is a re-join after having already been 'joined'.
-        // BLE may already be torn down by now (energy model), so 'manual'
+        // BLE may already be torn down by now (connection model), so 'manual'
         // would strand the user on a banner for an AP that is most likely
         // already gone — fall back toward BLE instead.
         fallBackToBle('rejoin-exhausted');

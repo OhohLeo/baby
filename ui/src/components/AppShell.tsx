@@ -67,8 +67,8 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
       {/* Heartbeat + GOING_TO_SLEEP for every bluetooth device — not only the
           selected tile — so idle PING keeps the link alive and sleep notices
           still land when another device is focused. The BLE half is gated on
-          energyMode INSIDE DeviceBleSession (High mounts no BLE session, but
-          the SoftAP join/poll session must stay mounted for High-via-hotspot). */}
+          connectionMode INSIDE DeviceBleSession (Wi-Fi mode mounts no BLE session, but
+          the SoftAP join/poll session must stay mounted for Wi-Fi-via-hotspot). */}
       {devices
         .filter((device) => device.transport === 'bluetooth')
         .map((device) => (

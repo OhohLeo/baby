@@ -9,13 +9,13 @@ export type Transport = 'bluetooth' | 'wifi';
 export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 'idle';
 
 /**
- * Exclusive energy modes (feature: exclusive-energy-modes).
- * - `'low'` — BLE-only: capture + status notifications; no photo preview.
- * - `'high'` — HTTP-only: capture + preview; BLE fully torn down.
+ * Exclusive connection modes (feature: exclusive-energy-modes).
+ * - `'bluetooth'` — BLE-only: capture + status notifications; no photo preview.
+ * - `'wifi'` — HTTP-only: capture + preview; BLE fully torn down.
  * App-side label over the wire `TRANSPORT:<kind>` / `current_transport`
  * reporting; no new wire concept.
  */
-export type EnergyMode = 'low' | 'high';
+export type ConnectionMode = 'bluetooth' | 'wifi';
 
 /**
  * Which leg of a switch is running. The modal renders one row per step, so
@@ -30,21 +30,21 @@ export type EnergyMode = 'low' | 'high';
  * - `'scanning'` / `'selecting'` — the manual fallback only: `SCAN_WIFI` in
  *   flight, then waiting for the user to pick a network and type a password.
  */
-export type EnergySwitchStep =
+export type ConnectionSwitchStep =
   'requesting' | 'bringUp' | 'joining' | 'verifying' | 'scanning' | 'selecting';
 
 /**
- * In-flight or failed energy-mode switch. Cleared (set `undefined`) once the
+ * In-flight or failed connection-mode switch. Cleared (set `undefined`) once the
  * target mode is confirmed. Its presence is what opens the connection modal,
  * and `step` is what the modal's progress list reads; `state: 'failed'` turns
  * that list into the failure surface — a failed switch is never silent. Also
- * doubles as the `expectingBleTeardown` flag: while `{target:'high',
+ * doubles as the `expectingBleTeardown` flag: while `{target:'wifi',
  * state:'switching'}` the BLE central drop is EXPECTED.
  */
-export type EnergySwitch = {
-  target: EnergyMode;
+export type ConnectionSwitch = {
+  target: ConnectionMode;
   state: 'switching' | 'failed';
-  step: EnergySwitchStep;
+  step: ConnectionSwitchStep;
 };
 
 /** In-app SoftAP join progress — see `Device.apJoinState`. */
@@ -77,13 +77,13 @@ export interface Device {
    */
   currentTransport?: DeviceTransport;
   /**
-   * Exclusive energy mode. Always populated by `normalizeDevice` (defaults:
-   * Wi-Fi-added devices are `'high'` from the start — and can never go
-   * `'low'`, they have no BLE identity — BLE-added devices start `'low'`).
+   * Exclusive connection mode. Always populated by `normalizeDevice` (defaults:
+   * Wi-Fi-added devices are `'wifi'` from the start — and can never go
+   * `'bluetooth'`, they have no BLE identity — BLE-added devices start `'bluetooth'`).
    */
-  energyMode?: EnergyMode;
-  /** In-flight/failed mode switch — see {@link EnergySwitch}. Per-session. */
-  energySwitch?: EnergySwitch;
+  connectionMode?: ConnectionMode;
+  /** In-flight/failed mode switch — see {@link ConnectionSwitch}. Per-session. */
+  connectionSwitch?: ConnectionSwitch;
   /**
    * Progress of the in-app SoftAP join (`useSoftApJoin`), independent of the
    * device-side `currentTransport`.

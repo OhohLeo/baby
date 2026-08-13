@@ -8,7 +8,7 @@ import {
  * Energy-mode switching on the WEB app (exclusive-energy-modes).
  *
  * Web flow under test: a Low device added over (stubbed) Web Bluetooth →
- * Settings shows the Energy mode picker → High is STA-ONLY (a browser cannot
+ * Settings shows the Connection mode picker → High is STA-ONLY (a browser cannot
  * join a SoftAP, `isLocalNetworkJoinSupported()` is false, so there is NO
  * hotspot dialog anywhere on web) → the switch runs `SWITCH:wifi` over BLE
  * and confirms over HTTP `GET /status` → back to Low via `POST /transport
@@ -28,17 +28,19 @@ const installStub = (page: Page, opts: { failSwitch?: boolean } = {}) =>
   installProvisioningBluetoothStub(page, { ...opts, exclusiveHttp: true });
 
 /** The picker's segments (Paper SegmentedButtons → aria-label on web). */
-const lowSegment = (page: Page) => page.getByLabel('Low energy', { exact: true });
-const highSegment = (page: Page) => page.getByLabel('High energy', { exact: true });
+const lowSegment = (page: Page) => page.getByLabel('Bluetooth', { exact: true });
+const highSegment = (page: Page) => page.getByLabel('Wi-Fi', { exact: true });
 
-test.describe('Settings energy-mode switch (web, STA-only)', () => {
+test.describe('Settings connection-mode switch (web, STA-only)', () => {
   test('Low → High over SWITCH:wifi, then High → Low over POST /transport', async ({ page }) => {
     await installStub(page);
     await addBleDeviceAndOpenSettings(page);
 
     // A BLE-added device starts Low: the picker renders both segments, and the
     // single-glyph rule shows Bluetooth only.
-    await expect(page.getByText('Energy mode', { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('Connection mode', { exact: true })).toBeVisible({
+      timeout: 10000,
+    });
     await expect(lowSegment(page)).toBeVisible();
     await expect(highSegment(page)).toBeVisible();
     await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible({ timeout: 10000 });
@@ -60,7 +62,7 @@ test.describe('Settings energy-mode switch (web, STA-only)', () => {
     // Stub: SWITCHING:wifi → CONNECTED:STA → WIFI_READY → TRANSPORT:wifi_sta,
     // and /status starts answering. The switch resolves into High, the modal
     // closes itself, and Settings shows a single Wi-Fi glyph.
-    await expect(page.getByText('Switching to High energy…')).toHaveCount(0, { timeout: 20000 });
+    await expect(page.getByText('Switching to Wi-Fi…')).toHaveCount(0, { timeout: 20000 });
     await expect(page.getByText('Joining the device hotspot')).toHaveCount(0);
     await expect(page.getByLabel('Wi-Fi Connected').first()).toBeVisible({ timeout: 20000 });
     await expect(page.getByLabel('Bluetooth Connected')).toHaveCount(0);
@@ -75,8 +77,10 @@ test.describe('Settings energy-mode switch (web, STA-only)', () => {
     await lowSegment(page).click();
     await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible({ timeout: 30000 });
     await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
-    await expect(page.getByText('Switching to Low energy…')).toHaveCount(0);
-    await expect(page.getByText('Could not switch energy mode', { exact: false })).toHaveCount(0);
+    await expect(page.getByText('Switching to Bluetooth…')).toHaveCount(0);
+    await expect(page.getByText('Could not switch connection mode', { exact: false })).toHaveCount(
+      0,
+    );
     // …and the section flips to the Bluetooth side of the same readout.
     await expect(page.getByText('Device name', { exact: true })).toBeVisible({ timeout: 10000 });
   });
@@ -85,14 +89,16 @@ test.describe('Settings energy-mode switch (web, STA-only)', () => {
     await installStub(page, { failSwitch: true });
     await addBleDeviceAndOpenSettings(page);
 
-    await expect(page.getByText('Energy mode', { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('Connection mode', { exact: true })).toBeVisible({
+      timeout: 10000,
+    });
     await highSegment(page).click();
 
     // Device answers SWITCHING:wifi then SWITCH_FAILED:wifi (no stored creds).
     // The modal stays open on the row that broke; web is STA-only, so there is
     // no hotspot retry, and the device stays Low behind it.
     await expect(
-      page.getByText('Could not switch energy mode. The device kept its current mode.'),
+      page.getByText('Could not switch connection mode. The device kept its current mode.'),
     ).toBeVisible({ timeout: 20000 });
     await expect(page.getByLabel('Retry hotspot')).toHaveCount(0);
     await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
@@ -105,7 +111,7 @@ test.describe('Settings energy-mode switch (web, STA-only)', () => {
     // Cancel abandons the attempt entirely: modal gone, picker usable again.
     await page.getByLabel('Cancel', { exact: true }).click();
     await expect(
-      page.getByText('Could not switch energy mode. The device kept its current mode.'),
+      page.getByText('Could not switch connection mode. The device kept its current mode.'),
     ).toHaveCount(0);
     await expect(page.getByText('Set up Wi-Fi')).toHaveCount(0);
     await expect(highSegment(page)).toBeVisible();

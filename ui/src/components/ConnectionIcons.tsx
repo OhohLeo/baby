@@ -5,8 +5,8 @@ import { useReduceMotion } from '@/hooks/use-reduce-motion';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
-import { energyModeOf } from '@/utils/device-helpers';
-import type { Device, EnergyMode } from '@/types/device';
+import { connectionModeOf } from '@/utils/device-helpers';
+import type { Device, ConnectionMode } from '@/types/device';
 
 type ConnectionIconsProps = {
   device: Device;
@@ -18,12 +18,12 @@ const BLINK_HALF_MS = 500;
 
 /**
  * Exactly ONE transport glyph per device (exclusive-energy-modes):
- *  - Low energy → Bluetooth glyph, colored by `btState` (connecting keeps the
+ *  - Bluetooth mode → Bluetooth glyph, colored by `btState` (connecting keeps the
  *    existing blink; `sleeping` keeps the sleep glyph; error → red).
- *  - High energy → Wi-Fi glyph, colored by `wifiState` (dim before the HTTP
+ *  - Wi-Fi mode → Wi-Fi glyph, colored by `wifiState` (dim before the HTTP
  *    surface is proven reachable, red on reachability error), with the
  *    existing green retry spinner while HTTP timeout retries are in flight.
- *  - While `energySwitch.state === 'switching'` the TARGET mode's glyph blinks
+ *  - While `connectionSwitch.state === 'switching'` the TARGET mode's glyph blinks
  *    (1 Hz opacity via the built-in `Animated` — seizure-safe, and
  *    `react-native-reanimated` is deliberately removed). With reduced motion
  *    on, the glyph stays solid and a small spinner conveys progress instead.
@@ -34,12 +34,13 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ device, size = 20, ga
   const [opacity] = useState(() => new Animated.Value(1));
   const reduceMotion = useReduceMotion();
 
-  const { btState, wifiState, httpRetrying, energySwitch } = device;
-  const energyMode = energyModeOf(device);
-  const switching = energySwitch?.state === 'switching';
+  const { btState, wifiState, httpRetrying, connectionSwitch } = device;
+  const connectionMode = connectionModeOf(device);
+  const switching = connectionSwitch?.state === 'switching';
   // The glyph shown is the TARGET mode's while a switch runs, else the mode's.
-  const glyphMode: EnergyMode = switching && energySwitch ? energySwitch.target : energyMode;
-  const blinkRequested = switching || (glyphMode === 'low' && btState === 'connecting');
+  const glyphMode: ConnectionMode =
+    switching && connectionSwitch ? connectionSwitch.target : connectionMode;
+  const blinkRequested = switching || (glyphMode === 'bluetooth' && btState === 'connecting');
   const blinking = blinkRequested && !reduceMotion;
 
   useEffect(() => {
@@ -72,7 +73,7 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ device, size = 20, ga
 
   const switchingLabel = switching
     ? translate(
-        glyphMode === 'high' ? 'settings.energySwitchingHigh' : 'settings.energySwitchingLow',
+        glyphMode === 'wifi' ? 'settings.modeSwitchingWifi' : 'settings.modeSwitchingBluetooth',
       )
     : null;
 
@@ -91,7 +92,7 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ device, size = 20, ga
   let glyphLabel: string;
   let showSpinner = switching && reduceMotion;
 
-  if (glyphMode === 'high') {
+  if (glyphMode === 'wifi') {
     const wifiStateLabel =
       wifiState === 'error' ? translate('common.error') : translate('common.connected');
     glyph = 'wifi';
@@ -100,7 +101,7 @@ const ConnectionIcons: React.FC<ConnectionIconsProps> = ({ device, size = 20, ga
     glyphLabel = switchingLabel ?? `${translate('common.wifi')} ${wifiStateLabel}`;
     showSpinner = showSpinner || httpRetrying === true;
   } else {
-    // Low energy — Bluetooth side. Sleep glyph is terminal for the session.
+    // Bluetooth mode — Bluetooth side. Sleep glyph is terminal for the session.
     if (btState === 'sleeping' && !switching) {
       return (
         <View style={[styles.row, { gap }]}>

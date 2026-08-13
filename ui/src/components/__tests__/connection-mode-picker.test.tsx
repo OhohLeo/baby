@@ -3,14 +3,14 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 import { makeDevice } from '@/__tests__/test-support';
 import type { Device } from '@/types/device';
 
-import EnergyModePicker from '@/components/EnergyModePicker';
+import ConnectionModePicker from '@/components/ConnectionModePicker';
 
 const mockSwitchToHigh = jest.fn().mockResolvedValue(undefined);
 const mockSwitchToLow = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/services/transport-switch', () => ({
   __esModule: true,
-  switchToHigh: (...args: unknown[]) => mockSwitchToHigh(...args),
-  switchToLow: (...args: unknown[]) => mockSwitchToLow(...args),
+  switchToWifi: (...args: unknown[]) => mockSwitchToHigh(...args),
+  switchToBluetooth: (...args: unknown[]) => mockSwitchToLow(...args),
 }));
 
 // Shared stubs — see `@/__tests__/test-support` for why they are not inline.
@@ -78,14 +78,14 @@ jest.mock('react-native-paper', () => {
   return { Text: ReactNative.Text, Button, SegmentedButtons };
 });
 
-/** Low-energy BLE device (the migration default — no explicit energyMode). */
+/** Bluetooth-mode BLE device (the migration default — no explicit connectionMode). */
 function makeLowDevice(overrides: Partial<Device> = {}): Device {
   return makeDevice(overrides);
 }
 
 function makeHighDevice(overrides: Partial<Device> = {}): Device {
   return makeDevice({
-    energyMode: 'high',
+    connectionMode: 'wifi',
     currentTransport: 'wifi_ap',
     ip: '192.168.4.1',
     wifiState: 'connected',
@@ -98,29 +98,29 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
-describe('EnergyModePicker — rendering', () => {
-  it('renders both segments, the hint, and the current mode for a Low device', () => {
-    render(<EnergyModePicker device={makeLowDevice()} />);
+describe('ConnectionModePicker — rendering', () => {
+  it('renders both segments, the hint, and the current mode for a Bluetooth-mode device', () => {
+    render(<ConnectionModePicker device={makeLowDevice()} />);
 
-    expect(screen.getByText('settings.energyModeHint')).toBeTruthy();
-    expect(screen.getByLabelText('settings.energyLow')).toBeTruthy();
-    expect(screen.getByLabelText('settings.energyHigh')).toBeTruthy();
-    expect(screen.getByText('selected:low')).toBeTruthy();
-    expect(screen.queryByText('settings.energyLowUnavailable')).toBeNull();
+    expect(screen.getByText('settings.connectionModeHint')).toBeTruthy();
+    expect(screen.getByLabelText('settings.modeBluetooth')).toBeTruthy();
+    expect(screen.getByLabelText('settings.modeWifi')).toBeTruthy();
+    expect(screen.getByText('selected:bluetooth')).toBeTruthy();
+    expect(screen.queryByText('settings.modeBluetoothUnavailable')).toBeNull();
   });
 
-  it('shows High selected for a High device', () => {
-    render(<EnergyModePicker device={makeHighDevice()} />);
-    expect(screen.getByText('selected:high')).toBeTruthy();
+  it('shows Wi-Fi selected for a Wi-Fi-mode device', () => {
+    render(<ConnectionModePicker device={makeHighDevice()} />);
+    expect(screen.getByText('selected:wifi')).toBeTruthy();
   });
 });
 
-describe('EnergyModePicker — dispatch', () => {
-  it('selecting High dispatches switchToHigh', () => {
+describe('ConnectionModePicker — dispatch', () => {
+  it('selecting Wi-Fi dispatches switchToWifi', () => {
     const device = makeLowDevice();
-    render(<EnergyModePicker device={device} />);
+    render(<ConnectionModePicker device={device} />);
 
-    fireEvent.press(screen.getByLabelText('settings.energyHigh'));
+    fireEvent.press(screen.getByLabelText('settings.modeWifi'));
 
     // No `preferHotspot` — the picker is not where the route is chosen. The
     // orchestration defaults to the platform capability, and the connection
@@ -129,86 +129,86 @@ describe('EnergyModePicker — dispatch', () => {
     expect(mockSwitchToLow).not.toHaveBeenCalled();
   });
 
-  it('selecting Low on a High device dispatches switchToLow', () => {
+  it('selecting Bluetooth on a Wi-Fi-mode device dispatches switchToBluetooth', () => {
     const device = makeHighDevice();
-    render(<EnergyModePicker device={device} />);
+    render(<ConnectionModePicker device={device} />);
 
-    fireEvent.press(screen.getByLabelText('settings.energyLow'));
+    fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
 
     expect(mockSwitchToLow).toHaveBeenCalledWith(device, { updateDevice: mockUpdateDevice });
     expect(mockSwitchToHigh).not.toHaveBeenCalled();
   });
 
   it('re-selecting the current mode never dispatches a switch', () => {
-    render(<EnergyModePicker device={makeLowDevice()} />);
+    render(<ConnectionModePicker device={makeLowDevice()} />);
 
-    fireEvent.press(screen.getByLabelText('settings.energyLow'));
+    fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
 
     expect(mockSwitchToLow).not.toHaveBeenCalled();
     expect(mockSwitchToHigh).not.toHaveBeenCalled();
   });
 });
 
-describe('EnergyModePicker — in-flight switch', () => {
+describe('ConnectionModePicker — in-flight switch', () => {
   const switchingDevice = () =>
-    makeLowDevice({ energySwitch: { target: 'high', state: 'switching', step: 'bringUp' } });
+    makeLowDevice({ connectionSwitch: { target: 'wifi', state: 'switching', step: 'bringUp' } });
 
   it('optimistically shows the TARGET mode, and narrates nothing itself', () => {
-    render(<EnergyModePicker device={switchingDevice()} />);
+    render(<ConnectionModePicker device={switchingDevice()} />);
 
-    // Still a Low device, but the picker must not snap back mid-flight.
-    expect(screen.getByText('selected:high')).toBeTruthy();
+    // Still a Bluetooth-mode device, but the picker must not snap back mid-flight.
+    expect(screen.getByText('selected:wifi')).toBeTruthy();
     // The progress copy belongs to the connection modal now — Settings used to
     // narrate the same transition in three places at once.
-    expect(screen.queryByText('settings.energySwitchingHigh')).toBeNull();
+    expect(screen.queryByText('settings.modeSwitchingWifi')).toBeNull();
   });
 
   it('disables both segments while switching — the re-entrancy guard', () => {
-    render(<EnergyModePicker device={switchingDevice()} />);
+    render(<ConnectionModePicker device={switchingDevice()} />);
 
-    fireEvent.press(screen.getByLabelText('settings.energyHigh'));
-    fireEvent.press(screen.getByLabelText('settings.energyLow'));
+    fireEvent.press(screen.getByLabelText('settings.modeWifi'));
+    fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
 
     expect(mockSwitchToHigh).not.toHaveBeenCalled();
     expect(mockSwitchToLow).not.toHaveBeenCalled();
   });
 
-  it('shows the Low target optimistically for a Low-bound switch', () => {
+  it('shows the Bluetooth target optimistically for a Bluetooth-bound switch', () => {
     render(
-      <EnergyModePicker
+      <ConnectionModePicker
         device={makeHighDevice({
-          energySwitch: { target: 'low', state: 'switching', step: 'requesting' },
+          connectionSwitch: { target: 'bluetooth', state: 'switching', step: 'requesting' },
         })}
       />,
     );
-    expect(screen.getByText('selected:low')).toBeTruthy();
+    expect(screen.getByText('selected:bluetooth')).toBeTruthy();
   });
 });
 
-describe('EnergyModePicker — Wi-Fi-added device (no BLE identity)', () => {
+describe('ConnectionModePicker — Wi-Fi-added device (no BLE identity)', () => {
   const wifiAdded = () => makeHighDevice({ transport: 'wifi' });
 
-  it('locks Low with the explanatory hint', () => {
-    render(<EnergyModePicker device={wifiAdded()} />);
-    expect(screen.getByText('settings.energyLowUnavailable')).toBeTruthy();
+  it('locks Bluetooth with the explanatory hint', () => {
+    render(<ConnectionModePicker device={wifiAdded()} />);
+    expect(screen.getByText('settings.modeBluetoothUnavailable')).toBeTruthy();
   });
 
-  it('a Low tap never dispatches', () => {
-    render(<EnergyModePicker device={wifiAdded()} />);
-    fireEvent.press(screen.getByLabelText('settings.energyLow'));
+  it('a Bluetooth tap never dispatches', () => {
+    render(<ConnectionModePicker device={wifiAdded()} />);
+    fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
     expect(mockSwitchToLow).not.toHaveBeenCalled();
   });
 });
 
-describe('EnergyModePicker — unreachable device (canEdit gate)', () => {
+describe('ConnectionModePicker — unreachable device (canEdit gate)', () => {
   it('disables both segments when there is no channel to switch over', () => {
     render(
-      <EnergyModePicker
+      <ConnectionModePicker
         device={makeLowDevice({ btState: 'disconnected', wifiState: 'disconnected' })}
       />,
     );
 
-    fireEvent.press(screen.getByLabelText('settings.energyHigh'));
+    fireEvent.press(screen.getByLabelText('settings.modeWifi'));
 
     expect(mockSwitchToHigh).not.toHaveBeenCalled();
   });
