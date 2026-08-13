@@ -8,6 +8,7 @@ import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { isLocalNetworkJoinSupported } from '@/services/network-binding';
 import {
   switchToBluetooth,
+  switchToOff,
   switchToWifiDirect,
   switchToWifiNetwork,
 } from '@/services/transport-switch';
@@ -24,15 +25,16 @@ type UpdateDevice = ReturnType<typeof useDevicesPanel>['updateDevice'];
  * branch in an if-ladder.
  */
 const DISPATCH: Record<ConnectionMode, (device: Device, updateDevice: UpdateDevice) => void> = {
+  off: (device, updateDevice) => void switchToOff(device, { updateDevice }),
   bluetooth: (device, updateDevice) => void switchToBluetooth(device, { updateDevice }),
   wifi_direct: (device, updateDevice) => void switchToWifiDirect(device, { updateDevice }),
   wifi_network: (device, updateDevice) => void switchToWifiNetwork(device, { updateDevice }),
 };
 
 /**
- * Exclusive connection mode control. Pure render + dispatch: Bluetooth =
- * BLE-only, either Wi-Fi mode = HTTP-only, and the switch itself is
- * orchestrated by `services/transport-switch.ts`.
+ * Exclusive connection mode control. Pure render + dispatch: no connection =
+ * deep sleep, Bluetooth = BLE-only, either Wi-Fi mode = HTTP-only, and the
+ * switch itself is orchestrated by `services/transport-switch.ts`.
  *
  * Deliberately owns NO progress or failure UI. Everything about establishing
  * the connection — the step list, errors, the hotspot choices and the manual
@@ -61,6 +63,9 @@ const DISPATCH: Record<ConnectionMode, (device: Device, updateDevice: UpdateDevi
  * mirrors the firmware's 409) and when the device is unreachable on every
  * channel; Bluetooth stays permanently disabled for Wi-Fi-added devices, which
  * have no BLE identity.
+ *
+ * Once the device is asleep every segment is disabled, because there is no
+ * radio left to ask. Waking it is the devices sheet's job, not this picker's.
  */
 const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) => {
   const t = useThemeTokens();
@@ -94,6 +99,14 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
   const showNetwork = !onWifi || mode === 'wifi_network';
 
   const buttons = [
+    {
+      // Always offered while any link is alive: whatever the device is doing,
+      // "stop and sleep" is reachable over the radio carrying this very screen.
+      value: 'off',
+      label: translate('settings.modeOff'),
+      disabled: switching || !canEdit,
+      accessibilityLabel: translate('settings.modeOff'),
+    },
     {
       value: 'bluetooth',
       label: translate('settings.modeBluetooth'),

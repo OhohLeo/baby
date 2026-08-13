@@ -16,12 +16,31 @@ import ConnectionSteps, {
   WIFI_STA_STEPS,
   BLUETOOTH_STEPS,
   MANUAL_STEPS,
+  OFF_STEPS,
 } from './ConnectionSteps';
 import SoftApManualFallback from './SoftApManualFallback';
 import WifiManualForm from './WifiManualForm';
 
 /** How long the completed step list stays up before the modal closes itself. */
 const CONNECTION_SUCCESS_HOLD_MS = 900;
+
+function doneKey(target: ConnectionMode) {
+  if (target === 'off') {
+    return 'connectSteps.doneOff' as const;
+  }
+  return isWifiMode(target)
+    ? ('connectSteps.doneWifi' as const)
+    : ('connectSteps.doneBluetooth' as const);
+}
+
+function switchingKey(target: ConnectionMode) {
+  if (target === 'off') {
+    return 'settings.modeSwitchingOff' as const;
+  }
+  return isWifiMode(target)
+    ? ('settings.modeSwitchingWifi' as const)
+    : ('settings.modeSwitchingBluetooth' as const);
+}
 
 /** Which sequence of steps the current attempt walks. */
 type SwitchPath = 'hotspot' | 'sta' | 'manual';
@@ -32,6 +51,9 @@ type ConnectionModalProps = {
 };
 
 function stepsFor(target: ConnectionMode, path: SwitchPath): ConnectionSwitchStep[] {
+  if (target === 'off') {
+    return OFF_STEPS;
+  }
   if (target === 'bluetooth') {
     return BLUETOOTH_STEPS;
   }
@@ -163,13 +185,7 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
   const manualInFlight = path === 'manual' && switchingToWifi;
   const showManualForm =
     switchingToWifi && (manualInFlight || (failed && canProvisionWifi(device)));
-  const title = succeeded
-    ? translate(
-        isWifiMode(succeeded.target) ? 'connectSteps.doneWifi' : 'connectSteps.doneBluetooth',
-      )
-    : translate(
-        isWifiMode(target) ? 'settings.modeSwitchingWifi' : 'settings.modeSwitchingBluetooth',
-      );
+  const title = succeeded ? translate(doneKey(succeeded.target)) : translate(switchingKey(target));
 
   // Same early return as `DevicesSheet`: RN's `Modal` gates on `visible`, but
   // returning null keeps the subtree (and the manual form's BLE subscription)

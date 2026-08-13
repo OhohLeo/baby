@@ -21,6 +21,11 @@ export const WIFI_HOTSPOT_STEPS: ConnectionSwitchStep[] = [
 ];
 export const WIFI_STA_STEPS: ConnectionSwitchStep[] = ['requesting', 'bringUp', 'verifying'];
 export const BLUETOOTH_STEPS: ConnectionSwitchStep[] = ['requesting', 'bringUp', 'verifying'];
+/**
+ * Sleeping has exactly one leg: ask, and the device is gone. There is no
+ * bring-up to wait on and nothing to verify — the link dying IS the success.
+ */
+export const OFF_STEPS: ConnectionSwitchStep[] = ['requesting'];
 export const MANUAL_STEPS: ConnectionSwitchStep[] = [
   'scanning',
   'selecting',
@@ -48,6 +53,7 @@ type ConnectionStepsProps = {
  * against the dictionary instead of degrading to `string`.
  */
 type StepLabelKey =
+  | 'requestingOff'
   | 'requestingWifi'
   | 'requestingBluetooth'
   | 'bringUpWifi'
@@ -59,6 +65,11 @@ type StepLabelKey =
   | 'selecting';
 
 function labelKeyOf(step: ConnectionSwitchStep, target: ConnectionMode): StepLabelKey {
+  // Sleeping only ever reaches `requesting`, and reads nothing like a switch —
+  // "asking the device to switch (over Wi-Fi)" would be actively wrong.
+  if (target === 'off') {
+    return 'requestingOff';
+  }
   const suffix = isWifiMode(target) ? 'Wifi' : 'Bluetooth';
   switch (step) {
     case 'requesting':

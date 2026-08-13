@@ -21,7 +21,12 @@ export function connectionModeOf(
   device: Pick<Device, 'connectionMode' | 'transport' | 'currentTransport'>,
 ): ConnectionMode {
   const stored = device.connectionMode as ConnectionMode | LegacyConnectionMode | undefined;
-  if (stored === 'bluetooth' || stored === 'wifi_direct' || stored === 'wifi_network') {
+  if (
+    stored === 'off' ||
+    stored === 'bluetooth' ||
+    stored === 'wifi_direct' ||
+    stored === 'wifi_network'
+  ) {
     return stored;
   }
   if (stored === 'low') {

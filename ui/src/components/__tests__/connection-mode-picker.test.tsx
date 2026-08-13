@@ -8,11 +8,13 @@ import ConnectionModePicker from '@/components/ConnectionModePicker';
 const mockSwitchToWifiDirect = jest.fn().mockResolvedValue(undefined);
 const mockSwitchToWifiNetwork = jest.fn().mockResolvedValue(undefined);
 const mockSwitchToBluetooth = jest.fn().mockResolvedValue(undefined);
+const mockSwitchToOff = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/services/transport-switch', () => ({
   __esModule: true,
   switchToWifiDirect: (...args: unknown[]) => mockSwitchToWifiDirect(...args),
   switchToWifiNetwork: (...args: unknown[]) => mockSwitchToWifiNetwork(...args),
   switchToBluetooth: (...args: unknown[]) => mockSwitchToBluetooth(...args),
+  switchToOff: (...args: unknown[]) => mockSwitchToOff(...args),
 }));
 
 // Whether this platform can join a hotspot in-app decides whether the direct
@@ -127,6 +129,7 @@ describe('ConnectionModePicker — rendering', () => {
     render(<ConnectionModePicker device={makeLowDevice()} />);
 
     expect(screen.getByText('settings.connectionModeHint')).toBeTruthy();
+    expect(screen.getByLabelText('settings.modeOff')).toBeTruthy();
     expect(screen.getByLabelText('settings.modeBluetooth')).toBeTruthy();
     expect(screen.getByLabelText('settings.modeWifiDirect')).toBeTruthy();
     expect(screen.getByLabelText('settings.modeWifiNetwork')).toBeTruthy();
@@ -272,6 +275,50 @@ describe('ConnectionModePicker — Wi-Fi-added device (no BLE identity)', () => 
     render(<ConnectionModePicker device={wifiAdded()} />);
     fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
     expect(mockSwitchToBluetooth).not.toHaveBeenCalled();
+  });
+});
+
+// The follow-up `ble-heartbeat-deep-sleep-status` named: it shipped the SLEEP
+// opcode with no user affordance, and this is the affordance.
+describe('ConnectionModePicker — no connection (deep sleep)', () => {
+  it('is offered from every live mode, because the live radio is what carries the request', () => {
+    for (const device of [makeLowDevice(), makeNetworkDevice(), makeDirectDevice()]) {
+      const view = render(<ConnectionModePicker device={device} />);
+      expect(screen.getByLabelText('settings.modeOff')).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it('dispatches switchToOff and nothing else', () => {
+    const device = makeLowDevice();
+    render(<ConnectionModePicker device={device} />);
+
+    fireEvent.press(screen.getByLabelText('settings.modeOff'));
+
+    expect(mockSwitchToOff).toHaveBeenCalledWith(device, { updateDevice: mockUpdateDevice });
+    expect(mockSwitchToBluetooth).not.toHaveBeenCalled();
+    expect(mockSwitchToWifiDirect).not.toHaveBeenCalled();
+    expect(mockSwitchToWifiNetwork).not.toHaveBeenCalled();
+  });
+
+  it('disables everything once the device is asleep — there is no radio left to ask', () => {
+    // Waking it belongs to the devices sheet, not to this picker.
+    render(
+      <ConnectionModePicker
+        device={makeLowDevice({
+          connectionMode: 'off',
+          btState: 'sleeping',
+          wifiState: 'disconnected',
+        })}
+      />,
+    );
+
+    expect(screen.getByText('selected:off')).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
+    fireEvent.press(screen.getByLabelText('settings.modeWifiNetwork'));
+
+    expect(mockSwitchToBluetooth).not.toHaveBeenCalled();
+    expect(mockSwitchToWifiNetwork).not.toHaveBeenCalled();
   });
 });
 

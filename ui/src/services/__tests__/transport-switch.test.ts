@@ -7,10 +7,11 @@ import {
   WIFI_CONNECT_TIMEOUT_MS,
 } from '@/constants/ble';
 import * as ble from '@/services/ble';
-import { fetchStatus, postTransport } from '@/services/http';
+import { fetchStatus, postSleep, postTransport } from '@/services/http';
 import * as networkBinding from '@/services/network-binding';
 import {
   switchToBluetooth,
+  switchToOff,
   switchToWifiDirect,
   switchToWifiNetwork,
 } from '@/services/transport-switch';
@@ -31,6 +32,7 @@ jest.mock('@/services/ble', () => ({
   __esModule: true,
   startAccessPoint: jest.fn(async () => undefined),
   switchTransport: jest.fn(async () => undefined),
+  writeSleep: jest.fn(async () => undefined),
   subscribeWifiProvisioning: jest.fn((_deviceId: string, handlers: ProvisioningHandlers) => {
     mockProvisioningHandlers = handlers;
     return { ready: Promise.resolve(), remove: mockSubRemove };
@@ -41,6 +43,7 @@ jest.mock('@/services/http', () => ({
   __esModule: true,
   fetchStatus: jest.fn(),
   postTransport: jest.fn(),
+  postSleep: jest.fn(),
 }));
 
 jest.mock('@/services/network-binding', () => ({
@@ -404,5 +407,90 @@ describe('switchToBluetooth', () => {
     await runSwitchToLow(makeHighDevice({ ip: undefined }), updateDevice);
 
     expect(postTransportMock).toHaveBeenCalledWith('ble', undefined);
+  });
+});
+
+/**
+ * → No connection. The affordance `ble-heartbeat-deep-sleep-status` deferred:
+ * `ble.writeSleep` shipped there with no caller but its own unit test.
+ */
+describe('switchToOff — deep sleep over whichever radio is live', () => {
+  const sleepMock = postSleep as jest.MockedFunction<typeof postSleep>;
+  const writeSleepMock = ble.writeSleep as jest.MockedFunction<typeof ble.writeSleep>;
+
+  it('writes the BLE SLEEP opcode when Bluetooth is the live link', async () => {
+    const updateDevice = jest.fn();
+
+    await switchToOff(makeLowDevice({ btState: 'connected' }), { updateDevice });
+
+    expect(writeSleepMock).toHaveBeenCalledWith('device-1');
+    expect(sleepMock).not.toHaveBeenCalled();
+    // No progress marker on the happy path: the marker is what puts the
+    // connection modal on screen, and a single round trip has nothing to narrate.
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      connectionMode: 'off',
+      connectionSwitch: undefined,
+    });
+  });
+
+  it('leaves the sleeping presentation to the session hook on the BLE path', async () => {
+    // `GOING_TO_SLEEP` is what flips btState and records the notification —
+    // duplicating either here would double-report the same transition.
+    const updateDevice = jest.fn();
+
+    await switchToOff(makeLowDevice({ btState: 'connected' }), { updateDevice });
+
+    const patch = updateDevice.mock.calls[0][1];
+    expect(patch).not.toHaveProperty('btState');
+    expect(patch).not.toHaveProperty('wifiState');
+  });
+
+  it('POSTs /sleep to the device IP when Wi-Fi is the live link', async () => {
+    sleepMock.mockResolvedValue(true);
+    const updateDevice = jest.fn();
+
+    await switchToOff(makeHighDevice(), { updateDevice });
+
+    expect(sleepMock).toHaveBeenCalledWith('http://192.168.4.1');
+    expect(writeSleepMock).not.toHaveBeenCalled();
+    // No GOING_TO_SLEEP arrives on this path — BLE is down by construction —
+    // so the Wi-Fi paint has to be cleared right here.
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      connectionMode: 'off',
+      connectionSwitch: undefined,
+      connected: false,
+      wifiState: 'disconnected',
+      btState: 'sleeping',
+      currentTransport: 'idle',
+      ip: undefined,
+      httpRetrying: false,
+      apJoinState: undefined,
+    });
+  });
+
+  it('surfaces a refusal instead of claiming the device slept', async () => {
+    // The contract's 500 — the device could not begin the sequence and stays
+    // awake. Silence here would leave the picker showing a mode that is a lie.
+    sleepMock.mockResolvedValue(false);
+    const updateDevice = jest.fn();
+
+    await switchToOff(makeHighDevice(), { updateDevice });
+
+    expect(updateDevice).toHaveBeenCalledWith(
+      'device-1',
+      connectionSwitchFailedUpdate('off', 'requesting'),
+    );
+  });
+
+  it('surfaces a thrown transport error the same way', async () => {
+    sleepMock.mockRejectedValue(new Error('network down'));
+    const updateDevice = jest.fn();
+
+    await switchToOff(makeHighDevice(), { updateDevice });
+
+    expect(updateDevice).toHaveBeenCalledWith(
+      'device-1',
+      connectionSwitchFailedUpdate('off', 'requesting'),
+    );
   });
 });

@@ -55,10 +55,12 @@ const en = {
     // (Direct) or the household one (Rejoin).
     connectionMode: 'Connection mode',
     connectionModeHint:
-      'Bluetooth captures photos but cannot show them. Direct connection joins the camera’s own Wi-Fi; Rejoin network puts the camera back on your home Wi-Fi. Both show photos.',
+      'No connection puts the camera into deep sleep. Bluetooth captures photos but cannot show them. Direct connection joins the camera’s own Wi-Fi; Rejoin network puts the camera back on your home Wi-Fi. Both show photos.',
+    modeOff: 'No connection',
     modeBluetooth: 'Bluetooth',
     modeWifiDirect: 'Direct connection',
     modeWifiNetwork: 'Rejoin network',
+    modeSwitchingOff: 'Putting the camera to sleep…',
     modeSwitchingBluetooth: 'Switching to Bluetooth…',
     modeSwitchingWifi: 'Switching to Wi-Fi…',
     modeSwitchFailed: 'Could not switch connection mode. The device kept its current mode.',
@@ -184,6 +186,9 @@ const en = {
     scanningSub: 'The device is scanning nearby Wi-Fi',
     selecting: 'Choose a network',
     selectingSub: 'Pick a network and enter its password',
+    requestingOff: 'Asking the camera to sleep',
+    requestingOffSub: 'Sending the request over the live connection',
+    doneOff: 'Camera asleep',
     doneWifi: 'Connected over Wi-Fi',
     doneBluetooth: 'Connected over Bluetooth',
   },
@@ -291,9 +296,11 @@ export type TranslationDictionary = {
     appVersion: string;
     connectionMode: string;
     connectionModeHint: string;
+    modeOff: string;
     modeBluetooth: string;
     modeWifiDirect: string;
     modeWifiNetwork: string;
+    modeSwitchingOff: string;
     modeSwitchingBluetooth: string;
     modeSwitchingWifi: string;
     modeSwitchFailed: string;
@@ -392,6 +399,9 @@ export type TranslationDictionary = {
     scanningSub: string;
     selecting: string;
     selectingSub: string;
+    requestingOff: string;
+    requestingOffSub: string;
+    doneOff: string;
     doneWifi: string;
     doneBluetooth: string;
   };

@@ -52,6 +52,9 @@ const TransportSwitchResultSchema = z.object({
 
 const HttpErrorSchema = z.object({ error: z.string() });
 
+/** `POST /sleep` 200 body — parity for the BLE `GOING_TO_SLEEP` Status token. */
+const SleepResultSchema = z.object({ status: z.literal('sleeping') });
+
 /**
  * Outcome of `POST /transport` (exclusive-energy-modes). Like `postCapture`,
  * the documented non-2xx answers are RETURNED, not thrown — `withHttpRetries`
@@ -184,6 +187,40 @@ export async function postTransport(
     const data = await response.json();
     const { transport, state } = TransportSwitchResultSchema.parse(data);
     return state === 'active' ? { kind: 'active', transport } : { kind: 'switching', transport };
+  }, options);
+}
+
+/**
+ * `POST /sleep` — HTTP parity for the BLE `SLEEP` opcode
+ * (contracts/http/openapi.yaml `/sleep`). What makes "no connection" reachable
+ * from Wi-Fi without first walking the device back to Bluetooth.
+ *
+ * Returns `true` when the device acknowledged and is going down.
+ *
+ * THE CONNECTION DYING RIGHT AFTER THE 200 IS SUCCESS, NOT FAILURE. The device
+ * answers first and only then tears its radios down, so the body settles this
+ * call before the socket closes — the same shape as `postTransport('ble')`'s
+ * documented expected teardown. A subsequent request failing is the *proof*
+ * it worked, and nothing here should retry into that silence: `withHttpRetries`
+ * only retries a thrown error, and a 200 never throws.
+ */
+export async function postSleep(
+  baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
+): Promise<boolean> {
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(`${baseUrl}/sleep`, { method: 'POST' }, timeoutMs);
+    if (response.status === 500) {
+      // Contract's only documented failure: the device could not begin the
+      // sleep sequence (e.g. a USB host holds the card). It stays awake.
+      return false;
+    }
+    if (!response.ok) {
+      // Out of contract — a genuine fault, not a documented outcome.
+      throw new Error(`Unexpected /sleep response: ${response.status}`);
+    }
+    const data = await response.json().catch(() => null);
+    return SleepResultSchema.safeParse(data).success;
   }, options);
 }
 

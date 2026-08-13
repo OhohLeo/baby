@@ -93,6 +93,10 @@ describe('connectionModeOf', () => {
     expect(connectionModeOf({ transport: 'bluetooth', connectionMode: 'wifi_direct' })).toBe(
       'wifi_direct',
     );
+    // 'off' must survive too: a sleeping device silently reverting to its
+    // transport default would show a live mode for a device that is not there.
+    expect(connectionModeOf({ transport: 'bluetooth', connectionMode: 'off' })).toBe('off');
+    expect(connectionModeOf({ transport: 'wifi', connectionMode: 'off' })).toBe('off');
   });
 
   // Devices persist to AsyncStorage, so records written before this feature

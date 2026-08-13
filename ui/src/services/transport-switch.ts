@@ -6,7 +6,12 @@ import {
   WIFI_CONNECT_TIMEOUT_MS,
 } from '@/constants/ble';
 import * as ble from '@/services/ble';
-import { fetchStatus, postTransport, type TransportSwitchOutcome } from '@/services/http';
+import {
+  fetchStatus,
+  postSleep,
+  postTransport,
+  type TransportSwitchOutcome,
+} from '@/services/http';
 import type { Device, DevicePatch, ConnectionMode, ConnectionSwitchStep } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
@@ -263,4 +268,72 @@ export async function switchToBluetooth(
   // Out of attempts: the firmware's bounded wait expires and it reverts to
   // Wi-Fi (re-reports TRANSPORT:wifi_*); the app stays on Wi-Fi and surfaces it.
   markFailed(updateDevice, device.id, 'bluetooth', 'verifying');
+}
+
+/**
+ * → No connection: ask the device to enter deep sleep, over whichever radio is
+ * currently live. This is the affordance `ble-heartbeat-deep-sleep-status`
+ * deliberately deferred — `ble.writeSleep` has existed since then with no
+ * caller but its own unit test.
+ *
+ * BLE: write `SLEEP`; the device answers `GOING_TO_SLEEP` and
+ * `useDeviceBleSession` already owns everything that follows (flips `btState`
+ * to `'sleeping'`, records the notification, tears the local link down). There
+ * is nothing new to observe here.
+ *
+ * Wi-Fi: `POST /sleep` — HTTP parity for the same opcode, which is what makes
+ * this reachable without first walking the device back to Bluetooth. The
+ * connection dying immediately afterwards is the expected teardown, not a
+ * failure; `postSleep` settles on the 200 before the socket closes.
+ *
+ * NO `connectionSwitch` MARKER ON THE HAPPY PATH. Sleeping is a single
+ * round-trip with no legs to narrate, and the marker's presence is precisely
+ * what puts `ConnectionModal` on screen — creating one would flash a progress
+ * dialog with nothing to report. Only the failure needs it, so a refusal is
+ * still never silent.
+ */
+export async function switchToOff(device: Device, options: SwitchOptions): Promise<void> {
+  const { updateDevice } = options;
+
+  // BLE first when it is live: it is the cheaper round trip, and on a
+  // Bluetooth-mode device the HTTP surface does not exist at all.
+  if (device.btState === 'connected') {
+    try {
+      await ble.writeSleep(device.id);
+    } catch {
+      markFailed(updateDevice, device.id, 'off', 'requesting');
+      return;
+    }
+    // `GOING_TO_SLEEP` drives btState/notification; this only records the mode.
+    updateDevice(device.id, { connectionMode: 'off', connectionSwitch: undefined });
+    return;
+  }
+
+  const baseUrl = device.ip ? `http://${device.ip}` : undefined;
+  let accepted: boolean;
+  try {
+    accepted = await postSleep(baseUrl);
+  } catch {
+    markFailed(updateDevice, device.id, 'off', 'requesting');
+    return;
+  }
+  if (!accepted) {
+    // The device refused (contract's 500 — e.g. a USB host holds the card).
+    // It stays awake and on its current mode.
+    markFailed(updateDevice, device.id, 'off', 'requesting');
+    return;
+  }
+  // No `GOING_TO_SLEEP` on this path — BLE is down by construction — so the
+  // Wi-Fi paint has to be cleared here rather than by the session hook.
+  updateDevice(device.id, {
+    connectionMode: 'off',
+    connectionSwitch: undefined,
+    connected: false,
+    wifiState: 'disconnected',
+    btState: 'sleeping',
+    currentTransport: 'idle',
+    ip: undefined,
+    httpRetrying: false,
+    apJoinState: undefined,
+  });
 }

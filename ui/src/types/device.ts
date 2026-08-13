@@ -11,6 +11,10 @@ export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 
 /**
  * Exclusive connection modes. App-side labels over the wire `TRANSPORT:<kind>` /
  * `current_transport` reporting — no new wire concept.
+ * - `'off'` — no link at all: the device is asked to enter deep sleep, over
+ *   whichever radio is currently live (BLE `SLEEP`, or `POST /sleep`). Terminal
+ *   for the session — the device is woken by its own wake source, and the app
+ *   reconnects from the devices sheet, not from this picker.
  * - `'bluetooth'` — BLE-only: capture + status notifications; no photo preview.
  * - `'wifi_direct'` — the DEVICE's own hotspot (`wifi_ap`): this phone joins it.
  *   HTTP-only, capture + preview. Needs in-app hotspot joining, so it does not
@@ -27,7 +31,7 @@ export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 
  * Distinct from {@link Transport}, which shares the `'bluetooth'` spelling but
  * means *how the device was added* — see `DevicesList.handleSelect`.
  */
-export type ConnectionMode = 'bluetooth' | 'wifi_direct' | 'wifi_network';
+export type ConnectionMode = 'off' | 'bluetooth' | 'wifi_direct' | 'wifi_network';
 
 /**
  * Which leg of a switch is running. The modal renders one row per step, so
