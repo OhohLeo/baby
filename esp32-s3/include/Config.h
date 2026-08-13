@@ -380,6 +380,38 @@ constexpr uint32_t CAPTURE_WAIT_TIMEOUT_MS = 20000;
 // waitForCaptureIdle() (15 s) > SD_LOCK_TIMEOUT_MS (10 s) > the notify flush.
 constexpr uint32_t LOOP_TASK_WDT_TIMEOUT_S = 30;
 
+// ---------------------------------------------------------------------------
+// USB Mass Storage (built only when USB_MSC=1 — see scripts/usb_msc_flag.py)
+// ---------------------------------------------------------------------------
+// No pin entries here on purpose: USB D+/D- are fixed at GPIO 19/20 by the SoC
+// and are not part of any bus this project drives (camera, SdMmcPins 38/39/40,
+// ButtonPins 0, RgbPins 47/48/21 are all clear of them).
+
+// SCSI INQUIRY strings the host shows for the drive. The lengths are hard
+// limits in USBMSC: vendor ≤8, product ≤16, revision ≤4 chars — longer strings
+// are silently truncated into the inquiry response.
+constexpr char USB_MSC_VENDOR_ID[] = "Baby";
+constexpr char USB_MSC_PRODUCT_ID[] = "SD Card";
+constexpr char USB_MSC_PRODUCT_REV[] = "1.0";
+
+// Bounce buffer for MSC sector I/O. Must equal CONFIG_TINYUSB_MSC_BUFSIZE
+// (4096 in the qio_opi SDK) so a full host transfer fits in one pass. Bouncing
+// is not optional: TinyUSB's own buffer is neither guaranteed DMA-capable nor
+// 4-byte aligned, and sdmmc_read_sectors/sdmmc_write_sectors require both.
+constexpr uint32_t USB_MSC_IO_BUF_SIZE = 4096;
+constexpr uint32_t USB_MSC_SECTOR_SIZE = 512;
+
+// Bounded wait for in-flight MSC callbacks to leave the card before the SDMMC
+// host is de-initialised. The TinyUSB task services one transfer at a time, so
+// this only ever covers a single sector op; exceeding it is logged and the
+// teardown proceeds rather than wedging the ownership handover forever.
+constexpr uint32_t USB_MSC_IO_DRAIN_TIMEOUT_MS = 3000;
+
+// Bounded wait for the Core-1 capture task to finish before handing the card to
+// the host. Matches the existing waitForCaptureIdle() bound: a full-resolution
+// capture + SD write must never be interrupted mid-write (feature.md §2).
+constexpr uint32_t USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS = 15000;
+
 }  // namespace cfg
 
 #endif
