@@ -19,6 +19,7 @@
 #include "PhotoStore.h"
 #include "RgbLed.h"
 #include "Storage.h"
+#include "USBMscManager.h"
 #include "WifiManager.h"
 #include "driver/rtc_io.h"
 #include "esp_sleep.h"
@@ -151,6 +152,9 @@ static bool s_awaitButtonRelease = false;
 // the dedicated task also makes "capture attempts are serialised" structural.
 static volatile bool s_captureRequested = false;
 static volatile bool s_captureInFlight = false;
+// Latched by usbMsc's camera gate while a USB host owns the SD card. Written on
+// loopTask, read on both cores, so it must not be cached in a register.
+static volatile bool s_captureBlocked = false;
 // Result of the most recent Core-1 attempt, published by runCaptureAttempt()
 // before the done semaphore is given. Read on Core 0 by the `POST /capture`
 // handler, which is the only consumer (BLE learns the outcome via
@@ -1452,6 +1456,13 @@ static bool requestCapture(bool waitForDone) {
         LOG_ERROR(TAG_CAM, "photo_capture task not started");
         return false;
     }
+    // USB MSC owns the SD card: refuse rather than let the attempt run and fail
+    // deep in storage::saveFile(). feature.md §2 requires a refusal, not a
+    // silent drop, so this is a WARNING the caller reports back as a failure.
+    if (s_captureBlocked) {
+        LOG_WARNING(TAG_CAM, "CAPTURE refused — SD card is shared with a USB host");
+        return false;
+    }
     if (s_captureInFlight) {
         LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture already in flight");
         return false;
@@ -1531,6 +1542,33 @@ static void waitForCaptureIdle() {
                     static_cast<unsigned long>(MAX_WAIT_MS));
     }
 }
+
+// Camera gate for USB MSC, injected into usbMsc as function pointers (src/ is
+// not compiled into `pio test`, so the module cannot `extern` these).
+//
+// pause: block new captures, then wait out any in-flight one. Returning before
+// the Core-1 write finishes would hand a half-written photo to the host — the
+// torn-file case feature.md §2 forbids. Same bounded, watchdog-fed shape as
+// waitForCaptureIdle(); this runs on loopTask, which stays TWDT-subscribed here
+// (unlike the sleep path, which has already released the watchdog).
+static void pauseCameraForMsc() {
+    s_captureBlocked = true;
+    if (!s_captureInFlight) {
+        return;
+    }
+    LOG_INFO(TAG_SYS, "Waiting for in-flight capture before sharing SD over USB");
+    const uint32_t start = millis();
+    while (s_captureInFlight && (millis() - start) < cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS) {
+        (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
+        delay(10);
+    }
+    if (s_captureInFlight) {
+        LOG_WARNING(TAG_SYS, "Capture still in flight after %lu ms — sharing anyway",
+                    static_cast<unsigned long>(cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS));
+    }
+}
+
+static void resumeCameraAfterMsc() { s_captureBlocked = false; }
 
 static void processPendingCapture() {
     if (!s_captureRequested) {
@@ -1621,6 +1659,11 @@ void setup() {
     logger::setSdLockHooks(storage::lockSd, storage::unlockSd);
     LOG_INFO(TAG_SYS, "Arduino loopTask on core %d (WiFi/BLE affinity)",
              static_cast<int>(xPortGetCoreID()));
+
+    // Before the Core-1 task exists, so the gate is wired the first time
+    // usbMsc::update() can possibly take the card. No-op unless USB_MSC=1.
+    usbMsc::setCameraGateCallbacks(pauseCameraForMsc, resumeCameraAfterMsc);
+    (void)usbMsc::begin();
 
     startPhotoCaptureTask();
 
@@ -1819,10 +1862,20 @@ static void handleSerialBenchWake() {
         if (c == '\n' || c == '\r') {
             buf[len] = '\0';
             const bool match = strcmp(buf, "BLE_WINDOW") == 0;
+            // Hot toggle for USB MSC sharing, on the same line-oriented channel.
+            // Deliberately not a BLE opcode or an HTTP route: both are governed
+            // by /contracts, and this feature adds no contract surface.
+            const bool mscOn = strcmp(buf, "USB_MSC_ON") == 0;
+            const bool mscOff = strcmp(buf, "USB_MSC_OFF") == 0;
             len = 0;
             if (match) {
                 LOG_INFO(TAG_SYS, "Serial bench wake: BLE_WINDOW received");
                 openBleWindowOrForceLow("Serial bench wake");
+                lastActivityMs = millis();
+            } else if (mscOn || mscOff) {
+                // Only the flag flips here; usbMsc::update() in loop() performs
+                // the actual handover on this same task.
+                usbMsc::setMscAllowed(mscOn);
                 lastActivityMs = millis();
             }
         } else if (len < sizeof(buf) - 1) {
@@ -1898,6 +1951,11 @@ static void shutdownRadiosAndDeepSleep() {
     // loopTask budget, and there is nothing to recover into — we are going to
     // deep sleep either way.
     releaseWatchdogForShutdown();
+    // Take the card back from any USB host BEFORE waiting on the camera: the
+    // capture path cannot complete while MSC still owns the card, and sleeping
+    // with the host holding a mounted volume risks the FAT. No-op unless
+    // USB_MSC=1.
+    usbMsc::prepareForSleep();
     waitForCaptureIdle();  // never sleep mid SD write (Core-1 capture)
     httpServer::stop();
     mdnsManager::stop();
@@ -1937,6 +1995,9 @@ void loop() {
                      // command-flash auto-revert) — esp32_spec.md §4.3 / §4.4
     handleButtonWhileAwake();
     handleSerialBenchWake();  // `BLE_WINDOW` over USB serial == long press
+    // Settle SD-card ownership before any handler below can touch the card.
+    // No-op unless USB_MSC=1.
+    usbMsc::update();
     httpServer::handleClient();
     // BLE central left → drop Wi-Fi before processing a queued CONNECT that
     // belonged to the departed session.
@@ -1986,7 +2047,13 @@ void loop() {
         wifiManager::isSoftApActive() || s_apStopAtMs != 0 ||
         !wifiManager::deadlineReached(millis(), s_apStoppedAtMs + cfg::SOFTAP_TEARDOWN_GRACE_MS);
 
-    if (!cfg::SLEEP_DISABLED && !apBusy && millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
+    // Same suppression for a USB host holding the card. Cutting power while the
+    // host has the volume mounted (and dirty FAT cache) is the most likely
+    // corruption path we can actually control. Always false unless USB_MSC=1.
+    const bool mscBusy = usbMsc::isMscActive();
+
+    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy &&
+        millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
         LOG_INFO(TAG_SYS, "Idle timeout reached, entering deep sleep with notice");
         enterDeepSleepWithNotice();
     }
@@ -1998,7 +2065,7 @@ void loop() {
     // subsequent idle checks fall into the 5-min branch above.
     // Same SoftAP suppression as the idle branch above: an advertising window
     // that elapses while a phone is mid-transfer over the AP must not sleep.
-    if (!cfg::SLEEP_DISABLED && !apBusy &&
+    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy &&
         s_connectivityMode == ConnectivityMode::LongPressWindow) {
         if (millis() - s_modeStartMs > cfg::BLE_ADVERTISING_WINDOW_MS) {
             LOG_INFO(TAG_SYS,
