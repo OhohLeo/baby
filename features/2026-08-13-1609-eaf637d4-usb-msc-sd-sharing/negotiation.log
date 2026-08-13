@@ -31,3 +31,9 @@
 [2026-08-13T17:05:00Z] main tested: e2e gate 3 verified — usb_msc witnesses SKIP with "no USB host attached to the native port" against the USB_MSC firmware over the bridge alone
 [2026-08-13T17:05:00Z] main tested: pytest collection clean — 5 usb_msc tests selected by -m usb_msc, deselected by the simulate filter
 [2026-08-13T17:05:00Z] hitl blocked: e2e_tested pending — needs a second cable from the board's NATIVE USB-C port (D+/D- GPIO 19/20) to the host; the bridge port cannot carry a device class
+[2026-08-13T17:40:00Z] main implemented: build(scripts) --enable-usb-msc flag on deploy.sh + build.sh
+[2026-08-13T17:40:00Z] main tested: ./deploy.sh --enable-usb-msc -c OV2640 — built USB-OTG, flashed, banner "[USB MSC enabled — USB-OTG mode]"; board boots with "USB MSC initialised (sharing allowed)"
+[2026-08-13T17:40:00Z] main tested: ./build.sh --enable-usb-msc — USB-OTG banner present on the realhw build
+[2026-08-13T17:40:00Z] main tested: ./build.sh wokwi --enable-usb-msc — flag correctly ignored (simulator has no USB device model)
+[2026-08-13T17:40:00Z] main tested: ./build.sh --enable-usb-msc --deploy -p /dev/nonexistent — args parse, build carries the flag, deploy skipped cleanly
+[2026-08-13T17:40:00Z] main tested: ./build.sh with no flag — zero USB-OTG banners, default build unaffected

@@ -15,6 +15,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ./build.sh                      # build both artifacts (ui APK, then esp32-s3 firmware)
 ./build.sh ui|esp32-s3          # build one; add --deploy to adb-install / flash
 ./build.sh esp32-s3 --deploy -c OV2640 -p /dev/ttyUSB0   # camera/port overrides
+./build.sh esp32-s3 --deploy --enable-usb-msc            # + share the SD card over USB MSC
+                                # (also on deploy.sh; builds USB-OTG, needs the NATIVE USB port)
 ./run.sh start [--build --logs] # UI + mock API via docker compose; ./run.sh stop [--clean]
 ```
 

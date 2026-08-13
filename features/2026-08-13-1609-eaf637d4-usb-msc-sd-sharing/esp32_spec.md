@@ -71,6 +71,7 @@ into `feature.md` §2 Behavior.
 | `include/Config.h` | add `USB_MSC_*` constants |
 | `scripts/usb_msc_flag.py` | **new** — `USB_MSC=1` → build defines + unflag |
 | `platformio.ini` | register the second `pre:` extra script |
+| `deploy.sh` / `build.sh` | `--enable-usb-msc` flag (exports `USB_MSC=1`) |
 | `src/main.cpp` | camera gate, `setup()` wiring, `loop()` pump, sleep suppression, serial toggle |
 | `tests/unit/test_usb_msc/test_usb_msc.cpp` | **new** — Unity tests for the pure helpers |
 
@@ -384,8 +385,10 @@ usb_msc'`. Selecting them in `real` is safe precisely because of gate 2.
 
 ### Manual host checklist (recorded in `negotiation.log` as `e2e_tested:`)
 Not automatable on this rig — the harness host is also the flashing host.
-1. `USB_MSC=1 ./build.sh --deploy -c OV2640` over the UART bridge (no BOOT+RESET needed with
-   the §4.6b default).
+1. `./build.sh --deploy --enable-usb-msc -c OV2640` over the UART bridge (no BOOT+RESET
+   needed with the §4.6b default). `./deploy.sh --enable-usb-msc -c OV2640` flashes without
+   the separate build step; `USB_MSC=1` in the environment is equivalent, and is what both
+   flags set.
 2. **Connect a second cable from the board's native USB-C port to the host.** Sharing cannot
    work over the bridge port. `lsblk` then shows a new removable device and `dmesg | tail`
    shows the MSC enumeration.
