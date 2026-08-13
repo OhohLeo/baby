@@ -1,0 +1,5 @@
+# Negotiation Log — feat-1857cf03-bb22-4f6e-920d-06f3730232dc
+# Append-only. One line per action. Never edit or delete prior lines.
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = esp32 | ui | main | hitl
+#   action = issue | resolved | implemented | tested | e2e_tested | resumed
