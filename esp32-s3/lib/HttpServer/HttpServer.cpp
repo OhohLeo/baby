@@ -1,38 +1,80 @@
 #include "HttpServer.h"
+
+#include <ArduinoJson.h>
+#include <SD_MMC.h>
+#include <WebServer.h>
+#include <uri/UriBraces.h>
+
+#include <array>
+
 #include "Config.h"
+#include "DeepSleep.h"
 #include "Logger.h"
+#include "PhotoStore.h"
 #include "Storage.h"
 #include "WifiManager.h"
 
-#include <WebServer.h>
-#include <SD_MMC.h>
-#include <ArduinoJson.h>
-
 static WebServer* pServer = nullptr;
 static bool serverRunning = false;
+// True from UPLOAD_FILE_START to UPLOAD_FILE_END / UPLOAD_FILE_ABORTED. This
+// is bookkeeping ONLY — it is deliberately no longer tied to holding the SD
+// mutex, see handleUpload.
+static bool s_uploadInFlight = false;
+static httpServer::ActivityCallback s_activityCallback = nullptr;
+static httpServer::TransportKindProvider s_transportKindProvider = nullptr;
+static httpServer::TransportSwitchHandler s_transportSwitchHandler = nullptr;
+static httpServer::CaptureHandler s_captureHandler = nullptr;
+
+static void noteActivity() {
+    if (s_activityCallback != nullptr) {
+        s_activityCallback();
+    }
+}
+
+static const char* currentTransportKind() {
+    return (s_transportKindProvider != nullptr) ? s_transportKindProvider()
+                                                : wifiManager::transportKind();
+}
+
+static void sendError(int code, const char* error) {
+    JsonDocument doc;
+    doc["error"] = error;
+    String body;
+    serializeJson(doc, body);
+    pServer->send(code, "application/json", body);
+}
 
 void handleHealth() {
+    noteActivity();
     pServer->send(200, "application/json", "{\"status\":\"ok\"}");
 }
 
 void handleStatus() {
+    noteActivity();
     JsonDocument doc;
-    doc["mode"] = wifiManager::getMode() == wifiManager::WifiMode::STA ? "STA" :
-                  wifiManager::getMode() == wifiManager::WifiMode::AP ? "AP" :
-                  wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ? "HOTSPOT" : "IDLE";
-    doc["current_transport"] = wifiManager::transportKind();
+    doc["mode"] = wifiManager::getMode() == wifiManager::WifiMode::STA       ? "STA"
+                  : wifiManager::getMode() == wifiManager::WifiMode::AP      ? "AP"
+                  : wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ? "HOTSPOT"
+                                                                             : "IDLE";
+    doc["current_transport"] = currentTransportKind();
     doc["provisioning_strategy"] = wifiManager::provisioningStrategyString();
     doc["ip"] = wifiManager::getIPAddress();
     doc["ssid"] = wifiManager::getSSID();
     doc["rssi"] = wifiManager::getRSSI();
-    doc["storage_free"] = SD_MMC.totalBytes() - SD_MMC.usedBytes();
-    
+    {
+        storage::SdLock guard;
+        // `storage_free` is best-effort: if the card is busy elsewhere, report
+        // 0 rather than block the status response behind another task's I/O.
+        doc["storage_free"] = guard.held() ? (SD_MMC.totalBytes() - SD_MMC.usedBytes()) : 0;
+    }
+
     String response;
     serializeJson(doc, response);
     pServer->send(200, "application/json", response);
 }
 
 void handlePutPrefs() {
+    noteActivity();
     if (!pServer->hasArg("plain")) {
         pServer->send(400, "application/json", "{\"error\":\"missing body\"}");
         return;
@@ -55,7 +97,21 @@ void handlePutPrefs() {
     pServer->send(200, "application/json", response);
 }
 
+// POST /upload spans many handler invocations (START → WRITE* → END/ABORTED),
+// and the framework blocks on the socket BETWEEN them — `_uploadReadByte`
+// spins `while (!client.available() && client.connected()) delay(2)`, which
+// never terminates on a half-open socket. Holding the SD mutex across that
+// whole span (as this handler used to) parks the Core-1 capture task, the
+// logger flush and every other SD consumer on network latency controlled by
+// the client, and `waitForCaptureIdle()` then burns its budget and deep-sleeps
+// mid-write — the exact torn-file case it exists to prevent.
+//
+// So the lock is taken per PHASE instead: each invocation is bounded work on
+// the card, and the open `File` handle is perfectly safe to carry across
+// phases unlocked as long as every operation on it is serialised. `isUploading()`
+// is backed by its own flag rather than by lock ownership.
 void handleUpload() {
+    noteActivity();
     HTTPUpload& upload = pServer->upload();
     static File uploadFile;
     static String uploadPath;
@@ -64,6 +120,14 @@ void handleUpload() {
     if (upload.status == UPLOAD_FILE_START) {
         uploadFailed = false;
         uploadPath = "";
+        s_uploadInFlight = true;
+
+        storage::SdLock guard;
+        if (!guard.held()) {
+            uploadFailed = true;
+            LOG_ERROR(TAG_HTTP, "Upload: SD bus busy, refusing upload");
+            return;
+        }
 
         // Create the upload directory if missing — SD_MMC.open(FILE_WRITE) does not
         // create parent directories, so a write to a non-existent dir silently fails.
@@ -97,37 +161,242 @@ void handleUpload() {
         LOG_INFO(TAG_HTTP, "Upload started: %s", uploadPath.c_str());
     } else if (upload.status == UPLOAD_FILE_WRITE) {
         if (uploadFile && !uploadFailed) {
+            storage::SdLock guard;
+            if (!guard.held()) {
+                uploadFailed = true;
+                LOG_ERROR(TAG_HTTP, "Upload: SD bus busy mid-stream, aborting");
+                return;
+            }
             size_t written = uploadFile.write(upload.buf, upload.currentSize);
             if (written < upload.currentSize) {
                 // Short write means the card filled up mid-stream.
                 uploadFailed = true;
-                LOG_ERROR(TAG_HTTP, "Upload: short write (%zu/%zu) — storage full",
-                          written, upload.currentSize);
+                LOG_ERROR(TAG_HTTP, "Upload: short write (%zu/%zu) — storage full", written,
+                          upload.currentSize);
             }
         }
     } else if (upload.status == UPLOAD_FILE_END) {
-        if (uploadFile) {
-            uploadFile.close();
-        }
-        if (uploadFailed) {
-            if (uploadPath.length() > 0 && SD_MMC.exists(uploadPath)) {
+        const String finishedPath = uploadPath;
+        {
+            storage::SdLock guard;
+            if (uploadFile) {
+                uploadFile.close();
+            }
+            if (uploadFailed && uploadPath.length() > 0 && SD_MMC.exists(uploadPath)) {
                 SD_MMC.remove(uploadPath);
             }
-            pServer->send(507, "application/json", "{\"error\":\"storage full\"}");
+        }
+        // Retire the path BEFORE responding. The framework re-enters this
+        // handler with UPLOAD_FILE_ABORTED right after a successful END when
+        // the client has already disconnected (WebServer Parsing.cpp: END is
+        // dispatched, then `if (!client.connected()) _parseFormUploadAborted()`),
+        // and an ABORTED branch that deletes unconditionally would erase the
+        // very file this response reports as stored. Clearing the path — plus
+        // the uploadFailed guard below — makes that re-entry a no-op.
+        uploadPath = "";
+        s_uploadInFlight = false;
+        if (uploadFailed) {
+            sendError(507, "storage full");
             return;
         }
 
         JsonDocument doc;
-        doc["filename"] = uploadPath;
+        doc["filename"] = finishedPath;
         doc["size"] = upload.totalSize;
         String response;
         serializeJson(doc, response);
         pServer->send(200, "application/json", response);
-        LOG_INFO(TAG_HTTP, "Upload complete: %s (%zu bytes)", uploadPath.c_str(), upload.totalSize);
+        LOG_INFO(TAG_HTTP, "Upload complete: %s (%zu bytes)", finishedPath.c_str(),
+                 upload.totalSize);
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        storage::SdLock guard;
+        if (uploadFile) {
+            uploadFile.close();
+        }
+        // A non-empty `uploadPath` here means the transfer never reached END,
+        // so what is on the card is a partial file and must go. After a
+        // completed END the path is empty and this is the post-END re-entry
+        // for a disconnected client — nothing to clean up, and crucially
+        // nothing to delete.
+        if (uploadPath.length() > 0) {
+            if (SD_MMC.exists(uploadPath)) {
+                SD_MMC.remove(uploadPath);
+            }
+            LOG_WARNING(TAG_HTTP, "Upload aborted — removed partial %s", uploadPath.c_str());
+        }
+        uploadPath = "";
+        s_uploadInFlight = false;
+    }
+}
+
+void handleGetPhotoNoId() {
+    noteActivity();
+    pServer->send(400, "application/json", "{\"error\":\"invalid photo id\"}");
+}
+
+void handleGetPhoto() {
+    noteActivity();
+    const String raw = pServer->pathArg(0);
+    uint32_t id = 0;
+    if (!photoStore::parseId(raw.c_str(), id)) {
+        pServer->send(400, "application/json", "{\"error\":\"invalid photo id\"}");
+        return;
+    }
+
+    if (!storage::ensureMounted()) {
+        pServer->send(503, "application/json", "{\"error\":\"storage unavailable\"}");
+        return;
+    }
+
+    std::array<char, cfg::FILENAME_BUF_SIZE> path{};
+    deepsleep::generateFilename(path.data(), path.size(), static_cast<int32_t>(id));
+
+    File file;
+    size_t expected = 0;
+    {
+        storage::SdLock guard;
+        if (!guard.held()) {
+            sendError(503, "storage busy");
+            return;
+        }
+        if (!SD_MMC.exists(path.data())) {
+            sendError(404, "photo not found");
+            return;
+        }
+        file = SD_MMC.open(path.data(), FILE_READ);
+        if (!file) {
+            sendError(503, "storage unavailable");
+            return;
+        }
+        expected = file.size();
+    }
+
+    // Stream the JPEG WITHOUT holding the SD lock across the socket writes.
+    // `pServer->streamFile()` would push the whole file to a client that can
+    // stall at any point, so a slow or half-open TCP connection would park the
+    // Core-1 capture task and the logger flush on the card for as long as the
+    // client cared to take. Instead the lock is re-taken per chunk: only the
+    // SD reads are serialised, and network back-pressure stays off the bus.
+    pServer->setContentLength(expected);
+    pServer->send(200, cfg::HTTP_CONTENT_TYPE_JPEG, "");
+
+    WiFiClient client = pServer->client();
+    std::array<uint8_t, cfg::HTTP_CHUNK_SIZE> chunk{};
+    size_t sent = 0;
+    while (sent < expected && client.connected()) {
+        int read = 0;
+        {
+            storage::SdLock guard;
+            if (!guard.held()) {
+                LOG_WARNING(TAG_HTTP, "Photo %u send aborted — SD bus busy",
+                            static_cast<unsigned int>(id));
+                break;
+            }
+            read = file.read(chunk.data(), chunk.size());
+        }
+        if (read <= 0) {
+            break;
+        }
+        const size_t written = client.write(chunk.data(), static_cast<size_t>(read));
+        if (written == 0) {
+            break;  // peer gone
+        }
+        sent += written;
+    }
+    {
+        storage::SdLock guard;
+        file.close();
+    }
+    if (sent != expected) {
+        LOG_WARNING(TAG_HTTP, "Photo %u short send (%zu/%zu)", static_cast<unsigned int>(id), sent,
+                    expected);
+    }
+}
+
+// POST /transport — HTTP parity for the BLE SWITCH:<kind> opcode
+// (contracts/http/openapi.yaml `/transport`). Delegates every policy decision
+// to the injected handler, which owns the transport state machine; this
+// function only maps the outcome onto the pinned status codes.
+void handlePostTransport() {
+    noteActivity();
+    if (!pServer->hasArg("plain")) {
+        sendError(400, "missing body");
+        return;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, pServer->arg("plain"))) {
+        sendError(400, "invalid json");
+        return;
+    }
+    const String kind = String(doc["transport"] | "");
+    if (s_transportSwitchHandler == nullptr) {
+        sendError(503, "transport switching unavailable");
+        return;
+    }
+
+    const httpServer::TransportSwitchOutcome outcome = s_transportSwitchHandler(kind);
+    switch (outcome) {
+        case httpServer::TransportSwitchOutcome::UnknownKind:
+            sendError(400, "unknown transport");
+            return;
+        case httpServer::TransportSwitchOutcome::SwitchInProgress:
+            sendError(409, "SWITCH_IN_PROGRESS");
+            return;
+        case httpServer::TransportSwitchOutcome::CaptureInProgress:
+            sendError(409, "CAPTURE_IN_PROGRESS");
+            return;
+        case httpServer::TransportSwitchOutcome::UploadInProgress:
+            sendError(409, "UPLOAD_IN_PROGRESS");
+            return;
+        case httpServer::TransportSwitchOutcome::Failed:
+            sendError(503, "SWITCH_FAILED");
+            return;
+        case httpServer::TransportSwitchOutcome::Switching:
+        case httpServer::TransportSwitchOutcome::AlreadyActive: {
+            JsonDocument out;
+            out["transport"] = kind;
+            out["state"] =
+                (outcome == httpServer::TransportSwitchOutcome::Switching) ? "switching" : "active";
+            String response;
+            serializeJson(out, response);
+            pServer->send(200, "application/json", response);
+            return;
+        }
+    }
+}
+
+// POST /capture — HTTP parity for the BLE CAPTURE opcode, so a phone joined to
+// the SoftAP (no BLE link, by construction) can still take a photo. Every
+// policy decision belongs to the injected handler; this only maps the outcome
+// onto status codes, exactly like handlePostTransport.
+void handlePostCapture() {
+    noteActivity();
+    if (s_captureHandler == nullptr) {
+        sendError(503, "capture unavailable");
+        return;
+    }
+    uint32_t id = 0;
+    switch (s_captureHandler(id)) {
+        case httpServer::CaptureOutcome::Ok: {
+            JsonDocument out;
+            out["id"] = id;
+            String response;
+            serializeJson(out, response);
+            pServer->send(200, "application/json", response);
+            return;
+        }
+        case httpServer::CaptureOutcome::InFlight:
+            sendError(409, "CAPTURE_IN_PROGRESS");
+            return;
+        case httpServer::CaptureOutcome::Failed:
+        default:
+            sendError(503, "CAPTURE_FAILED");
+            return;
     }
 }
 
 void handleNotFound() {
+    noteActivity();
     pServer->send(404, "application/json", "{\"error\":\"not found\"}");
 }
 
@@ -138,19 +407,25 @@ void start() {
         LOG_WARNING(TAG_HTTP, "HTTP server already running");
         return;
     }
-    
+
     pServer = new WebServer(80);
     // Browser UI (Expo web) fetches http://<device-ip>/health after WIFI_READY.
     // Without CORS the response is opaque and fetchHealth returns false → the
     // app auto-rescans while the device is already associated (solid green).
     pServer->enableCORS(true);
-    
+
     pServer->on("/health", HTTP_GET, handleHealth);
     pServer->on("/status", HTTP_GET, handleStatus);
     pServer->on("/prefs", HTTP_PUT, handlePutPrefs);
-    pServer->on("/upload", HTTP_POST, [](){}, handleUpload);
+    pServer->on("/upload", HTTP_POST, []() {}, handleUpload);
+    pServer->on("/transport", HTTP_POST, handlePostTransport);
+    pServer->on("/capture", HTTP_POST, handlePostCapture);
+    pServer->on(UriBraces("/photos/{}"), HTTP_GET, handleGetPhoto);
+    // "/photos/" needs no route of its own — UriBraces("/photos/{}") already
+    // matches it with an empty arg, which parseId rejects.
+    pServer->on("/photos", HTTP_GET, handleGetPhotoNoId);
     pServer->onNotFound(handleNotFound);
-    
+
     pServer->begin();
     serverRunning = true;
     LOG_INFO(TAG_HTTP, "HTTP server started on port 80");
@@ -162,13 +437,15 @@ void stop() {
         delete pServer;
         pServer = nullptr;
         serverRunning = false;
+        // An upload torn down with the server never reaches END/ABORTED, so
+        // clear the flag here too — otherwise isUploading() latches true
+        // across a restart and every later SWITCH is rejected as busy.
+        s_uploadInFlight = false;
         LOG_INFO(TAG_HTTP, "HTTP server stopped");
     }
 }
 
-bool isRunning() {
-    return serverRunning;
-}
+bool isRunning() { return serverRunning; }
 
 void handleClient() {
     if (pServer && serverRunning) {
@@ -176,4 +453,22 @@ void handleClient() {
     }
 }
 
+void setActivityCallback(ActivityCallback callback) { s_activityCallback = callback; }
+
+void setTransportKindProvider(TransportKindProvider provider) {
+    s_transportKindProvider = provider;
 }
+
+void setTransportSwitchHandler(TransportSwitchHandler handler) {
+    s_transportSwitchHandler = handler;
+}
+
+void setCaptureHandler(CaptureHandler handler) { s_captureHandler = handler; }
+
+bool isUploading() {
+    // Set on UPLOAD_FILE_START, cleared on UPLOAD_FILE_END / UPLOAD_FILE_ABORTED
+    // and on stop() — see handleUpload.
+    return s_uploadInFlight;
+}
+
+}  // namespace httpServer

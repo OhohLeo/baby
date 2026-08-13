@@ -64,10 +64,13 @@ async def test_advertising_to_connected_disconnected_visuals(
         disconnect_seen.set()
 
     # 1. Connect (forces the onConnect hook → rgbLed::onBleConnected → solid
-    #    blue). Subscribe to Status and observe the LINK_READY notice.
-    async with BleakClient(
-        real_ble_device, disconnected_callback=on_disconnected
-    ) as client:
+    #    blue). Subscribe to Status and observe the LINK_READY notice. No
+    #    context manager: the connect→disconnect cycle can kill the host's
+    #    D-Bus reader mid-`disconnect()` (dbus_fast EOFError) — host-stack
+    #    only; the authoritative device-side assert is the rediscovery below.
+    client = BleakClient(real_ble_device, disconnected_callback=on_disconnected)
+    await client.connect()
+    try:
         assert client.is_connected
 
         await client.start_notify(CHAR_STATUS, status_collector)
@@ -82,7 +85,7 @@ async def test_advertising_to_connected_disconnected_visuals(
             #    white flash), but the visual is not captured here — see module
             #    docstring.
             await client.write_gatt_char(CHAR_COMMAND, PAYLOAD_PING)
-            pong = await status_collector.wait_for_next()
+            pong = await status_collector.wait_for_token((PAYLOAD_PONG,))
             assert pong == PAYLOAD_PONG, (
                 f"Expected '{PAYLOAD_PONG}' after PING, got '{pong}'"
             )
@@ -91,11 +94,19 @@ async def test_advertising_to_connected_disconnected_visuals(
                 await client.stop_notify(CHAR_STATUS)
             except Exception:
                 pass  # already disconnected
+    finally:
+        try:
+            await client.disconnect()
+        except (EOFError, Exception) as err:  # noqa: BLE001 — host-stack teardown only
+            print(f"host-side disconnect raised {type(err).__name__}: {err} (tolerated)")
 
-    # 3. The `async with` exit disconnected the client; wait for the
-    #    disconnected callback to fire (forces the onDisconnect hook →
-    #    rgbLed::onBleDisconnected → back to BleAdvertising blink).
-    await asyncio.wait_for(disconnect_seen.wait(), timeout=10.0)
+    # 3. Wait for the disconnected callback (onDisconnect hook →
+    #    rgbLed::onBleDisconnected → back to BleAdvertising blink); tolerate
+    #    its loss when the D-Bus reader died — rediscovery below is strict.
+    try:
+        await asyncio.wait_for(disconnect_seen.wait(), timeout=10.0)
+    except asyncio.TimeoutError:
+        print("disconnected_callback never fired (tolerated — see rediscovery assert)")
 
     # 4. Re-discover: by default NimBLE re-advertises after disconnect, so
     #    the device must be findable again within the scan window. This bakes

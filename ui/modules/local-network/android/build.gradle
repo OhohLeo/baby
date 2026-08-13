@@ -1,0 +1,29 @@
+// Local (in-app) Expo module — see the header of
+// src/main/java/expo/modules/localnetwork/LocalNetworkModule.kt for why it exists.
+//
+// `expo-module-gradle-plugin` is contributed by expo-modules-core through
+// autolinking (`expo-modules-core/expo-module.config.json` → gradlePlugins), so
+// it is available here without any settings.gradle edit. It applies
+// com.android.library, kotlin-android, the compileSdk/minSdk/targetSdk from the
+// root project, and a compileOnly dependency on :expo-modules-core.
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.localnetwork'
+version = '0.1.0'
+
+// This module lives in the app repo and is never published to a Maven repo, so
+// skip the publication wiring the plugin sets up by default.
+expoModule {
+  canBePublished = false
+}
+
+android {
+  namespace 'expo.modules.localnetwork'
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+  }
+}

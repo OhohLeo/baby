@@ -131,16 +131,38 @@ _read_serial() {
     if py="$(_python_with_pyserial)"; then
         "$py" - "$PORT" "$BAUD" <<'PY'
 import sys
+import time
+
 import serial
 
 port, baud = sys.argv[1], int(sys.argv[2])
 try:
     with serial.Serial(port, baud, timeout=0.2) as s:
         try:
-            s.dtr = True
+            # BOTH control lines must be driven LOW, and pyserial asserts BOTH on
+            # open, so neither can be left at its default.
+            #
+            # RTS drives EN. Leaving it asserted holds the chip in RESET for as
+            # long as this reader is attached: the port is then completely silent
+            # and the board never advertises. Measured: opening without touching
+            # RTS gave 0 lines in 8 s; toggling it True->False gave a full boot log
+            # (154 lines). Setting it False here doubles as the wake-up pulse,
+            # which is why attaching the logger now boots a deep-sleeping board.
+            #
+            # DTR drives GPIO0, and GPIO0 is cfg::BUTTON (Config.h: BUTTON = 0).
+            # Asserting DTR reads as "shutter button held down", so setup() spins
+            # forever in waitForButtonRelease(): the log shows the boot lines up to
+            # "[BOOT] cold boot" and NOTHING after, loop() never runs, the boot
+            # scan never starts, and every Wi-Fi op is refused as busy — while BLE
+            # keeps answering, because the NimBLE host task came up earlier. That
+            # looks exactly like wedged firmware and is purely this line.
+            s.dtr = False
+            s.rts = True
+            time.sleep(0.15)
+            s.rts = False
         except (OSError, serial.SerialException):
             # Not a real UART (pty, some adapters) — it just means we cannot
-            # raise DTR, not that the port is unreadable.
+            # drive DTR, not that the port is unreadable.
             pass
         buf = b""
         while True:

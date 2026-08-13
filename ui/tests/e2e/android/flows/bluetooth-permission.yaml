@@ -11,14 +11,16 @@
 # assertion non-deterministic across devices. What we cover here is that the
 # app asks, and offers both ways to answer.
 #
-# Runs after a fresh install (permissions still ungranted). If the app has
-# already been granted Bluetooth on this device, revoke it first:
-#   adb shell pm revoke com.anonymous.ui android.permission.BLUETOOTH_SCAN
-#   adb shell pm revoke com.anonymous.ui android.permission.ACCESS_FINE_LOCATION
+# Maestro's `launchApp` GRANTS every declared permission by default — which
+# silently re-granted Bluetooth after tests.sh revoked it and made the banner
+# unreachable. `permissions: all: unset` launches with the permissions in
+# their fresh not-granted state, which is the exact state this flow covers.
 # Do NOT use clearState — it wipes the per-app locale pin set by tests.sh.
 appId: com.anonymous.ui
 ---
-- launchApp
+- launchApp:
+    permissions:
+      all: unset
 - extendedWaitUntil:
     visible: 'Settings'
     timeout: 15000

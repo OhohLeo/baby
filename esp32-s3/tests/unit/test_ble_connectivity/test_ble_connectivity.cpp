@@ -43,13 +43,15 @@ void testParseConnectNoPayload() {
 }
 
 void testParseConnectLeadingColon() {
-    // `CONNECT::pw` (idx == 0) → empty ssid, password="pw". Parser keeps
-    // ssid empty; main.cpp's empty-SSID guard rejects it (the empty SSID is
-    // NOT rejected here — the parser only parses).
+    // `CONNECT::pw` (idx == 0): the parser's `idx > 0` guard assigns NEITHER
+    // field (see BleCommandParser.cpp — a leading colon is left as an empty
+    // ssid for main.cpp's empty-SSID guard to reject with WIFI_FAILED before
+    // touching the radio). The password is deliberately not preserved: the
+    // command is malformed and never acted on.
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CONNECT::pw");
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CONNECT, cmd.type);
     TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
-    TEST_ASSERT_EQUAL_STRING("pw", cmd.password.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
 }
 
 void testParseStartApCommand() {
@@ -101,6 +103,57 @@ void testParseSetPrefCommand() {
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SET_PREF:scan_first");
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SET_PREF, cmd.type);
     TEST_ASSERT_EQUAL_STRING("scan_first", cmd.value.c_str());
+}
+
+void testParseSwitchBle() {
+    // `SWITCH:<kind>` splits on the FIRST ':' like the other prefixed opcodes;
+    // the kind string rides in `value` (exclusive-energy-modes wire form).
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH:ble");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SWITCH, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("ble", cmd.value.c_str());
+}
+
+void testParseSwitchWifi() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH:wifi");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SWITCH, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("wifi", cmd.value.c_str());
+}
+
+void testParseSwitchEmptyKindIsUnknown() {
+    // `SWITCH:` (empty remainder) is malformed → UNKNOWN; device stays put.
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH:");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("", cmd.value.c_str());
+}
+
+void testParseSwitchUnknownKindPassesThrough() {
+    // Kind VALIDATION is the handler's job (main.cpp SWITCH arm answers
+    // SWITCH_FAILED:<kind> for anything but ble|wifi) — the parser passes any
+    // non-empty remainder through verbatim.
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH:foo");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SWITCH, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("foo", cmd.value.c_str());
+}
+
+void testParseBareSwitchIsUnknown() {
+    // No ':' → never matches the `SWITCH:` prefix; falls through to UNKNOWN.
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SWITCH");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+}
+
+void testParseCaptureCommand() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CAPTURE");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CAPTURE, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
+    TEST_ASSERT_EQUAL_STRING("", cmd.value.c_str());
+}
+
+void testParseCaptureWithArgumentIsUnknown() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CAPTURE:1");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+    cmd = bleCommandParser::parse("CAPTURE ");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
 }
 
 void testParseSleepExactOnly() {
@@ -340,6 +393,13 @@ void setup() {
     RUN_TEST(testParseStatusCommand);
     RUN_TEST(testParseGetPrefCommand);
     RUN_TEST(testParseSetPrefCommand);
+    RUN_TEST(testParseSwitchBle);
+    RUN_TEST(testParseSwitchWifi);
+    RUN_TEST(testParseSwitchEmptyKindIsUnknown);
+    RUN_TEST(testParseSwitchUnknownKindPassesThrough);
+    RUN_TEST(testParseBareSwitchIsUnknown);
+    RUN_TEST(testParseCaptureCommand);
+    RUN_TEST(testParseCaptureWithArgumentIsUnknown);
     RUN_TEST(testParseSleepExactOnly);
     RUN_TEST(testParseUnknownCommand);
     RUN_TEST(testParseMalformedConnectCommand);

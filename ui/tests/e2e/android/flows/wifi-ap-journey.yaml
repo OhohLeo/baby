@@ -1,0 +1,40 @@
+# Wi-Fi SoftAP: the whole journey as ONE flow — establish, approve, preview.
+#
+#     ./tests.sh e2e android wifi-ap          # in-app join (this file)
+#     WIFI_AP_JOIN=adb ./tests.sh e2e android wifi-ap   # legacy adb join
+#
+# Why this file exists
+# --------------------
+# The journey used to be two flows with an adb Wi-Fi join performed by tests.sh
+# in between, because Maestro cannot join a network. Now the APP joins the
+# hotspot itself (WifiNetworkSpecifier + bindProcessToNetwork), so there is no
+# external step left to split around — and merging them makes a constraint
+# STRUCTURAL that used to be a comment:
+#
+#   the process that called requestNetwork is the process that HOLDS the
+#   local-only network.
+#
+# Anything that restarts the app (a `launchApp`, which force-stops by default)
+# releases the network and unbinds the route to 192.168.4.1. Keeping all three
+# parts inside one flow means there is no seam where a relaunch could creep in.
+# `runFlow` shares app state, so no part re-launches anything.
+#
+# The sub-flows are kept as separate files on purpose: their headers are the best
+# documentation of this journey in the repo, and `WIFI_AP_JOIN=adb` still drives
+# establish + photo directly, without the dialog step.
+#
+# Each sub-flow carries the `wifi-ap` tag, so `maestro test --exclude-tags
+# wifi-ap` (the default Android suite) skips all of them, including this one.
+appId: com.anonymous.ui
+tags:
+  - wifi-ap
+---
+# 1. Pair over BLE, drive the Energy mode picker to High (SoftAP path),
+#    approve the consent dialog (establish embeds wifi-ap-dialog.yaml itself —
+#    the dialog pops while the IP assertion is still polling, so it cannot be
+#    handled out here), read back 192.168.4.1.
+- runFlow: wifi-ap-establish.yaml
+
+# 2. Capture over HTTP (High energy — BLE is torn down by now), then prove the
+#    preview rendered over the AP.
+- runFlow: wifi-ap-photo.yaml

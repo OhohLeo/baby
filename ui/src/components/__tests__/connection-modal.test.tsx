@@ -1,0 +1,507 @@
+import React from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import {
+  expectSoftApManualFallback,
+  makeDevice as makeBaseDevice,
+  requestSoftApRejoinMock,
+} from '@/__tests__/test-support';
+import type { Device, EnergySwitchStep } from '@/types/device';
+
+import ConnectionModal from '@/components/ConnectionModal';
+
+type ProvisioningHandlers = {
+  onNetworks: (list: string[]) => void;
+  onReady: (ip: string) => void;
+  onFailed: () => void;
+};
+
+const mockScanWifi = jest.fn().mockResolvedValue(undefined);
+const mockConnectWifi = jest.fn().mockResolvedValue(undefined);
+const mockRemove = jest.fn();
+let mockHandlers: ProvisioningHandlers | null = null;
+
+jest.mock('@/services/ble', () => ({
+  __esModule: true,
+  scanWifi: (...args: unknown[]) => mockScanWifi(...args),
+  connectWifi: (...args: unknown[]) => mockConnectWifi(...args),
+  subscribeWifiProvisioning: (_deviceId: string, handlers: ProvisioningHandlers) => {
+    mockHandlers = handlers;
+    return { ready: Promise.resolve(), remove: mockRemove };
+  },
+}));
+
+const mockFetchHealth = jest.fn().mockResolvedValue(true);
+const mockFetchStatus = jest.fn().mockResolvedValue({
+  mode: 'STA',
+  current_transport: 'wifi_sta',
+  ssid: 'home-wifi',
+  storage_free: 1024,
+});
+jest.mock('@/services/http', () => ({
+  __esModule: true,
+  fetchHealth: (...args: unknown[]) => mockFetchHealth(...args),
+  fetchStatus: (...args: unknown[]) => mockFetchStatus(...args),
+}));
+
+const mockSwitchToHigh = jest.fn().mockResolvedValue(undefined);
+jest.mock('@/services/transport-switch', () => ({
+  __esModule: true,
+  switchToHigh: (...args: unknown[]) => mockSwitchToHigh(...args),
+  switchToLow: jest.fn(),
+}));
+
+const mockIsJoinSupported = jest.fn(() => true);
+jest.mock('@/services/network-binding', () => ({
+  __esModule: true,
+  isLocalNetworkJoinSupported: () => mockIsJoinSupported(),
+}));
+
+// Shared stubs — see `@/__tests__/test-support` for why they are not inline.
+// require(), not import: babel-plugin-jest-hoist moves jest.mock() above every
+// import in the file, so a factory may only reference `mock*`-prefixed
+// bindings or call require() directly.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+jest.mock('@/hooks/useSoftApJoin', () => require('@/__tests__/test-support').useSoftApJoinMock());
+jest.mock('@/contexts/LocaleContext', () =>
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('@/__tests__/test-support').localeContextMock(),
+);
+jest.mock(
+  '@/hooks/use-theme-tokens',
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  () => require('@/__tests__/test-support').themeTokensMock(),
+);
+
+const mockUpdateDevice = jest.fn();
+jest.mock('@/contexts/DevicesContext', () => ({
+  useDevicesPanel: () => ({ updateDevice: mockUpdateDevice }),
+}));
+
+jest.mock('react-native-paper', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- see the require() note above
+  const ReactNative = require('react-native');
+  // Types are inlined: babel-plugin-jest-hoist treats a `type` alias declared in
+  // the factory body as an out-of-scope variable reference and refuses the mock.
+  const Button = (props: {
+    children?: React.ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+  }) => (
+    <ReactNative.Pressable
+      accessibilityLabel={props.accessibilityLabel}
+      disabled={props.disabled}
+      onPress={props.onPress}
+    >
+      <ReactNative.Text>{props.children}</ReactNative.Text>
+    </ReactNative.Pressable>
+  );
+  // A real RN TextInput, not a Text stub: the password is half of what gates
+  // the Connect button, so the field has to be typeable for the submit path to
+  // be testable at all.
+  const TextInput = (props: {
+    accessibilityLabel?: string;
+    onChangeText?: (v: string) => void;
+  }) => (
+    <ReactNative.TextInput
+      accessibilityLabel={props.accessibilityLabel}
+      onChangeText={props.onChangeText}
+    />
+  );
+  // Named consts, not inline arrows on the property: react/display-name cannot
+  // infer a name from a member assignment and fails the lint gate.
+  const TextInputIcon = () => null;
+  TextInput.Icon = TextInputIcon;
+  const Portal = ({ children }: { children: React.ReactNode }) => (
+    <ReactNative.View>{children}</ReactNative.View>
+  );
+  // `dismissable` is surfaced as assertable text — it is the whole "you cannot
+  // close this mid-switch" contract, and there is no other way to observe it.
+  const Dialog = ({
+    visible,
+    dismissable,
+    children,
+  }: {
+    visible: boolean;
+    dismissable?: boolean;
+    children: React.ReactNode;
+  }) =>
+    visible ? (
+      <ReactNative.View>
+        <ReactNative.Text>{`dismissable:${dismissable === true}`}</ReactNative.Text>
+        {children}
+      </ReactNative.View>
+    ) : null;
+  const DialogTitle = ({ children }: { children: React.ReactNode }) => (
+    <ReactNative.Text>{children}</ReactNative.Text>
+  );
+  const DialogSection = ({ children }: { children: React.ReactNode }) => (
+    <ReactNative.View>{children}</ReactNative.View>
+  );
+  Dialog.Title = DialogTitle;
+  Dialog.Content = DialogSection;
+  Dialog.Actions = DialogSection;
+  // The step glyphs are the only thing distinguishing a done row from a pending
+  // one, so the mock keeps the mapped icon name visible.
+  const Icon = ({ source }: { source: string }) => (
+    <ReactNative.Text>{`icon:${source}`}</ReactNative.Text>
+  );
+  return { Text: ReactNative.Text, Button, TextInput, Portal, Dialog, Icon };
+});
+
+function makeDevice(overrides: Partial<Device> = {}): Device {
+  return makeBaseDevice({ currentTransport: 'idle', ...overrides });
+}
+
+function switchingHigh(step: EnergySwitchStep, overrides: Partial<Device> = {}): Device {
+  return makeDevice({ energySwitch: { target: 'high', state: 'switching', step }, ...overrides });
+}
+
+function failedHigh(step: EnergySwitchStep, overrides: Partial<Device> = {}): Device {
+  return makeDevice({ energySwitch: { target: 'high', state: 'failed', step }, ...overrides });
+}
+
+/** Settle whatever promise chain the last interaction started. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 4; i++) {
+      await Promise.resolve();
+    }
+  });
+}
+
+function renderModal(device: Device) {
+  return render(<ConnectionModal device={device} onNotify={jest.fn()} />);
+}
+
+/** Open the inline SSID dropdown, pick a network, and fill the password. */
+function fillCredentials(ssid: string): void {
+  fireEvent.press(screen.getByLabelText('wifi.selectNetwork'));
+  fireEvent.press(screen.getByLabelText(ssid));
+  fireEvent.changeText(screen.getByLabelText('wifi.password'), 'hunter2');
+}
+
+/** Mount on a failed hotspot attempt and get the manual form past its scan. */
+async function renderScannedFallback(device: Device = failedHigh('joining')) {
+  const view = renderModal(device);
+  await settle();
+  await act(async () => {
+    mockHandlers?.onNetworks(['home-wifi']);
+  });
+  return view;
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockHandlers = null;
+  mockIsJoinSupported.mockReturnValue(true);
+  mockScanWifi.mockResolvedValue(undefined);
+  mockFetchHealth.mockResolvedValue(true);
+});
+
+describe('ConnectionModal — visibility', () => {
+  it('stays closed while no switch is in flight', () => {
+    renderModal(makeDevice());
+    expect(screen.queryByText('settings.energySwitchingHigh')).toBeNull();
+  });
+
+  it('opens off the energySwitch marker alone — no second wiring path', () => {
+    renderModal(switchingHigh('requesting'));
+    expect(screen.getByText('settings.energySwitchingHigh')).toBeTruthy();
+  });
+
+  it('cannot be dismissed mid-switch, but can once it has failed', () => {
+    // The tappable scrim IS the dismiss affordance: offering one mid-switch
+    // would promise an abort the device cannot honour.
+    const { rerender } = renderModal(switchingHigh('bringUp'));
+    expect(screen.queryByLabelText('common.close')).toBeNull();
+
+    rerender(<ConnectionModal device={failedHigh('bringUp')} onNotify={jest.fn()} />);
+    fireEvent.press(screen.getByLabelText('common.close'));
+    expect(mockUpdateDevice).toHaveBeenCalledWith('device-1', { energySwitch: undefined });
+  });
+});
+
+describe('ConnectionModal — step list', () => {
+  it('walks the hotspot sequence: done behind, spinner on, dim ahead', () => {
+    renderModal(switchingHigh('joining'));
+
+    // Every row is present, so the user can see what is still to come.
+    expect(screen.getByText('connectSteps.requestingHigh')).toBeTruthy();
+    expect(screen.getByText('connectSteps.bringUpHigh')).toBeTruthy();
+    expect(screen.getByText('connectSteps.joining')).toBeTruthy();
+    expect(screen.getByText('connectSteps.verifyingHigh')).toBeTruthy();
+    // Only the live row carries its subtitle.
+    expect(screen.getByText('connectSteps.joiningSub')).toBeTruthy();
+    expect(screen.queryByText('connectSteps.requestingHighSub')).toBeNull();
+    // Two rows behind it are complete; the one ahead is still dim.
+    expect(screen.getAllByText('icon:check-circle')).toHaveLength(2);
+    expect(screen.getAllByText('icon:circle-outline')).toHaveLength(1);
+  });
+
+  it('drops the join row on the station path (web / iOS have no hotspot)', () => {
+    mockIsJoinSupported.mockReturnValue(false);
+    renderModal(switchingHigh('bringUp'));
+
+    expect(screen.getByText('connectSteps.bringUpHigh')).toBeTruthy();
+    expect(screen.queryByText('connectSteps.joining')).toBeNull();
+  });
+
+  it('a joining report pulls the list onto the hotspot sequence regardless', () => {
+    // Only `useSoftApJoin` reports this step, so it is proof of the route even
+    // if the attempt started elsewhere or the app restarted mid-flow.
+    mockIsJoinSupported.mockReturnValue(false);
+    renderModal(switchingHigh('joining'));
+
+    expect(screen.getByText('connectSteps.joining')).toBeTruthy();
+  });
+
+  it('uses the Low copy for a switch back to Bluetooth', () => {
+    renderModal(
+      makeDevice({ energySwitch: { target: 'low', state: 'switching', step: 'bringUp' } }),
+    );
+
+    expect(screen.getByText('settings.energySwitchingLow')).toBeTruthy();
+    expect(screen.getByText('connectSteps.bringUpLow')).toBeTruthy();
+    expect(screen.queryByText('connectSteps.bringUpHigh')).toBeNull();
+  });
+
+  it('marks the failed row with the error glyph and stops the spinner', () => {
+    renderModal(failedHigh('verifying'));
+
+    expect(screen.getByText('icon:alert-circle')).toBeTruthy();
+    // Everything before it still reads as complete — the failure is located,
+    // not smeared across the whole attempt.
+    expect(screen.getAllByText('icon:check-circle')).toHaveLength(3);
+  });
+});
+
+describe('ConnectionModal — success', () => {
+  it('holds the completed list briefly, then closes itself', async () => {
+    jest.useFakeTimers();
+    try {
+      const { rerender } = renderModal(switchingHigh('verifying'));
+
+      // The switch resolves by CLEARING the marker, so without the hold the
+      // modal would vanish having never shown a completed list.
+      await act(async () => {
+        rerender(
+          <ConnectionModal
+            device={makeDevice({ energyMode: 'high', energySwitch: undefined })}
+            onNotify={jest.fn()}
+          />,
+        );
+      });
+      expect(screen.getByText('connectSteps.doneHigh')).toBeTruthy();
+      expect(screen.getAllByText('icon:check-circle')).toHaveLength(4);
+
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(screen.queryByText('connectSteps.doneHigh')).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a cleared marker that did NOT reach the target is not a success', async () => {
+    // Cancelling a failed attempt clears the same field; treating that as
+    // success would congratulate the user on a switch that never happened.
+    const { rerender } = renderModal(failedHigh('bringUp'));
+    await act(async () => {
+      rerender(<ConnectionModal device={makeDevice()} onNotify={jest.fn()} />);
+    });
+
+    expect(screen.queryByText('connectSteps.doneHigh')).toBeNull();
+    expect(screen.queryByText('settings.energySwitchingHigh')).toBeNull();
+  });
+});
+
+describe('ConnectionModal — failure surface', () => {
+  it('offers cancel, home Wi-Fi and retry-hotspot on a hotspot-capable platform', () => {
+    renderModal(failedHigh('joining'));
+
+    expect(screen.getByText('settings.hotspotFailedBody')).toBeTruthy();
+    expect(screen.getByLabelText('common.cancel')).toBeTruthy();
+    expect(screen.getByLabelText('settings.useHomeWifi')).toBeTruthy();
+    expect(screen.getByLabelText('settings.retryHotspot')).toBeTruthy();
+  });
+
+  it('hides the hotspot retry where no hotspot exists (web / iOS)', () => {
+    mockIsJoinSupported.mockReturnValue(false);
+    renderModal(failedHigh('verifying'));
+
+    expect(screen.getByText('settings.energySwitchFailed')).toBeTruthy();
+    expect(screen.queryByLabelText('settings.retryHotspot')).toBeNull();
+    expect(screen.getByLabelText('settings.useHomeWifi')).toBeTruthy();
+  });
+
+  it('a failed switch back to Low offers only cancel — there is no Wi-Fi remedy', () => {
+    renderModal(
+      makeDevice({ energySwitch: { target: 'low', state: 'failed', step: 'verifying' } }),
+    );
+
+    expect(screen.getByLabelText('common.cancel')).toBeTruthy();
+    expect(screen.queryByLabelText('settings.useHomeWifi')).toBeNull();
+    expect(screen.queryByLabelText('settings.retryHotspot')).toBeNull();
+  });
+
+  it.each([
+    ['settings.retryHotspot', true],
+    ['settings.useHomeWifi', false],
+  ])('%s re-dispatches switchToHigh with preferHotspot=%s', (label, preferHotspot) => {
+    const device = failedHigh('joining');
+    renderModal(device);
+
+    fireEvent.press(screen.getByLabelText(label));
+
+    expect(mockSwitchToHigh).toHaveBeenCalledWith(device, {
+      updateDevice: mockUpdateDevice,
+      preferHotspot,
+    });
+  });
+
+  it('cancel clears the marker, which is what closes the modal', () => {
+    renderModal(failedHigh('bringUp'));
+
+    fireEvent.press(screen.getByLabelText('common.cancel'));
+
+    expect(mockUpdateDevice).toHaveBeenCalledWith('device-1', { energySwitch: undefined });
+  });
+});
+
+describe('ConnectionModal — SoftAP manual join', () => {
+  it.each(['manual', 'unsupported'] as const)(
+    'shows the credentials card + instructions + retry on %s',
+    (apJoinState) => {
+      renderModal(switchingHigh('joining', { apJoinState }));
+
+      expectSoftApManualFallback();
+    },
+  );
+
+  it('stays out of the way while the automatic join is still trying', () => {
+    renderModal(switchingHigh('joining', { apJoinState: 'joining' }));
+
+    expect(screen.queryByText('wifi.hotspotInstructions')).toBeNull();
+  });
+
+  it('hands a retry tap back to the hook that owns the network binding', () => {
+    renderModal(switchingHigh('joining', { apJoinState: 'manual' }));
+
+    fireEvent.press(screen.getByLabelText('wifi.joinAutomatically'));
+    expect(requestSoftApRejoinMock).toHaveBeenCalledWith('device-1');
+  });
+});
+
+describe('ConnectionModal — manual Wi-Fi fallback', () => {
+  it('scans for networks once the automatic attempt has failed — and not before', async () => {
+    renderModal(switchingHigh('bringUp'));
+    await settle();
+    // THE regression the old standalone section caused: merely being connected
+    // over BLE must never write SCAN_WIFI.
+    expect(mockScanWifi).not.toHaveBeenCalled();
+
+    await renderScannedFallback();
+    expect(mockScanWifi).toHaveBeenCalledWith('device-1');
+    expect(screen.getByText('wifi.setUp')).toBeTruthy();
+    expect(screen.getByLabelText('wifi.selectNetwork')).toBeTruthy();
+  });
+
+  it('stays hidden when there is no BLE link left to write it over', async () => {
+    renderModal(failedHigh('joining', { btState: 'disconnected' }));
+    await settle();
+
+    expect(screen.queryByText('wifi.setUp')).toBeNull();
+    expect(mockScanWifi).not.toHaveBeenCalled();
+  });
+
+  it('writes CONNECT: and takes over the step list on submit', async () => {
+    await renderScannedFallback();
+
+    fillCredentials('home-wifi');
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('common.connect'));
+    });
+
+    expect(mockConnectWifi).toHaveBeenCalledWith('device-1', 'home-wifi', expect.any(String));
+    expect(mockUpdateDevice).toHaveBeenCalledWith('device-1', {
+      energySwitch: { target: 'high', state: 'switching', step: 'requesting' },
+    });
+  });
+
+  it('stays mounted across the submit — it owns the subscription the answer arrives on', async () => {
+    // Gating the form's mount on the failure state alone unmounted it the
+    // instant the user pressed Connect, tearing down the BLE subscription
+    // `WIFI_READY:` / `WIFI_FAILED` arrive on. The modal then sat on the first
+    // step forever, because nothing was left listening for the answer.
+    const { rerender } = await renderScannedFallback();
+    fillCredentials('home-wifi');
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('common.connect'));
+    });
+    mockRemove.mockClear();
+
+    // The switch is now in flight, which is what used to unmount the form.
+    await act(async () => {
+      rerender(<ConnectionModal device={switchingHigh('requesting')} onNotify={jest.fn()} />);
+    });
+    expect(mockRemove).not.toHaveBeenCalled();
+
+    // …and the device's answer still lands.
+    await act(async () => {
+      mockHandlers?.onFailed();
+    });
+    expect(mockUpdateDevice).toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({
+        energySwitch: { target: 'high', state: 'failed', step: 'bringUp' },
+      }),
+    );
+  });
+
+  it('proves reachability before declaring High — association alone is not enough', async () => {
+    mockFetchHealth.mockResolvedValue(false);
+    await renderScannedFallback();
+
+    await act(async () => {
+      mockHandlers?.onReady('192.168.1.42');
+    });
+    await settle();
+
+    expect(mockFetchHealth).toHaveBeenCalledWith('http://192.168.1.42', expect.anything());
+    // The device associated, so the switch is not silently abandoned — it lands
+    // on the verify row of the same modal, which still offers every route out.
+    expect(mockUpdateDevice).toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({
+        energySwitch: { target: 'high', state: 'failed', step: 'verifying' },
+      }),
+    );
+    expect(mockUpdateDevice).not.toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ energyMode: 'high' }),
+    );
+  });
+
+  it('records the joined network and flips High once health passes', async () => {
+    await renderScannedFallback();
+    fillCredentials('home-wifi');
+
+    await act(async () => {
+      mockHandlers?.onReady('192.168.1.42');
+    });
+    await settle();
+
+    // The SSID is kept for the Settings connection-details section — the app
+    // has no other way to learn the name of a network it just joined.
+    expect(mockUpdateDevice).toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ ip: '192.168.1.42', ssid: 'home-wifi' }),
+    );
+    expect(mockUpdateDevice).toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ energyMode: 'high', energySwitch: undefined }),
+    );
+  });
+});

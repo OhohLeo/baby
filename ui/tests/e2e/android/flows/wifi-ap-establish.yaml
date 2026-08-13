@@ -1,0 +1,172 @@
+# Wi-Fi SoftAP: switch to High energy and establish the device IP (part 1 of 2).
+#
+# exclusive-energy-modes: the hotspot is no longer raised from WifiSetup's
+# "Use device hotspot" CTA — High energy is a MODE the user selects in the
+# Settings Energy picker, and on Android the High switch prefers the device
+# hotspot (SoftAP) path. This flow connects to the real ESP32-S3 over BLE,
+# drives the picker to High, approves the platform's local-network consent
+# dialog if it appears, and asserts the app learned the IP from the
+# `WIFI_READY:<ip>` Status token. Once the app proves reachability over the AP
+# the firmware has ALREADY torn BLE down (`wifi active: BLE torn down
+# (exclusive)` in this run's serial capture — asserted by tests.sh, not here).
+#
+# Tagged `wifi-ap` because this flow is HALF a journey: it deliberately leaves
+# the app in the foreground, joined to the device's AP, for
+# `wifi-ap-photo.yaml` to finish. `./tests.sh e2e android` excludes the tag; use:
+#     ./tests.sh e2e android wifi-ap
+#
+# Who joins the AP depends on the mode (see the README):
+#   WIFI_AP_JOIN=app (default) - the APP joins, via WifiNetworkSpecifier; the
+#                               embedded wifi-ap-dialog.yaml taps the consent
+#                               dialog partway through this flow.
+#   WIFI_AP_JOIN=adb           - tests.sh joins over adb AFTER this flow returns;
+#                               the embedded dialog flow is then a no-op.
+#
+# Requires REAL HARDWARE: an ESP32-S3 awake and advertising as `baby`. It deep
+# sleeps after 120 s idle, so press the shutter button first if it has been
+# sitting. Bluetooth + location permissions must already be granted
+# (bluetooth-permission.yaml stops short of the OEM-specific system dialog).
+#
+# Selectors match accessibilityLabels (Android contentDescription), which
+# Maestro matches by TEXT — `id:` does not match contentDescription. Strings are
+# the English values from src/i18n/translations/en.ts; tests.sh pins the app
+# locale to English for the run.
+#   "Devices"                  - NavRail button that opens the sheet
+#   "Bluetooth"                - discovery segment tab (common.bluetooth)
+#   "baby"                     - the device's BLE advertising name
+#   "Bluetooth Connected"      - ConnectionIcons glyph label; the BLE-connected
+#                                sentinel. ("Set up Wi-Fi" used to serve here,
+#                                but Wi-Fi provisioning is no longer offered to
+#                                a merely-paired device — see below.)
+#   "Energy mode"              - settings.energyMode, the picker's SectionLabel
+#   "High energy"              - settings.energyHigh, the segment driven here
+#   "Switching to High energy…" - settings.energySwitchingHigh, the connection
+#                                modal's title while the attempt runs
+#   "Joining the device hotspot" - connectSteps.joining, the SoftAP progress row
+#   "Retry hotspot"            - settings.retryHotspot, only rendered while the
+#                                modal is on its failure surface
+# Do NOT use clearState — it wipes the per-app locale pin set by tests.sh.
+appId: com.anonymous.ui
+tags:
+  - wifi-ap
+---
+- launchApp
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 15000
+
+# NOTE: deliberately no assertions on the notification centre. Notifications are
+# MMKV-persisted, so a previous run's "Connected · baby · 192.168.4.1" is
+# indistinguishable from this run's, and clearing them first is not reliable
+# either: AppShell renders the bell AND the panel only while the list is
+# non-empty (`hasNotifications &&`), so the clear-first sequence races the app's
+# own conditional rendering. The stale-proof proofs live in tests.sh — the live
+# HTTP probe against the device and the serial log captured during this run.
+
+# --- Connect to the device over BLE -----------------------------------------
+- tapOn: 'Devices'
+# The sheet mounts straight into the "add" view only while nothing is
+# remembered (DevicesSheet: effectiveView = devices.length === 0 ? 'add' : view).
+# Once a previous run has remembered `baby` it opens on the device LIST instead,
+# so step through the header "+" when the add view is not already showing.
+# Gating on the absence of "Add new devices" rather than on the presence of
+# "Add device" matters: that label is also the manual-entry button inside the
+# add view's Wi-Fi tab.
+- runFlow:
+    when:
+      notVisible: 'Add new devices'
+    commands:
+      - tapOn: 'Add device'
+- extendedWaitUntil:
+    visible: 'Add new devices'
+    timeout: 10000
+- waitForAnimationToEnd
+- tapOn: 'Bluetooth'
+# A real BLE scan. The advertising interval is 100-200 ms, but Android batches
+# scan results and the app filters on BLE_DEVICE_NAME_PREFIX, so discovery
+# routinely takes tens of seconds. NOTE: Android returns no results at all while
+# location services are off — tests.sh enables them in its preflight.
+- extendedWaitUntil:
+    visible: 'baby'
+    timeout: 45000
+# The scan row exposes a separate "Add" button (DevicesAdd) — tapping the device
+# NAME does nothing. "Add" runs handleAddBle: connect, then addDevice + onDone.
+- tapOn: 'Add'
+- tapOn: 'Close devices'
+
+# --- Drive the Energy mode picker to High ------------------------------------
+# A BLE-added device starts Low. The picker's canEdit gate needs a live BLE
+# link, so wait for the Bluetooth glyph to go Connected before tapping. Budget
+# covers the whole GATT bring-up: connect, service discovery, Status CCCD
+# subscribe, LINK_READY.
+- extendedWaitUntil:
+    visible: 'Bluetooth Connected'
+    timeout: 60000
+- extendedWaitUntil:
+    visible: 'Energy mode'
+    timeout: 15000
+- extendedWaitUntil:
+    visible: 'High energy'
+    timeout: 15000
+# Pairing must not have produced any Wi-Fi activity or UI: provisioning is a
+# manual fallback for a FAILED High switch, nothing here has asked for High yet.
+# This also retires the old wait for the automatic SCAN_WIFI to finish — the
+# device serialises radio work, so a scan still in flight made queueWifiOp
+# refuse the START_AP the High switch writes (serial log: `START_AP command`
+# straight into `BLE notify: WIFI_FAILED`, no `START_AP executing` between).
+# With no scan to race, that hazard is gone rather than waited out.
+- assertNotVisible: 'Set up Wi-Fi'
+- assertNotVisible: 'Scanning for nearby networks…'
+# Android High is SoftAP-priority: this single tap runs subscribe → START_AP →
+# WIFI_READY:<ip> → the always-mounted useSoftApJoin performs the in-app join.
+- tapOn: 'High energy'
+# The connection modal is blocking and lives for the whole attempt, so unlike
+# the old inline row it is safe to assert: it is the single progress surface,
+# and the hotspot leg is the row this journey is really exercising.
+- extendedWaitUntil:
+    visible: 'Switching to High energy…'
+    timeout: 15000
+- assertVisible: 'Joining the device hotspot'
+
+# --- Approve the platform's local-network consent dialog ---------------------
+# This MUST come before the IP assertion below, not after it. In the default
+# in-app join mode the app calls requestNetwork as soon as the WIFI_READY:<ip>
+# patch lands (connectedDeviceUpdate arms useSoftApJoin). Android then draws
+# its consent dialog OVER the app, and a dialog on top is enough to keep
+# '192\.168\.4\.1' out of the view hierarchy Maestro polls, so asserting the
+# IP first would time out with a completely misleading symptom.
+#
+# Every tap inside is conditional, so this is a no-op under WIFI_AP_JOIN=adb
+# (nothing requests a network, no dialog ever appears) and on any run where the
+# AP was already approved for this app.
+- runFlow: wifi-ap-dialog.yaml
+
+# --- Bounded retry through the app's own failure surface ----------------------
+# A failed High switch is never silent: the modal stays open on the row that
+# broke and offers Retry hotspot / Use home Wi-Fi / Cancel. The one legitimate
+# cause on this bench is the radio-serialisation refusal documented above
+# losing a race the scan-finish wait did not cover. Retry ONCE through the
+# app's own affordance — same conditional style as wifi-ap-dialog.yaml; a
+# second failure is a real failure and the IP assertion below reports it.
+- runFlow:
+    when:
+      visible: 'Retry hotspot'
+    commands:
+      - tapOn: 'Retry hotspot'
+      - runFlow: wifi-ap-dialog.yaml
+
+# --- The IP is established --------------------------------------------------
+# Device side: START_AP -> CONNECTED:AP -> WIFI_READY:<ip> -> TRANSPORT:wifi_ap,
+# all in one loop() tick — then `wifi active: BLE torn down (exclusive)`.
+#
+# Do NOT assert on anything inside the manual Wi-Fi form here — on the happy
+# path it never mounts at all (the automatic hotspot route is what delivers
+# High, and the form exists only for the failure), and even after a failed
+# attempt reaching High clears `energySwitch`, closing the whole modal.
+#
+# The durable witness is the IP on the DeviceCard, which renders `device.ip` as
+# soon as connectedDeviceUpdate applies. Text selectors are regex — the dots
+# are escaped.
+- extendedWaitUntil:
+    visible: '192\.168\.4\.1'
+    timeout: 60000

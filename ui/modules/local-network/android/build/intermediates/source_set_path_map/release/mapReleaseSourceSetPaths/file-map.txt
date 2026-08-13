@@ -1,0 +1,7 @@
+expo.modules.localnetwork.local-network-pngs-0 /home/lmartin/git/baby/ui/modules/local-network/android/build/generated/res/pngs/release
+expo.modules.localnetwork.local-network-resValues-1 /home/lmartin/git/baby/ui/modules/local-network/android/build/generated/res/resValues/release
+expo.modules.localnetwork.local-network-mergeReleaseResources-2 /home/lmartin/git/baby/ui/modules/local-network/android/build/intermediates/incremental/release/mergeReleaseResources/merged.dir
+expo.modules.localnetwork.local-network-mergeReleaseResources-3 /home/lmartin/git/baby/ui/modules/local-network/android/build/intermediates/incremental/release/mergeReleaseResources/stripped.dir
+expo.modules.localnetwork.local-network-release-4 /home/lmartin/git/baby/ui/modules/local-network/android/build/intermediates/merged_res/release/mergeReleaseResources
+expo.modules.localnetwork.local-network-main-5 /home/lmartin/git/baby/ui/modules/local-network/android/src/main/res
+expo.modules.localnetwork.local-network-release-6 /home/lmartin/git/baby/ui/modules/local-network/android/src/release/res

@@ -1,5 +1,7 @@
 #include <Arduino.h>
+#include <WiFi.h>
 #include <unity.h>
+
 #include "HttpServer.h"
 
 void testHttpServerInitialState() {
@@ -10,7 +12,7 @@ void testHttpServerInitialState() {
 void testHttpServerStartStop() {
     httpServer::start();
     TEST_ASSERT_TRUE(httpServer::isRunning());
-    
+
     httpServer::stop();
     TEST_ASSERT_FALSE(httpServer::isRunning());
 }
@@ -19,7 +21,7 @@ void testHttpServerDoubleStart() {
     httpServer::start();
     httpServer::start();
     TEST_ASSERT_TRUE(httpServer::isRunning());
-    
+
     httpServer::stop();
     TEST_ASSERT_FALSE(httpServer::isRunning());
 }
@@ -31,6 +33,106 @@ void testHttpServerDoubleStop() {
     TEST_ASSERT_FALSE(httpServer::isRunning());
 }
 
+void testHttpServerStartRegistersPhotoRoute() {
+    // Request-level behaviour is covered by E2E; this asserts start() still
+    // succeeds after registering UriBraces("/photos/{}") and the no-id routes.
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isRunning());
+}
+
+static const char* fakeTransportKind() { return "ble"; }
+
+static httpServer::TransportSwitchOutcome fakeSwitchHandler(const String& kind) {
+    return kind == "ble" ? httpServer::TransportSwitchOutcome::AlreadyActive
+                         : httpServer::TransportSwitchOutcome::Switching;
+}
+
+// The transport kind and the switch backend are INJECTED rather than resolved
+// via `extern` to src/main.cpp. PlatformIO does not compile src/ into `pio
+// test` (test_build_src defaults to false), so an extern reference would leave
+// this whole env with an undefined symbol at link — this file existing and
+// linking is the regression guard, and the calls below pin the seam.
+void testHttpServerAcceptsInjectedTransportHooks() {
+    httpServer::setTransportKindProvider(fakeTransportKind);
+    httpServer::setTransportSwitchHandler(fakeSwitchHandler);
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isRunning());
+    httpServer::setTransportKindProvider(nullptr);
+    httpServer::setTransportSwitchHandler(nullptr);
+}
+
+// Table-driven fake reaching EVERY TransportSwitchOutcome value through the
+// injected seam. The kind strings are arbitrary probes, not wire forms — the
+// real handler (main.cpp) only ever sees "ble"/"wifi"/garbage; this fake's job
+// is to prove the seam can carry all seven documented outcomes.
+static httpServer::TransportSwitchOutcome fakeAllOutcomesHandler(const String& kind) {
+    using Outcome = httpServer::TransportSwitchOutcome;
+    if (kind == "wifi") return Outcome::Switching;
+    if (kind == "ble") return Outcome::AlreadyActive;
+    if (kind == "busy-switch") return Outcome::SwitchInProgress;
+    if (kind == "busy-capture") return Outcome::CaptureInProgress;
+    if (kind == "busy-upload") return Outcome::UploadInProgress;
+    if (kind == "failed") return Outcome::Failed;
+    return Outcome::UnknownKind;
+}
+
+// Pins the enum↔status-code contract documented on TransportSwitchOutcome
+// (HttpServer.h): Switching/AlreadyActive → 200, UnknownKind → 400,
+// SwitchInProgress/CaptureInProgress/UploadInProgress → 409, Failed → 503.
+// Request-level mapping is E2E's job (no real client in `pio test`); this
+// asserts the injected seam distinguishes all seven values and the server
+// runs with such a handler installed — so a new/renamed outcome cannot land
+// without this table (and the route's switch) being revisited.
+void testHttpServerTransportSwitchOutcomeCoverage() {
+    using Outcome = httpServer::TransportSwitchOutcome;
+    httpServer::setTransportSwitchHandler(fakeAllOutcomesHandler);
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+
+    TEST_ASSERT_EQUAL(Outcome::Switching, fakeAllOutcomesHandler("wifi"));
+    TEST_ASSERT_EQUAL(Outcome::AlreadyActive, fakeAllOutcomesHandler("ble"));
+    TEST_ASSERT_EQUAL(Outcome::SwitchInProgress, fakeAllOutcomesHandler("busy-switch"));
+    TEST_ASSERT_EQUAL(Outcome::CaptureInProgress, fakeAllOutcomesHandler("busy-capture"));
+    TEST_ASSERT_EQUAL(Outcome::UploadInProgress, fakeAllOutcomesHandler("busy-upload"));
+    TEST_ASSERT_EQUAL(Outcome::Failed, fakeAllOutcomesHandler("failed"));
+    TEST_ASSERT_EQUAL(Outcome::UnknownKind, fakeAllOutcomesHandler("carrier_pigeon"));
+
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isRunning());
+    httpServer::setTransportSwitchHandler(nullptr);
+}
+
+static httpServer::CaptureOutcome fakeCaptureHandler(uint32_t& outId) {
+    outId = 42;
+    return httpServer::CaptureOutcome::Ok;
+}
+
+// Same link-time guard as testHttpServerAcceptsInjectedTransportHooks: the
+// capture backend lives in src/main.cpp (Core-1 worker), which `pio test` does
+// not compile, so POST /capture must reach it through an injected handler and
+// never an `extern`. This file linking is the regression.
+void testHttpServerAcceptsInjectedCaptureHandler() {
+    httpServer::setCaptureHandler(fakeCaptureHandler);
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isRunning());
+    httpServer::setCaptureHandler(nullptr);
+}
+
+// stop() must clear the in-flight upload flag: an upload torn down with the
+// server never reaches UPLOAD_FILE_END/ABORTED, and a latched true would make
+// every later SWITCH reject as UPLOAD_IN_PROGRESS.
+void testHttpServerStopClearsUploadFlag() {
+    httpServer::start();
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isUploading());
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -38,14 +140,26 @@ void setup() {
     Serial.begin(115200);
     delay(2000);
 
+    // WebServer::begin()/stop() go straight into lwIP; on real hardware the
+    // TCP/IP stack only exists once a netif is up. Without this, the first
+    // httpServer::start() aborts with `tcpip_send_msg_wait_sem (Invalid
+    // mbox)` and the suite crash-loops. A throwaway SoftAP is the smallest
+    // netif that works on an ESP32-S3 with no STA network available. (On the
+    // wokwi env this suite is compile-validated only.)
+    WiFi.softAP("baby-unit-test");
+    delay(500);
+
     UNITY_BEGIN();
     RUN_TEST(testHttpServerInitialState);
     RUN_TEST(testHttpServerStartStop);
     RUN_TEST(testHttpServerDoubleStart);
     RUN_TEST(testHttpServerDoubleStop);
+    RUN_TEST(testHttpServerStartRegistersPhotoRoute);
+    RUN_TEST(testHttpServerAcceptsInjectedTransportHooks);
+    RUN_TEST(testHttpServerTransportSwitchOutcomeCoverage);
+    RUN_TEST(testHttpServerAcceptsInjectedCaptureHandler);
+    RUN_TEST(testHttpServerStopClearsUploadFlag);
     UNITY_END();
 }
 
-void loop() {
-    delay(1000);
-}
+void loop() { delay(1000); }

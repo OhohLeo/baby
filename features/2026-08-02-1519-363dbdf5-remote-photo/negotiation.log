@@ -1,0 +1,20 @@
+# Negotiation log — 2026-08-02-1519-363dbdf5-remote-photo
+# Append-only implementation-phase issue / resolution log.
+
+implemented: feat(esp32): add photo id and token constants
+implemented: feat(esp32): add PhotoStore durable id counter
+implemented: feat(esp32): add idempotent storage mount helper
+implemented: feat(esp32): parse CAPTURE in BleCommandParser
+implemented: feat(esp32): add photo status notify helpers
+implemented: feat(esp32): capture photo on CAPTURE command
+implemented: feat(esp32): serve GET /photos/{id} as JPEG
+implemented: test(esp32): cover photo id lifecycle
+implemented: test(esp32): cover CAPTURE opcode parsing
+implemented: chore(ui): add CAPTURE opcode and photo tokens
+implemented: feat(ui): add photo capture BLE helpers
+implemented: feat(ui): add photo notification kind
+implemented: feat(ui): add photos i18n keys
+implemented: feat(ui): record captured photos in session
+implemented: feat(ui): add Photos screen and route
+implemented: feat(ui): add Photos entry to nav rail
+implemented: test(ui): cover remote photo capture

@@ -20,6 +20,15 @@ describe('applyDeviceTransport', () => {
     });
   });
 
+  it('maps ble to its own transport with the Wi-Fi glyph cleared', () => {
+    // Regression: `ble` used to fall through to `default: null`, so the token
+    // was dropped and currentTransport stayed pinned at a stale wifi_* value.
+    expect(applyDeviceTransport('ble')).toEqual({
+      currentTransport: 'ble',
+      wifiState: 'disconnected',
+    });
+  });
+
   it('returns null for reserved ethernet and unknown kinds', () => {
     expect(applyDeviceTransport('ethernet')).toBeNull();
     expect(applyDeviceTransport('ethernet_reserved')).toBeNull();

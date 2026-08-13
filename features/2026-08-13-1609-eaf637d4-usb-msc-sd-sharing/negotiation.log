@@ -1,0 +1,47 @@
+# Negotiation Log — feat-1857cf03-bb22-4f6e-920d-06f3730232dc
+# Append-only. One line per action. Never edit or delete prior lines.
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = esp32 | ui | main | hitl
+#   action = issue | resolved | implemented | tested | e2e_tested | resumed
+
+[2026-08-13T16:09:00Z] main implemented: docs(usb) blackboard contract + esp32_spec (ownership handover design)
+[2026-08-13T16:09:00Z] main implemented: feat(storage) unmount + suspend gate
+[2026-08-13T16:09:00Z] main implemented: feat(logger) TAG_USB module tag
+[2026-08-13T16:09:00Z] main implemented: feat(usb) USBMscManager library
+[2026-08-13T16:09:00Z] main implemented: build USB_MSC=1 env-var toggle
+[2026-08-13T16:09:00Z] main implemented: feat(main) USB MSC wiring + camera gate
+[2026-08-13T16:09:00Z] main implemented: test(usb) unit tests for owner policy + lba
+[2026-08-13T16:09:00Z] esp32 issue: `pre:` extra scripts run before the board manifest merges, so env["CPPDEFINES"] raises KeyError — the board's -DARDUINO_USB_MODE=1 cannot be filtered there
+[2026-08-13T16:09:00Z] main resolved: removal goes through BUILD_UNFLAGS (applied later by the platform builder); USBMscManager.h #errors if it ever fails to apply
+[2026-08-13T16:09:00Z] main tested: `pio run -e wokwi` PASS (-Werror clean); RAM 11.8%, flash 19.1%
+[2026-08-13T16:09:00Z] main tested: `pio run -e realhw` PASS — default build unchanged; RAM 20.5%, flash 35.4%
+[2026-08-13T16:09:00Z] main tested: `USB_MSC=1 pio run -e realhw` PASS; RAM 24.3%, flash 36.3% (+12.4 KB RAM, +28.7 KB flash for TinyUSB MSC)
+[2026-08-13T16:09:00Z] main tested: compile line for USBMscManager.cpp carries -DARDUINO_USB_MODE=0 -DARDUINO_USB_CDC_ON_BOOT=1 -DENABLE_USB_MSC=1, no -DARDUINO_USB_MODE=1 — unflag verified
+[2026-08-13T16:09:00Z] main tested: `pio test -e wokwi -f test_usb_msc --without-uploading --without-testing` PASS (12 tests compiled + linked); on-target execution pending hardware
+[2026-08-13T16:09:00Z] main tested: `./test.sh all` PASS — 0 HIGH defects (16 MEDIUM / 1 LOW all pre-existing in src/main.cpp)
+[2026-08-13T16:09:00Z] main tested: clang-format --dry-run --Werror clean on all touched files
+[2026-08-13T17:05:00Z] main tested: `pio test -e wokwi -f test_usb_msc` on target — 19/19 PASSED
+[2026-08-13T17:05:00Z] main implemented: test(e2e) usb_msc marker + 3 device-gated witnesses
+[2026-08-13T17:05:00Z] esp32 issue: bench reaches the board via a CH343 USB-UART bridge (1a86:55d3), not the native port; ARDUINO_USB_CDC_ON_BOOT=1 moved every app log line onto the unplugged native connector while ESP-IDF UART0 logging kept flowing — looked like a partial hang, not a redirect
+[2026-08-13T17:05:00Z] main resolved: ARDUINO_USB_CDC_ON_BOOT now defaults to 0 (Serial stays on UART0); USB_MSC_CDC=1 opts into composite CDC+MSC for single-port boards. Removes the BOOT+RESET flashing risk and leaves the native port MSC-only
+[2026-08-13T17:05:00Z] main tested: `USB_MSC=1 ./build.sh --deploy` flashed over the bridge, no BOOT+RESET needed; boot log shows "Interface CDC enabled"/"Interface MSC enabled", if_mask 0x11
+[2026-08-13T17:05:00Z] main tested: after the CDC fix, full JSON log stream back on /dev/ttyACM0 — "USB MSC initialised (sharing allowed)", camera init OK, BLE advertising OK
+[2026-08-13T17:05:00Z] main tested: MSC correctly did NOT take the card with no host on the native port (s_hostPresent false) — fail-safe direction confirmed on hardware
+[2026-08-13T17:05:00Z] main tested: e2e gate 2 verified — usb_msc witnesses SKIP on a default (non-USB_MSC) firmware with the reflash instruction
+[2026-08-13T17:05:00Z] main tested: e2e gate 3 verified — usb_msc witnesses SKIP with "no USB host attached to the native port" against the USB_MSC firmware over the bridge alone
+[2026-08-13T17:05:00Z] main tested: pytest collection clean — 5 usb_msc tests selected by -m usb_msc, deselected by the simulate filter
+[2026-08-13T17:05:00Z] hitl blocked: e2e_tested pending — needs a second cable from the board's NATIVE USB-C port (D+/D- GPIO 19/20) to the host; the bridge port cannot carry a device class
+[2026-08-13T17:40:00Z] main implemented: build(scripts) --enable-usb-msc flag on deploy.sh + build.sh
+[2026-08-13T17:40:00Z] main tested: ./deploy.sh --enable-usb-msc -c OV2640 — built USB-OTG, flashed, banner "[USB MSC enabled — USB-OTG mode]"; board boots with "USB MSC initialised (sharing allowed)"
+[2026-08-13T17:40:00Z] main tested: ./build.sh --enable-usb-msc — USB-OTG banner present on the realhw build
+[2026-08-13T17:40:00Z] main tested: ./build.sh wokwi --enable-usb-msc — flag correctly ignored (simulator has no USB device model)
+[2026-08-13T17:40:00Z] main tested: ./build.sh --enable-usb-msc --deploy -p /dev/nonexistent — args parse, build carries the flag, deploy skipped cleanly
+[2026-08-13T17:40:00Z] main tested: ./build.sh with no flag — zero USB-OTG banners, default build unaffected
+[2026-08-13T20:05:00Z] main e2e_tested: Ubuntu host — enumeration OK: ROM "USB JTAG/serial debug unit" (bcdDevice 1.01) re-enumerates 1 s later as the app's TinyUSB device (303a:1001, bcdDevice 1.00) + "usb-storage: USB Mass Storage device detected"
+[2026-08-13T20:05:00Z] main e2e_tested: SCSI inquiry matches Config.h — "Direct-Access Baby SD Card 1.0"; [sda] 1966080 512-byte logical blocks (960 MiB) read from the CSD by mountCardRaw(); Write Protect off; attached as removable
+[2026-08-13T20:05:00Z] main e2e_tested: native port is MSC-only — zero /dev/ttyACM* while only that cable is attached, so CDC_ON_BOOT=0 leaves no port-numbering ambiguity when both cables are in
+[2026-08-13T20:05:00Z] main e2e_tested: read integrity — 44/44 photos are valid JPEGs (ffd8...ffd9 framing, 2048x1536 baseline JFIF); /system.log readable (570533 B)
+[2026-08-13T20:05:00Z] main e2e_tested: write integrity — 256 KB urandom written from the host, sync, unmount, remount: file present and sha256 matches. onMscWrite incl. the read-modify-write path confirmed on hardware
+[2026-08-13T20:05:00Z] esp32 issue: kernel logs "FAT-fs (sda1): Volume was not properly unmounted" on every mount, including after a clean unmount
+[2026-08-13T20:05:00Z] main resolved: not corruption and not caused by the handover — the volume is FAT16 and was already dirty when Linux first saw it; the vfat driver deliberately leaves the flag untouched on a volume it found dirty so fsck still sees the original state, hence the repeat. ChaN FatFs (ESP-IDF) never maintains that bit, so the device cannot clear it. Data verified intact by the read/write checks above; `fsck.vfat -a` clears it. PENDING: fsck run (needs sudo)
+[2026-08-13T20:05:00Z] hitl blocked: remaining Ubuntu checks need the UART bridge reattached (toggle, capture refusal, capture drain, eject, unplug-without-eject, sleep suppression); Android pass not started

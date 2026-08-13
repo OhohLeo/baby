@@ -1,5 +1,9 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <SD_MMC.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 
 #include <array>
 
@@ -12,8 +16,10 @@
 #include "HttpServer.h"
 #include "Logger.h"
 #include "MdnsManager.h"
+#include "PhotoStore.h"
 #include "RgbLed.h"
 #include "Storage.h"
+#include "USBMscManager.h"
 #include "WifiManager.h"
 #include "driver/rtc_io.h"
 #include "esp_sleep.h"
@@ -58,11 +64,108 @@ static volatile uint32_t lastActivityMs = 0;
 static ConnectivityMode s_connectivityMode = ConnectivityMode::ColdBoot;
 static uint32_t s_modeStartMs = 0;
 
+// Single source of truth for the ACTIVE control channel (feature.md §2.2 /
+// contracts: BLE TRANSPORT:<kind> + HTTP DeviceStatus.current_transport).
+// `wifiManager::transportKind()` answers only the Wi-Fi side (wifi_*|idle) —
+// the `ble` kind is surfaced ONLY via this enum, closing the gap noted in
+// esp32_spec.md §4.1. Updated on every transport transition by
+// setActiveTransport(), which also emits the TRANSPORT:<kind> Status token so
+// the token becomes an authoritative transition signal (not only a STATUS
+// query reply — esp32_spec §4.1). The HTTP `GET /status` handler samples the
+// current value (§4.4.2) for DeviceStatus.current_transport.
+enum class ActiveTransport : uint8_t {
+    Idle,
+    BleActive,
+    WifiSta,
+    WifiAp,
+    WifiHotspot,
+};
+// Written from loop() (Wi-Fi FSM / switch execution) AND from the NimBLE host
+// task (noteBleActivity on a Command write); read from both plus the HTTP
+// handlers. `volatile` keeps every reader going to memory instead of caching
+// the value across a call the compiler thinks cannot change it.
+static volatile ActiveTransport s_activeTransport = ActiveTransport::Idle;
+
+static const char* activeKindOf(ActiveTransport kind) {
+    switch (kind) {
+        case ActiveTransport::BleActive:
+            return "ble";
+        case ActiveTransport::WifiSta:
+            return "wifi_sta";
+        case ActiveTransport::WifiAp:
+            return "wifi_ap";
+        case ActiveTransport::WifiHotspot:
+            return "wifi_hotspot";
+        case ActiveTransport::Idle:
+        default:
+            return "idle";
+    }
+}
+
+// True for any of the Wi-Fi kinds — the "is Wi-Fi the active control channel"
+// test used by the SWITCH:wifi no-op ack and the teardown decision.
+static bool isWifiTransport(ActiveTransport kind) {
+    return kind == ActiveTransport::WifiSta || kind == ActiveTransport::WifiAp ||
+           kind == ActiveTransport::WifiHotspot;
+}
+// External linkage so HttpServer::handleStatus (POST /status / GET /status in
+// the feature) reports `current_transport` consistently with the BLE
+// `TRANSPORT:<kind>` emit, including the `ble` kind (the gap wifiManager::
+// transportKind() cannot close — esp32_spec §4.1).
+const char* activeTransportKind() { return activeKindOf(s_activeTransport); }
+
+// True iff a SWITCH is in flight (s_pendingSwitch != None). Defined after the
+// PendingSwitch enum (below). Used by the handleBleCommand SWITCH arm and the
+// HTTP `POST /transport` handler (§5 #12) to reject a second switch
+// mid-SWITCHING without aborting the in-flight switch (feature.md §2.3.1
+// re-entrancy — BLE emits SWITCH_FAILED:<2nd-kind>; HTTP 409
+// {"error":"SWITCH_IN_PROGRESS"}).
+bool transportSwitchPending();
+
+// Update s_activeTransport and, on change, emit TRANSPORT:<kind> on the Status
+// characteristic. Invoked from either the NimBLE host task (Command writes)
+// or loop() (Wi-Fi FSM / switch execution); bleConnectivity::notifyTransport
+// uses pStatusChar->notify() which is async-safe and already used from both.
+// The transition is logged with the Core-ID so the E2E serial assertions
+// (esp32_spec §6) can verify every radio-side thing ran on Core 0.
+static void setActiveTransport(ActiveTransport newKind, const char* reason) {
+    if (newKind == s_activeTransport) {
+        return;
+    }
+    const ActiveTransport old = s_activeTransport;
+    s_activeTransport = newKind;
+    LOG_INFO(TAG_SYS, "transport %s -> %s (core=%d, %s)", activeKindOf(old), activeKindOf(newKind),
+             static_cast<int>(xPortGetCoreID()), reason);
+    bleConnectivity::notifyTransport(activeTransportKind());
+}
+
 // Awake-path button state (see handleButtonWhileAwake). `s_buttonArmed` marks a
 // press being measured; `s_awaitButtonRelease` blanks the pad after a press has
 // been classified so a still-held button cannot immediately re-fire.
 static bool s_buttonArmed = false;
 static bool s_awaitButtonRelease = false;
+
+// Set from the NimBLE host task (GATT write callback), consumed on loop()
+// which posts to the Core-1 photo_capture task. Camera + SD work must NOT run
+// on the host task — its stack is 8 KB (CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE)
+// and already carries ~1 KB of logger frames. Funneling every capture through
+// the dedicated task also makes "capture attempts are serialised" structural.
+static volatile bool s_captureRequested = false;
+static volatile bool s_captureInFlight = false;
+// Latched by usbMsc's camera gate while a USB host owns the SD card. Written on
+// loopTask, read on both cores, so it must not be cached in a register.
+static volatile bool s_captureBlocked = false;
+// Result of the most recent Core-1 attempt, published by runCaptureAttempt()
+// before the done semaphore is given. Read on Core 0 by the `POST /capture`
+// handler, which is the only consumer (BLE learns the outcome via
+// notifyPhotoResult instead).
+static volatile bool s_lastCaptureOk = false;
+static volatile uint32_t s_lastCaptureId = 0;
+static TaskHandle_t s_captureTaskHandle = nullptr;
+static SemaphoreHandle_t s_captureDoneSem = nullptr;
+#if LOG_ENABLE_FILE
+static bool s_loggerFileStarted = false;
+#endif
 
 // Deferred Wi-Fi / scan / pref work. CONNECT / START_AP / HOTSPOT / SCAN_WIFI /
 // SET_PREF must NOT run on the NimBLE host task: its stack is only ~4 KB (see
@@ -87,6 +190,43 @@ static PendingWifiOp s_activeWifiOp = PendingWifiOp::None;
 static bool s_saveCredsOnSuccess = false;
 static const char* s_bringUpLabel = "STA";
 
+// Pending transport switch (esp32_spec §4.3). Set in handleBleCommand's SWITCH
+// arm (NimBLE host task) and consumed by loop()'s Wi-Fi FSM success/fail paths
+// and processPendingSwitch():
+//   * Wifi — SWITCH:wifi over BLE reuses PendingWifiOp::BootRejoin (loads NVS
+//     STA creds); on success finalizeWifiBringUp→setActiveTransport(WifiSta)
+//     emits TRANSPORT:wifi_sta. On failure (no creds / connect failed)
+//     failActiveWifiOp emits SWITCH_FAILED:wifi and the device stays on BLE.
+//   * BleWaiting — SWITCH:ble over BLE / HTTP sets this; processPendingSwitch
+//     tears Wi-Fi down + re-advertises BLE and polls bleConnectivity::
+//     isLinkReadyEmitted() bounded by BLE_SWITCH_WAIT_LINK_READY_MS. On
+//     LINK_READY → setActiveTransport(BleActive). On timeout →
+//     SWITCH_FAILED:ble + revert to Wi-Fi.
+//   * BleReverting — after a SWITCH:ble timeout, attempts up to 3 STA
+//     rejoins via NVS creds; on success → Wifi; on 3rd failure → SoftAP
+//     (esp32_spec §4.3 emergency recovery).
+// The explicit re-entrancy guard is §5 #7; the in-flight-work (capture/upload)
+// rejection is §5 #8; full inactive-radio teardown #9; HTTP POST /transport #12.
+enum class PendingSwitch : uint8_t {
+    None,
+    Wifi,
+    BleWaiting,
+    BleReverting,
+};
+static volatile PendingSwitch s_pendingSwitch = PendingSwitch::None;
+// Sub-state for BleWaiting/BleReverting (read/written from loop() only — Core 0).
+static uint32_t s_switchBleWaitStartMs = 0;
+static uint8_t s_switchBleRevertAttempts = 0;
+
+bool transportSwitchPending() { return s_pendingSwitch != PendingSwitch::None; }
+
+// True iff a capture or an HTTP upload is in flight — feature.md §2.3.1
+// Lock/Busy. A SWITCH:<kind> arriving while this is true is REJECTED: the
+// in-flight op is NOT aborted, the active transport is unchanged, no
+// SWITCHING: is emitted. BLE emits SWITCH_FAILED:<kind>; HTTP responds 409
+// {"error":"CAPTURE_IN_PROGRESS"} / {"error":"UPLOAD_IN_PROGRESS"} (§5 #12).
+bool transportCaptureOrUploadInFlight() { return s_captureInFlight || httpServer::isUploading(); }
+
 // SET_PREF NVS write deferred off the NimBLE host task.
 static volatile bool s_pendingSetPref = false;
 static String s_pendingPrefValue;
@@ -97,27 +237,78 @@ static String s_pendingPrefValue;
 static volatile bool s_bleCentralGone = false;
 
 // Any Command write proves the app is still there, so it defers the idle
-// timeout. Registered as bleConnectivity's ActivityCallback so the PING
-// keep-alive — answered inside onWrite and deliberately never routed to
-// handleBleCommand — still resets the timer. Without this a heartbeating app
-// was deep-slept out from under after cfg::IDLE_TIMEOUT_MS, which is exactly
-// what the heartbeat exists to prevent (feature.md §2).
-void noteBleActivity() { lastActivityMs = millis(); }
+// timeout. Registered as bleConnectivity's ActivityCallback, which onWrite
+// invokes for EVERY write — including the PING keep-alive, answered inside
+// onWrite and deliberately never routed to handleBleCommand. Without this a
+// heartbeating app was deep-slept out from under after cfg::IDLE_TIMEOUT_MS,
+// which is exactly what the heartbeat exists to prevent (feature.md §2).
+//
+// It is also the ONLY Idle → BleActive transition, which is why the callback
+// must fire on every write and not just on PING: emitting `TRANSPORT:ble` here
+// closes the gap that `wifiManager::transportKind()` only filled with
+// `wifi_*|idle`, and it is what makes the SWITCH:ble no-op guard and HTTP
+// `current_transport` describe the channel the app is actually using rather
+// than reporting `idle` over a live BLE link.
+void noteBleActivity() {
+    lastActivityMs = millis();
+    if (s_activeTransport == ActiveTransport::Idle) {
+        setActiveTransport(ActiveTransport::BleActive, "first BLE activity");
+    }
+}
+
+// Same role as noteBleActivity for the LAN path — HTTP traffic also counts as
+// liveness so an actively-used device is not deep-slept while BLE is quiet.
+void noteHttpActivity() {
+    lastActivityMs = millis();
+    // A phone pulling photos over the SoftAP has no BLE link at all
+    // (exclusivity invariant), so HTTP traffic is the only thing that can
+    // prove the AP is still wanted. No-ops unless the current mode is AP.
+    wifiManager::noteApActivity();
+}
 
 // Flag Wi-Fi teardown for loop(). Must not touch WiFi/HTTP/mDNS here.
 void noteBleCentralDisconnected() { s_bleCentralGone = true; }
 
 // Drop HTTP + mDNS + Wi-Fi after the BLE central leaves. BLE advertising is
-// already restarted inside onDisconnect — only the LAN path goes down.
-static void tearDownWifiAfterBleDisconnect() {
-    LOG_INFO(TAG_SYS, "BLE central gone — disconnecting Wi-Fi / HTTP / mDNS");
-    // Cancel queued + in-flight connect/scan for the departed session.
+// already restarted inside onDisconnect — only the LAN path goes down. After
+// the teardown the device has no central and no Wi-Fi, so the active
+// transport is `idle` (a transient gap — a re-connect or a future SWITCH
+// re-establishes `ble`/`wifi_*`). Per esp32_spec §4.1 the Wi-Fi teardown
+// transition is `BleActive` if a BLE central is still connected, `Idle`
+// otherwise; on this path the central has already gone → Idle.
+// Session bookkeeping shared by BOTH outcomes of a BLE central leaving: the
+// full Wi-Fi teardown below, and the SoftAP-kept path in
+// processBleCentralDisconnect(). Queued work always belongs to the session that
+// asked for it, so it dies with that session either way.
+// Drop queued AND in-flight Wi-Fi work (CONNECT / START_AP / HOTSPOT / scan).
+// The one definition of "abandon the Wi-Fi op": every caller that takes the
+// radio away from Wi-Fi goes through it, so the latch set can only ever be
+// cleared as a whole.
+static void cancelPendingWifiWork() {
     s_pendingWifiOp = PendingWifiOp::None;
     s_activeWifiOp = PendingWifiOp::None;
     s_pendingWifiSsid = "";
     s_pendingWifiPassword = "";
-    s_pendingSetPref = false;
     wifiManager::cancelAsync();
+}
+
+static void clearDepartedSessionWifiWork() {
+    s_pendingSetPref = false;
+    // A switch belonging to the departed session dies with it. Clearing the
+    // Wi-Fi op below removes the only thing that could ever have retired
+    // s_pendingSwitch (completeConnectSuccess / failActiveWifiOp both require
+    // an active Wi-Fi op), so leaving it set would strand transportSwitchPending()
+    // at true and make every later SWITCH fail for the rest of the session.
+    s_pendingSwitch = PendingSwitch::None;
+    s_switchBleWaitStartMs = 0;
+    s_switchBleRevertAttempts = 0;
+    // Cancel queued + in-flight connect/scan for the departed session.
+    cancelPendingWifiWork();
+}
+
+static void tearDownWifiAfterBleDisconnect() {
+    LOG_INFO(TAG_SYS, "BLE central gone — disconnecting Wi-Fi / HTTP / mDNS");
+    clearDepartedSessionWifiWork();
     httpServer::stop();
     mdnsManager::stop();
     if (wifiManager::getMode() != wifiManager::WifiMode::IDLE) {
@@ -125,25 +316,62 @@ static void tearDownWifiAfterBleDisconnect() {
     }
     // BLE advertising already restarted in onDisconnect; restore blue blink.
     rgbLed::onWifiIdle(/*bleCentralConnected=*/false);
+    setActiveTransport(ActiveTransport::Idle, "wifi teardown after BLE central gone");
 }
 
+// DEFENSIVE-ONLY under the exclusivity invariant: once any Wi-Fi transport is
+// active, BLE has been fully torn down (finalizeWifiBringUp), so a live BLE
+// central cannot coexist with active Wi-Fi and this path is reachable only in
+// the narrow establishing window — the central leaves while a CONNECT /
+// START_AP is still in flight, before the bring-up finalises. Within that
+// window the pre-existing behaviour is kept:
+// STA / HOTSPOT drop on "central left → Wi-Fi down" — those links live on
+// someone else's network, were provisioned for one app session, and offer no
+// client-presence signal equivalent to softAPgetStationNum() — so a BLE
+// disconnect is the only evidence available that nobody is there. A SoftAP
+// has that evidence and its own timeout, so it is kept; do not collapse the
+// two branches.
 static void processBleCentralDisconnect() {
     if (!s_bleCentralGone) {
         return;
     }
     s_bleCentralGone = false;
+    clearDepartedSessionWifiWork();
+    if (wifiManager::isSoftApActive()) {
+        // BLE is only the TRIGGER that raises the SoftAP, not its owner. Once
+        // the AP is up it is the app's ONLY route to the device — the phone is
+        // on the AP's subnet, hence off whatever network its BLE central shared.
+        // Tearing it down here destroyed the journey the AP exists to serve.
+        // cfg::SOFTAP_IDLE_TIMEOUT_MS owns the teardown now (processSoftApLifetime).
+        LOG_INFO(TAG_SYS, "BLE central gone — SoftAP kept (owns its own timeout)");
+        rgbLed::onWifiConnected();  // NOT onWifiIdle — Wi-Fi is still up
+        return;
+    }
     tearDownWifiAfterBleDisconnect();
 }
 
-// True if the central left while a Wi-Fi op was running on loop().
-// Caller must not leave Wi-Fi/HTTP up for a ghost session.
+// True if the central left while a Wi-Fi op was running on loop() AND the
+// Wi-Fi surface was dropped. Caller must not leave Wi-Fi/HTTP up for a ghost
+// session — unless that Wi-Fi is a SoftAP, which the app reaches without any
+// BLE link at all (see processBleCentralDisconnect). DEFENSIVE-ONLY under the
+// exclusivity invariant: post-bring-up there is no central left to leave
+// (finalizeWifiBringUp tore BLE down), so this only fires when the central
+// departs mid-bring-up.
 static bool abortWifiIfCentralGone(const char* opLabel) {
     if (!s_bleCentralGone) {
         return false;
     }
     s_bleCentralGone = false;
-    LOG_WARNING(TAG_SYS, "%s finished after BLE central left — dropping Wi-Fi",
-                opLabel);
+    if (wifiManager::isSoftApActive()) {
+        // A START_AP that completes *after* the central left still hands the app
+        // its route in; returning false lets the bring-up finish normally
+        // (HTTP + mDNS up, TRANSPORT:wifi_ap emitted).
+        LOG_INFO(TAG_SYS, "%s finished after BLE central left — SoftAP kept (owns its own timeout)",
+                 opLabel);
+        rgbLed::onWifiConnected();
+        return false;
+    }
+    LOG_WARNING(TAG_SYS, "%s finished after BLE central left — dropping Wi-Fi", opLabel);
     tearDownWifiAfterBleDisconnect();
     return true;
 }
@@ -153,11 +381,28 @@ static bool abortWifiIfCentralGone(const char* opLabel) {
 static String s_scanSsids[cfg::WIFI_SCAN_MAX_NETWORKS];
 
 static void finishScanNotify(size_t n) {
-    size_t budget = bleConnectivity::maxNotifyPayload()
-                  - strlen(cfg::BLE_PAYLOAD_NETWORKS)
-                  - 1;
-    bleConnectivity::notifyNetworks(
-        wifiManager::buildNetworksCsv(s_scanSsids, n, budget));
+    size_t budget = bleConnectivity::maxNotifyPayload() - strlen(cfg::BLE_PAYLOAD_NETWORKS) - 1;
+    const String csv = wifiManager::buildNetworksCsv(s_scanSsids, n, budget);
+    const bool wifiWasUp = wifiManager::isLinkUp();
+
+    // SCAN_DONE leaves the single radio Wi-Fi-biased. A one-shot Status notify
+    // here is often dropped (serial still logs NETWORKS:; app never sees it;
+    // later PING/PONG works). Snap BLE back to the short adv interval in case a
+    // prior CONNECT left the 1000 ms coex params, prefer BT, then notify across
+    // several connection events.
+    bleConnectivity::onWifiDown();
+    wifiManager::preferBleCoex();
+    for (uint8_t i = 0; i < cfg::BLE_NETWORKS_NOTIFY_ATTEMPTS; ++i) {
+        delay(cfg::BLE_NETWORKS_NOTIFY_GAP_MS);
+        bleConnectivity::notifyNetworks(csv);
+    }
+    if (wifiWasUp) {
+        wifiManager::restoreCoex();
+        bleConnectivity::onWifiUp();
+    } else {
+        wifiManager::restoreCoex();
+    }
+
     if (wifiManager::getMode() == wifiManager::WifiMode::STA ||
         wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ||
         wifiManager::getMode() == wifiManager::WifiMode::AP) {
@@ -177,10 +422,8 @@ static void clearActiveWifiOp() {
 // Queue radio-heavy work for loop(). Returns false if a prior op is still
 // queued or in flight (caller should emit WIFI_FAILED). Store credentials
 // before flipping `s_pendingWifiOp` so loop() never observes a half-written slot.
-static bool queueWifiOp(PendingWifiOp op, const String& ssid = "",
-                        const String& password = "") {
-    if (s_pendingWifiOp != PendingWifiOp::None ||
-        s_activeWifiOp != PendingWifiOp::None ||
+static bool queueWifiOp(PendingWifiOp op, const String& ssid = "", const String& password = "") {
+    if (s_pendingWifiOp != PendingWifiOp::None || s_activeWifiOp != PendingWifiOp::None ||
         wifiManager::isAsyncBusy()) {
         LOG_WARNING(TAG_BLE, "Wi-Fi op busy — rejecting new request");
         return false;
@@ -191,7 +434,8 @@ static bool queueWifiOp(PendingWifiOp op, const String& ssid = "",
     return true;
 }
 
-// Shared STA/AP/HOTSPOT success path: stack up, notify the central, paint LED.
+// Shared STA/AP/HOTSPOT success path: stack up, notify the central, paint LED,
+// then retire the BLE radio (exclusivity invariant — see the bottom).
 static void finalizeWifiBringUp(const char* connectedModeLabel) {
     mdnsManager::start();
     httpServer::start();
@@ -199,10 +443,94 @@ static void finalizeWifiBringUp(const char* connectedModeLabel) {
     rgbLed::onWifiConnected();
     bleConnectivity::notifyConnected(connectedModeLabel);
     bleConnectivity::notifyWifiReady(wifiManager::getIPAddress());
+    // Wi-Fi is now the active control channel (esp32_spec §4.1). The kind
+    // derives from the resolved WifiMode so it matches `wifiManager::
+    // transportKind()` exactly. Emits TRANSPORT:<kind> via setActiveTransport.
+    switch (wifiManager::getMode()) {
+        case wifiManager::WifiMode::STA:
+            setActiveTransport(ActiveTransport::WifiSta, "wifi bring-up STA");
+            break;
+        case wifiManager::WifiMode::AP:
+            setActiveTransport(ActiveTransport::WifiAp, "wifi bring-up AP");
+            break;
+        case wifiManager::WifiMode::HOTSPOT:
+            setActiveTransport(ActiveTransport::WifiHotspot, "wifi bring-up HOTSPOT");
+            break;
+        default:
+            break;
+    }
+    // Exclusivity invariant (exclusive-energy-modes): while ANY Wi-Fi
+    // transport is active, BLE is fully torn down — no central can connect,
+    // and the command surface is HTTP only. This runs on EVERY successful
+    // bring-up: boot rejoin, BLE CONNECT:, START_AP, HOTSPOT, SWITCH:wifi,
+    // and the BleReverting emergency recovery (teardown() is idempotent, so
+    // the uniform call is safe even when a revert already re-inited BLE —
+    // the revert lands on Wi-Fi, so BLE goes down with everything else).
+    // The mixed model this replaces did not work: with a BLE central
+    // connected the shared 2.4 GHz radio is time-sliced by RF coexistence
+    // and TCP through the SoftAP mostly blackholes (hardware-observed: 0-1
+    // HTTP requests served in ~40 s).
+    //
+    // The old boot-rejoin hazard ("deinits NimBLE seconds into boot") is now
+    // the design: boot rejoin success MEANS High energy — the device is
+    // reachable at http://baby.local (mDNS, started above). The ways back to
+    // Low energy (BLE) are `POST /transport {"transport":"ble"}` (rebuilds
+    // the GATT server via bleConnectivity::init()), the SoftAP teardown path
+    // (idle timeout / AP loss → shutdownSoftApSurface restores advertising),
+    // the physical long-press escape hatch (handleButtonWhileAwake), and —
+    // after an unrecovered STA loss — the idle-timeout deep sleep whose next
+    // wake advertises BLE again.
+    //
+    // Ordering: the success notifies queued above (CONNECTED:, WIFI_READY:,
+    // TRANSPORT:wifi_*) MUST be emitted BEFORE teardown() — its notifier
+    // quiesce + BLE_NOTIFY_FLUSH_MS window is what flushes those PDUs to the
+    // air before NimBLE deinit frees the characteristics.
+    if (isWifiTransport(s_activeTransport)) {
+        LOG_INFO(TAG_SYS, "wifi active: BLE torn down (exclusive)");
+        bleConnectivity::teardown();
+    }
 }
 
 static void failActiveWifiOp() {
+    // CONNECT stretched BLE to coex intervals before WiFi.begin; restore the
+    // shorter advertising range when association/DHCP fails while GATT stays.
+    bleConnectivity::onWifiDown();
     rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
+    if (s_pendingSwitch == PendingSwitch::Wifi) {
+        // A SWITCH:wifi bring-up failed (no NVS creds, or STA connect failed).
+        // Per feature.md §2.3 step 5 / §2.3.1 emit SWITCH_FAILED:wifi, stay on
+        // the prior (BLE) transport, and DO NOT run the BootRejoin→BootScan
+        // fallback — provisioning fresh creds is the app's job via CONNECT:.
+        s_pendingSwitch = PendingSwitch::None;
+        clearActiveWifiOp();
+        bleConnectivity::notifySwitchFailed("wifi");
+        LOG_WARNING(TAG_SYS, "switch wifi failed (core=%d, reason=%s)",
+                    static_cast<int>(xPortGetCoreID()), "no NVS creds / connect failed");
+        bleConnectivity::notifyTransport(activeTransportKind());  // re-affirm BLE/Idle
+        return;
+    }
+    if (s_pendingSwitch == PendingSwitch::BleReverting) {
+        // A SWITCH:ble timeout revert attempt failed. Per esp32_spec §4.3
+        // retry up to 3 STA rejoins, then fall back to SoftAP emergency
+        // recovery (TRANSPORT:wifi_ap). Each retry runs through the wifi FSM.
+        s_switchBleRevertAttempts++;
+        clearActiveWifiOp();
+        if (s_switchBleRevertAttempts < 3 && queueWifiOp(PendingWifiOp::BootRejoin)) {
+            LOG_WARNING(TAG_SYS, "switch ble revert: STA rejoin attempt %u failed — retrying",
+                        static_cast<unsigned>(s_switchBleRevertAttempts));
+            return;
+        }
+        // 3 attempts exhausted (or the Wi-Fi queue is wedged) — SoftAP emergency.
+        s_pendingSwitch = PendingSwitch::None;
+        s_switchBleRevertAttempts = 0;
+        LOG_WARNING(TAG_SYS, "switch ble revert: STA rejoins exhausted — SoftAP recovery");
+        if (!queueWifiOp(PendingWifiOp::StartAp)) {
+            // Queue wedged even for SoftAP — the device has no active transport
+            // surface; surface the final failure for an app observing /status.
+            bleConnectivity::notifySwitchFailed("ble");
+        }
+        return;
+    }
     // Boot rejoin has no central yet — still emit WIFI_FAILED for consistency
     // when a central is (or later becomes) subscribed.
     if (s_activeWifiOp != PendingWifiOp::BootScan) {
@@ -211,8 +539,7 @@ static void failActiveWifiOp() {
     const bool fallbackScan = (s_activeWifiOp == PendingWifiOp::BootRejoin);
     clearActiveWifiOp();
     if (fallbackScan) {
-        LOG_WARNING(TAG_SYS,
-                    "Boot rejoin failed — falling back to SCAN_WIFI");
+        LOG_WARNING(TAG_SYS, "Boot rejoin failed — falling back to SCAN_WIFI");
         (void)queueWifiOp(PendingWifiOp::BootScan);
     }
 }
@@ -228,6 +555,14 @@ static void completeConnectSuccess() {
     finalizeWifiBringUp(s_bringUpLabel);
     if (s_activeWifiOp == PendingWifiOp::BootRejoin) {
         LOG_INFO(TAG_SYS, "Auto-reconnect successful");
+    }
+    // Clear any switch-induced pending state — finalizeWifiBringUp has already
+    // emitted TRANSPORT:<wifi_*> (setActiveTransport) closing the switch or
+    // the revert. The re-entrancy guard no longer rejects retries.
+    if (s_pendingSwitch == PendingSwitch::Wifi || s_pendingSwitch == PendingSwitch::BleReverting) {
+        s_pendingSwitch = PendingSwitch::None;
+        s_switchBleRevertAttempts = 0;
+        s_switchBleWaitStartMs = 0;
     }
     clearActiveWifiOp();
 }
@@ -265,8 +600,7 @@ static bool startQueuedWifiOp() {
             bleConnectivity::onWifiUp();
             s_bringUpLabel = "HOTSPOT";
             s_saveCredsOnSuccess = true;
-            if (!wifiManager::beginConnect(ssid, password,
-                                           wifiManager::WifiMode::HOTSPOT)) {
+            if (!wifiManager::beginConnect(ssid, password, wifiManager::WifiMode::HOTSPOT)) {
                 failActiveWifiOp();
                 return false;
             }
@@ -285,8 +619,7 @@ static bool startQueuedWifiOp() {
             s_pendingWifiPassword = storedPass;
             s_bringUpLabel = "STA";
             s_saveCredsOnSuccess = false;
-            if (!wifiManager::beginConnect(storedSsid, storedPass,
-                                           wifiManager::WifiMode::STA)) {
+            if (!wifiManager::beginConnect(storedSsid, storedPass, wifiManager::WifiMode::STA)) {
                 failActiveWifiOp();
                 return false;
             }
@@ -322,6 +655,93 @@ static bool startQueuedWifiOp() {
     return false;
 }
 
+// SWITCH:ble state machine — esp32_spec §4.3, R1 #2 + R2 #1. Runs from loop()
+// only (Core 0). The BLE/HTTP arm sets s_pendingSwitch = BleWaiting and emits
+// SWITCHING:ble; this dispatcher tears Wi-Fi down (R2 #1), re-advertises BLE,
+// and polls bleConnectivity::isLinkReadyEmitted() bounded by
+// cfg::BLE_SWITCH_WAIT_LINK_READY_MS (≤ 30 s cap). On LINK_READY →
+// setActiveTransport(BleActive). On timeout → SWITCH_FAILED:ble + transition
+// to BleReverting (failActiveWifiOp retries STA rejoin up to 3 times then
+// falls back to SoftAP emergency recovery).
+static void processPendingSwitch() {
+    switch (s_pendingSwitch) {
+        case PendingSwitch::None:
+        case PendingSwitch::Wifi:
+            // Wifi-switch is consumed by the Wi-Fi FSM (pollActiveWifiOp +
+            // completeConnectSuccess/failActiveWifiOp); nothing to poll here.
+            return;
+        case PendingSwitch::BleWaiting: {
+            // First-time entry: tear Wi-Fi down + re-advertise BLE, arm timer.
+            if (s_switchBleWaitStartMs == 0) {
+                httpServer::stop();
+                mdnsManager::stop();
+                // Cancel any queued/in-flight Wi-Fi op (e.g. an in-progress
+                // CONNECT) before disconnecting. NOT the full
+                // clearDepartedSessionWifiWork: s_pendingSwitch is the switch
+                // being serviced right here and must survive.
+                cancelPendingWifiWork();
+                if (wifiManager::getMode() != wifiManager::WifiMode::IDLE) {
+                    wifiManager::disconnect();  // logs "Wi-Fi disconnected"
+                }
+                // init() is idempotent if BLE is already alive (pre-#9 state);
+                // post-#9 the prior R2 #1 teardown deinit'd NimBLE and init()
+                // rebuilds it. startAdvertising() is idempotent too.
+                bleConnectivity::init();
+                bleConnectivity::startAdvertising();
+                rgbLed::onBleDisconnected();  // back to advertising blink
+                s_switchBleWaitStartMs = millis();
+                LOG_INFO(TAG_SYS,
+                         "switch ble START — Wi-Fi torn down, re-advertising BLE (core=%d)",
+                         static_cast<int>(xPortGetCoreID()));
+                return;  // next loop tick polls isLinkReadyEmitted
+            }
+            if (bleConnectivity::isLinkReadyEmitted()) {
+                setActiveTransport(ActiveTransport::BleActive, "SWITCH:ble LINK_READY");
+                s_pendingSwitch = PendingSwitch::None;
+                s_switchBleWaitStartMs = 0;
+                s_switchBleRevertAttempts = 0;
+                LOG_INFO(TAG_SYS, "switch ble SUCCESS (core=%d)",
+                         static_cast<int>(xPortGetCoreID()));
+                return;
+            }
+            if (millis() - s_switchBleWaitStartMs > cfg::BLE_SWITCH_WAIT_LINK_READY_MS) {
+                LOG_WARNING(TAG_SYS, "switch ble timeout (core=%d, waited %lu ms)",
+                            static_cast<int>(xPortGetCoreID()),
+                            static_cast<unsigned long>(cfg::BLE_SWITCH_WAIT_LINK_READY_MS));
+                bleConnectivity::notifySwitchFailed("ble");
+                s_switchBleWaitStartMs = 0;
+                s_switchBleRevertAttempts = 0;
+                // Attempt 1: STA rejoin via NVS creds. Subsequent attempts/bail
+                // handled in failActiveWifiOp; SoftAP emergency on 3rd fail.
+                //
+                // BleReverting is only entered if a Wi-Fi op actually STARTED.
+                // Nothing else can clear it — completeConnectSuccess and
+                // failActiveWifiOp are both reachable only from pollActiveWifiOp
+                // with an active op, and this dispatcher's BleReverting arm is a
+                // no-op — so setting it with both queue attempts refused would
+                // strand transportSwitchPending() at true and lock the device
+                // out of every transport until a power cycle.
+                if (queueWifiOp(PendingWifiOp::BootRejoin) || queueWifiOp(PendingWifiOp::StartAp)) {
+                    s_pendingSwitch = PendingSwitch::BleReverting;
+                } else {
+                    s_pendingSwitch = PendingSwitch::None;
+                    LOG_ERROR(TAG_SYS,
+                              "switch ble revert: Wi-Fi queue refused both rejoin "
+                              "and SoftAP — abandoning revert (core=%d)",
+                              static_cast<int>(xPortGetCoreID()));
+                }
+                return;
+            }
+            return;
+        }
+        case PendingSwitch::BleReverting:
+            // Wi-Fi STA revert is driven by pollActiveWifiOp; the success/fail
+            // hooks (completeConnectSuccess / failActiveWifiOp) clear the
+            // pending state. Nothing to poll here.
+            return;
+    }
+}
+
 static void pollActiveWifiOp() {
     if (s_activeWifiOp == PendingWifiOp::None) {
         return;
@@ -351,8 +771,8 @@ static void pollActiveWifiOp() {
         case PendingWifiOp::ScanWifi:
         case PendingWifiOp::BootScan: {
             size_t written = 0;
-            const wifiManager::AsyncPoll r = wifiManager::pollScan(
-                s_scanSsids, cfg::WIFI_SCAN_MAX_NETWORKS, &written);
+            const wifiManager::AsyncPoll r =
+                wifiManager::pollScan(s_scanSsids, cfg::WIFI_SCAN_MAX_NETWORKS, &written);
             if (r == wifiManager::AsyncPoll::InProgress) {
                 return;
             }
@@ -396,6 +816,134 @@ static void processPendingPref() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// SoftAP lifetime pump. wifiManager owns the AP's inactivity deadline; this
+// owns the SURFACE around it (HTTP, mDNS, active transport, BLE, LED) and the
+// two-sided flush window that keeps a teardown from severing its own response.
+// ---------------------------------------------------------------------------
+
+// 0 = no teardown armed. Both are read by the deep-sleep guard below.
+static uint32_t s_apStopAtMs = 0;
+static uint32_t s_apStoppedAtMs = 0;
+static const char* s_apStopReason = "";
+// True when the armed teardown is completing a `POST /transport {"ble"}`, so
+// the surface shutdown lands on BleActive rather than Idle.
+static bool s_apStopToBle = false;
+// Set by the HTTP handler (loopTask, but from inside WebServer::handleClient —
+// see the A7 guard), consumed by processSoftApLifetime().
+static volatile bool s_pendingApStop = false;
+
+// Idempotent: a second reason arriving inside the window does not extend it.
+static void armSoftApTeardown(const char* reason) {
+    if (s_apStopAtMs != 0) {
+        return;
+    }
+    s_apStopReason = reason;
+    s_apStopAtMs = millis() + cfg::SOFTAP_TEARDOWN_GRACE_MS;
+    if (s_apStopAtMs == 0) {
+        s_apStopAtMs = 1;  // 0 is the "not armed" sentinel (once per millis() wrap)
+    }
+    LOG_INFO(TAG_SYS, "SoftAP teardown armed (%s) — flushing %lu ms", reason,
+             static_cast<unsigned long>(cfg::SOFTAP_TEARDOWN_GRACE_MS));
+}
+
+// HTTP goes down FIRST: every remaining handler would otherwise run against a
+// radio that is already gone. BLE is brought back only if it is actually
+// unreachable — under the exclusivity invariant EVERY Wi-Fi bring-up deinits
+// NimBLE (finalizeWifiBringUp), so after the AP drops the device would have
+// no command surface at all without this. init()/startAdvertising() are both
+// idempotent.
+static void shutdownSoftApSurface(const char* reason) {
+    LOG_INFO(TAG_SYS, "SoftAP surface down (%s, stations=%u)", reason,
+             static_cast<unsigned>(wifiManager::softApStationCount()));
+    httpServer::stop();
+    mdnsManager::stop();
+    (void)wifiManager::stopSoftAp();  // logs "SoftAP stopped"
+    setActiveTransport(ActiveTransport::Idle, reason);
+    if (!bleConnectivity::isCentralConnected() && !bleConnectivity::isAdvertising()) {
+        bleConnectivity::init();
+        bleConnectivity::startAdvertising();
+        LOG_INFO(TAG_SYS, "SoftAP down: BLE advertising restored (low energy fallback)");
+    }
+    // Restores the advertising blink (same call the BLE-disconnect teardown
+    // makes for the same reason).
+    rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
+    // Unconditional under the exclusivity invariant: BLE was torn down for
+    // this whole Wi-Fi session (finalizeWifiBringUp), so no BLE PING could
+    // keep lastActivityMs fresh while the AP itself sat idle. Without this
+    // reset, millis()-lastActivityMs is already >= SOFTAP_IDLE_TIMEOUT_MS
+    // (which is >= IDLE_TIMEOUT_MS by construction) the instant the apBusy
+    // guard in loop() lifts, and the device would deep-sleep on the very next
+    // tick instead of giving the app an IDLE_TIMEOUT_MS window to reconnect
+    // over the BLE advertising just restored above. (The pre-exclusivity
+    // "did THIS session tear BLE down?" latch is gone — the answer is now
+    // always yes.)
+    lastActivityMs = millis();
+    s_apStoppedAtMs = millis();
+    if (s_apStoppedAtMs == 0) {
+        s_apStoppedAtMs = 1;
+    }
+}
+
+static void processSoftApLifetime() {
+    // 1. Reconcile. Belt to beginScan()'s braces: if anything drops the AP radio
+    //    behind our back, the surface must follow immediately (no grace — there
+    //    is nothing left to flush) or `/status` keeps reporting wifi_ap.
+    //    Excluding a pending switch is not an oversight: SWITCH:ble legitimately
+    //    drops the AP as its first step and owns the transport transition that
+    //    follows (TRANSPORT:ble on LINK_READY). Reconciling there would inject a
+    //    spurious TRANSPORT:idle into the middle of a SWITCHING:ble sequence.
+    if (s_activeTransport == ActiveTransport::WifiAp && !wifiManager::isSoftApActive() &&
+        !transportSwitchPending()) {
+        s_apStopAtMs = 0;
+        s_apStopToBle = false;
+        shutdownSoftApSurface("SoftAP disappeared");
+        return;
+    }
+
+    // 2. Grace window. loop() keeps calling httpServer::handleClient() while we
+    //    wait here, which is exactly what lets an in-flight response flush
+    //    before stop() deletes the WebServer and its socket.
+    if (s_apStopAtMs != 0) {
+        if (!wifiManager::deadlineReached(millis(), s_apStopAtMs)) {
+            return;
+        }
+        s_apStopAtMs = 0;
+        const bool toBle = s_apStopToBle;
+        s_apStopToBle = false;
+        shutdownSoftApSurface(s_apStopReason);
+        if (toBle) {
+            setActiveTransport(ActiveTransport::BleActive, "AP stop → BLE");
+        }
+        return;
+    }
+
+    // 3. Explicit `POST /transport {"transport":"ble"}` teardown (A7).
+    if (s_pendingApStop) {
+        s_pendingApStop = false;
+        s_apStopToBle = true;
+        armSoftApTeardown("POST /transport ble");
+        return;
+    }
+
+    // 4. A switch in flight owns the radio; do not race its teardown/bring-up.
+    if (transportSwitchPending()) {
+        return;
+    }
+
+    // 5. Inactivity. tickSoftAp() runs unconditionally even in a NO_SLEEP build:
+    //    it also drains the AP station connect/disconnect event and emits the
+    //    `SoftAP stations=N` line the E2E suite asserts on. Re-arm rather than
+    //    ignore Expired, which would leave the deadline permanently in the past.
+    if (wifiManager::tickSoftAp() == wifiManager::ApTick::Expired) {
+        if (cfg::SLEEP_DISABLED) {
+            wifiManager::noteApActivity();
+        } else {
+            armSoftApTeardown("SoftAP idle timeout");
+        }
+    }
+}
+
 void handleBleCommand(const String& command) {
     rgbLed::flashCommand();  // ~100 ms white flash on any Command write
                              // (esp32_spec.md §4.5.6 / §6). PING never reaches here
@@ -417,7 +965,9 @@ void handleBleCommand(const String& command) {
                  "promoting to full connectivity mode (idle timeout %lu ms)",
                  static_cast<unsigned long>(cfg::IDLE_TIMEOUT_MS));
     }
-    lastActivityMs = millis();
+    // BleConnectivity::onWrite already invoked the ActivityCallback for this
+    // write (every write, not only PING), so lastActivityMs and the
+    // Idle → BleActive promotion are both done by the time we get here.
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(command);
 
     switch (cmd.type) {
@@ -461,9 +1011,11 @@ void handleBleCommand(const String& command) {
 
         case bleCommandParser::CommandType::STATUS: {
             // Non-mutating snapshot — MUST NOT change currentMode or radio.
-            LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s",
-                     wifiManager::transportKind());
-            bleConnectivity::notifyTransport(wifiManager::transportKind());
+            // Reports the active transport including the `ble` kind
+            // (activeTransportKind) — `wifiManager::transportKind()` only
+            // emits `wifi_*|idle` and never `ble` (esp32_spec §4.1 gap).
+            LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s", activeTransportKind());
+            bleConnectivity::notifyTransport(activeTransportKind());
             break;
         }
 
@@ -482,6 +1034,15 @@ void handleBleCommand(const String& command) {
             break;
         }
 
+        case bleCommandParser::CommandType::CAPTURE:
+            if (s_captureInFlight || s_captureRequested) {
+                LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture already in flight");
+            } else {
+                LOG_INFO(TAG_BLE, "CAPTURE command queued");
+                s_captureRequested = true;
+            }
+            break;
+
         case bleCommandParser::CommandType::TRANSFER_COMPLETE:
             LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command, requesting radio shutdown");
             s_shutdownRequest = ShutdownRequest::TransferComplete;
@@ -496,10 +1057,155 @@ void handleBleCommand(const String& command) {
             s_shutdownRequest = ShutdownRequest::SleepWithNotice;
             break;
 
+        case bleCommandParser::CommandType::SWITCH: {
+            // feature.md §2.1.1 / §2.3: SWITCH:<kind> switches the active
+            // transport; kind ∈ ble|wifi. Order of rejections:
+            //   1. unknown kind → SWITCH_FAILED:<kind> (no state change)
+            //   2. no-op (target == active) → ack TRANSPORT:<active>
+            //   3. in-flight work (capture OR upload busy) → SWITCH_FAILED:<kind>
+            //      without aborting the op (feature.md §2.3.1 Lock/Busy, §5 #8)
+            //   4. re-entrant (switch already pending) → SWITCH_FAILED:<kind>
+            //      without aborting the in-flight switch (§2.3.1, §5 #7)
+            // Then queue the switch and emit SWITCHING:<kind>.
+            const String& kind = cmd.value;
+            if (kind == "ble") {
+                // §5 commit #6: SWITCH:ble bounded LINK_READY wait. If BLE is
+                // already the active transport, this is the §2.3 step-2 no-op.
+                if (s_activeTransport == ActiveTransport::BleActive) {
+                    bleConnectivity::notifyTransport("ble");
+                    break;
+                }
+                // In-flight work — reject (Lock/Busy) without aborting the op.
+                if (transportCaptureOrUploadInFlight()) {
+                    bleConnectivity::notifySwitchFailed("ble");
+                    break;
+                }
+                // Re-entrancy: another switch already pending — reject without
+                // aborting the in-flight switch (feature.md §2.3.1). HTTP path
+                // surfaces this as 409 {"error":"SWITCH_IN_PROGRESS"} (§5 #12).
+                if (transportSwitchPending()) {
+                    bleConnectivity::notifySwitchFailed("ble");
+                    break;
+                }
+                // Tear-down + re-advertise + bounded LINK_READY wait happens
+                // in processPendingSwitch() (no WiFi ops from the NimBLE host
+                // task). emit SWITCHING:ble and set the pending state.
+                bleConnectivity::notifySwitching("ble");
+                s_pendingSwitch = PendingSwitch::BleWaiting;
+                s_switchBleWaitStartMs = 0;  // processPendingSwitch arms it.
+                break;
+            }
+            if (kind != "wifi") {
+                bleConnectivity::notifySwitchFailed(kind);
+                break;
+            }
+            // No-op: switching to the already-active transport acks with
+            // TRANSPORT:<old_kind> directly (feature.md §2.3 step 2).
+            if (isWifiTransport(s_activeTransport)) {
+                bleConnectivity::notifyTransport(activeTransportKind());
+                break;
+            }
+            // In-flight work — reject (Lock/Busy) without aborting the op.
+            if (transportCaptureOrUploadInFlight()) {
+                bleConnectivity::notifySwitchFailed("wifi");
+                break;
+            }
+            // Re-entrancy: another switch already pending — reject this request
+            // without aborting the in-flight switch. queueWifiOp would also
+            // refuse a second wifi bring-up; this guard is the contract-level
+            // re-entrancy rejection that also covers the wifi→ble race.
+            if (transportSwitchPending()) {
+                bleConnectivity::notifySwitchFailed("wifi");
+                break;
+            }
+            if (!queueWifiOp(PendingWifiOp::BootRejoin)) {
+                // Wi-Fi queue busy (another op pending/active/async-busy). No
+                // SWITCHING emitted, active transport unchanged.
+                bleConnectivity::notifySwitchFailed("wifi");
+                break;
+            }
+            // Reuse the existing NVS-creds BootRejoin bring-up (wifiManager
+            // loads creds); on missing creds failActiveWifiOp emits
+            // SWITCH_FAILED:wifi (no BootScan fallback — that fallback is
+            // suppressed while a switch is pending).
+            bleConnectivity::notifySwitching("wifi");
+            s_pendingSwitch = PendingSwitch::Wifi;
+            break;
+        }
+
         default:
             LOG_WARNING(TAG_BLE, "Unknown command type");
             break;
     }
+}
+
+// `POST /transport` backend — HTTP parity for the BLE SWITCH:<kind> opcode
+// (contracts/http/openapi.yaml `/transport`, feature.md §2.3.1 / §5 #12).
+// Runs on loopTask via WebServer::handleClient, so it may queue Wi-Fi work
+// directly. The rejection ORDER mirrors the BLE SWITCH arm exactly — unknown
+// kind, then no-op, then in-flight work, then re-entrancy — so the two
+// transports cannot disagree about what a given request means.
+//
+// This is the only way back to BLE once a SWITCH:wifi has torn the radio down:
+// at that point the BLE command surface is gone by design and HTTP is the sole
+// remaining channel.
+static httpServer::TransportSwitchOutcome handleTransportSwitchRequest(const String& kind) {
+    if (kind != "ble" && kind != "wifi") {
+        return httpServer::TransportSwitchOutcome::UnknownKind;
+    }
+    const bool wantBle = (kind == "ble");
+
+    // 2. No-op — target is already the active transport.
+    if (wantBle ? (s_activeTransport == ActiveTransport::BleActive)
+                : isWifiTransport(s_activeTransport)) {
+        return httpServer::TransportSwitchOutcome::AlreadyActive;
+    }
+    // 3. In-flight work — reject without aborting the op.
+    if (s_captureInFlight) {
+        return httpServer::TransportSwitchOutcome::CaptureInProgress;
+    }
+    if (httpServer::isUploading()) {
+        return httpServer::TransportSwitchOutcome::UploadInProgress;
+    }
+    // 4. Re-entrancy — a switch is already in flight.
+    if (transportSwitchPending()) {
+        return httpServer::TransportSwitchOutcome::SwitchInProgress;
+    }
+
+    if (wantBle) {
+        // AP up with no central attached — the case A4 created. The normal
+        // SWITCH:ble path is actively harmful here: it waits
+        // BLE_SWITCH_WAIT_LINK_READY_MS (30 s) for a LINK_READY that no central
+        // can emit, then burns up to 3 × WIFI_CONNECT_TIMEOUT_MS on STA rejoins,
+        // and ends by raising a brand-new SoftAP — i.e. right back where it
+        // started, two minutes later. With a live central the existing path is
+        // correct (linkReadyEmitted is already true from the original CCCD
+        // subscribe, so it completes on the next tick).
+        if (wifiManager::isSoftApActive() && !bleConnectivity::isCentralConnected()) {
+            s_pendingApStop = true;  // consumed in loop() behind the grace window:
+                                     // stopping HTTP from inside a handler deletes the
+                                     // WebServer (and socket) we are responding on
+            return httpServer::TransportSwitchOutcome::Switching;
+        }
+        bleConnectivity::notifySwitching("ble");
+        s_pendingSwitch = PendingSwitch::BleWaiting;
+        s_switchBleWaitStartMs = 0;  // processPendingSwitch arms it
+        return httpServer::TransportSwitchOutcome::Switching;
+    }
+    if (!queueWifiOp(PendingWifiOp::BootRejoin)) {
+        return httpServer::TransportSwitchOutcome::Failed;
+    }
+    bleConnectivity::notifySwitching("wifi");
+    s_pendingSwitch = PendingSwitch::Wifi;
+    return httpServer::TransportSwitchOutcome::Switching;
+}
+
+// Bring the NimBLE stack up and wire its callbacks (setup path).
+static void startBleStack() {
+    bleConnectivity::init();
+    bleConnectivity::setCommandCallback(handleBleCommand);
+    bleConnectivity::setActivityCallback(noteBleActivity);
+    bleConnectivity::setDisconnectCallback(noteBleCentralDisconnected);
 }
 
 void initLogger() {
@@ -582,38 +1288,311 @@ void configureExt1Wakeup() {
     LOG_INFO(TAG_SYS, "EXT1 wakeup configured on GPIO %u", cfg::ButtonPins::BUTTON);
 }
 
+// Re-aim the task watchdog for connectivity mode instead of switching it off.
+//
+// The problem it was originally added for is real: the TWDT watches IDLE0 by
+// default, and with loopTask pinned to Core 0 a busy loop starves IDLE0 and
+// panics on the *idle* task — a false positive that says nothing useful. But
+// disabling the TWDT outright removes the only recovery the device has, and
+// this firmware has several genuinely blocking waits (the SD bus lock, the
+// Core-1 capture rendezvous, the logger flush). With the watchdog gone, one
+// wedged SD op leaves the device awake and unreachable, draining the battery,
+// until someone power-cycles it — strictly worse than a panic-reboot into a
+// clean boot.
+//
+// So: drop the idle-task subscriptions (kills the false positive), keep the
+// TWDT armed, and subscribe loopTask — the task whose wedging actually
+// matters. loop() feeds it every iteration; the shutdown path unsubscribes
+// before deep sleep. `esp_task_wdt_init` on an already-initialised TWDT
+// updates the timeout in place, which is how the 5 s sdkconfig default is
+// widened to the connectivity-loop budget.
 // cppcheck-suppress unusedFunction
-void deinitWatchdogIfActive() {
-    esp_err_t err = esp_task_wdt_deinit();
-    if (err == ESP_OK) {
-        LOG_INFO(TAG_SYS, "Watchdog de-initialized");
+void configureWatchdogForConnectivity() {
+#if !CONFIG_FREERTOS_UNICORE
+    (void)esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(0));
+    (void)esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(1));
+#else
+    (void)esp_task_wdt_delete(xTaskGetIdleTaskHandle());
+#endif
+
+    const esp_err_t initErr = esp_task_wdt_init(cfg::LOOP_TASK_WDT_TIMEOUT_S, /*panic=*/true);
+    if (initErr != ESP_OK) {
+        LOG_WARNING(TAG_SYS, "Watchdog reconfigure failed (%d)", static_cast<int>(initErr));
+        return;
+    }
+    const esp_err_t addErr = esp_task_wdt_add(nullptr);  // loopTask
+    if (addErr != ESP_OK) {
+        LOG_WARNING(TAG_SYS, "Watchdog could not subscribe loopTask (%d)",
+                    static_cast<int>(addErr));
+        return;
+    }
+    LOG_INFO(TAG_SYS, "Watchdog armed on loopTask (%lu s, idle tasks unsubscribed)",
+             static_cast<unsigned long>(cfg::LOOP_TASK_WDT_TIMEOUT_S));
+}
+
+// Release the watchdog before a teardown that legitimately blocks past the
+// budget and ends in deep sleep (from which there is nothing to recover).
+// cppcheck-suppress unusedFunction
+void releaseWatchdogForShutdown() {
+    (void)esp_task_wdt_delete(nullptr);
+    (void)esp_task_wdt_deinit();
+}
+
+// Reserve -> capture -> store -> commit. Returns true and sets `outId` only
+// when the JPEG is durably on the card. Runs on the Core-1 photo_capture task.
+// The SD mutex is taken only around actual SD_MMC work (each storage:: helper
+// locks internally; the exists/reconcile block below locks here) — holding it
+// across camera::capture() or the NVS commit would stall Core-0 HTTP/logger
+// for the whole frame-grab duration for no reason.
+static bool capturePhotoToStorage(uint32_t& outId) {
+    if (!storage::ensureMounted()) {
+        LOG_ERROR(TAG_STRG, "SD init failed");
+        return false;
+    }
+
+#if LOG_ENABLE_FILE
+    if (!s_loggerFileStarted) {
+        logger::start();
+        s_loggerFileStarted = true;
+    }
+#endif
+
+    uint32_t id = 0;
+    if (!photoStore::reserveId(id)) {
+        return false;
+    }
+
+    std::array<char, cfg::FILENAME_BUF_SIZE> filename{};
+    deepsleep::generateFilename(filename.data(), filename.size(), static_cast<int32_t>(id));
+
+    {
+        storage::SdLock sdGuard;
+        if (!sdGuard.held()) {
+            LOG_ERROR(TAG_CAM, "SD bus busy — capture refused");
+            return false;
+        }
+        if (SD_MMC.exists(filename.data())) {
+            LOG_WARNING(TAG_CAM, "Photo id %u collides with an existing file — reconciling",
+                        static_cast<unsigned int>(id));
+            (void)photoStore::reconcileWithStorage();
+            if (!photoStore::reserveId(id)) {
+                return false;
+            }
+            deepsleep::generateFilename(filename.data(), filename.size(), static_cast<int32_t>(id));
+            if (SD_MMC.exists(filename.data())) {
+                LOG_ERROR(TAG_CAM, "Photo id %u still collides after reconcile",
+                          static_cast<unsigned int>(id));
+                return false;
+            }
+        }
+    }
+
+    camera::CaptureResult result = camera::capture();
+    if (!result.valid) {
+        LOG_ERROR(TAG_CAM, "Capture failed");
+        return false;
+    }
+
+    const bool success = storage::saveFile(filename.data(), result.data, result.length);
+    camera::release();
+    if (!success) {
+        LOG_ERROR(TAG_CAM, "Photo save failed");
+        return false;
+    }
+
+    if (!photoStore::commitId(id)) {
+        LOG_ERROR(TAG_CAM, "Photo id commit failed after durable write");
+        return false;
+    }
+
+    outId = id;
+    LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), result.length);
+    return true;
+}
+
+// The single entry point on the photo_capture task: performs the attempt and
+// emits EXACTLY ONE Status notification, and only when a central is subscribed.
+//
+// The subscribed check and the notify go through ONE call
+// (bleConnectivity::notifyPhotoResult) deliberately. This runs on Core 1 while
+// Core 0 can be tearing the BLE stack down, and a separate
+// isCentralConnected()/isStatusSubscribed() pair followed by notifyPhoto()
+// leaves a window in which the characteristics are freed between the check and
+// the use — a cross-core use-after-free on the GATT server.
+static void runCaptureAttempt() {
+    uint32_t id = 0;
+    const bool ok = capturePhotoToStorage(id);
+    // Published for the `POST /capture` waiter (handleHttpCaptureRequest) BEFORE
+    // photoCaptureTask gives the done semaphore, so the waiter that the give
+    // releases is guaranteed to read THIS attempt's result. Written on Core 1,
+    // read on Core 0 — hence volatile.
+    s_lastCaptureId = ok ? id : 0;
+    s_lastCaptureOk = ok;
+    bleConnectivity::notifyPhotoResult(ok, id);
+}
+
+// Core-1 photo worker. Blocks on a task notification; each notify runs one
+// capture attempt. Ordering matters: the done semaphore is given BEFORE
+// s_captureInFlight clears, so a new requester that observes inFlight==false
+// is guaranteed the previous give already happened — its drain-then-wait in
+// requestCapture() cannot consume a stale give and return early.
+// s_captureDoneSem is never null here: startPhotoCaptureTask() creates it
+// before the task, and bails out without a task if the alloc fails.
+static void photoCaptureTask(void* /*param*/) {
+    LOG_INFO(TAG_CAM, "photo_capture task running on core %d", static_cast<int>(xPortGetCoreID()));
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        runCaptureAttempt();
+        xSemaphoreGive(s_captureDoneSem);
+        s_captureInFlight = false;
     }
 }
 
-void capturePhoto() {
-    if (!storage::initStorage()) {
-        LOG_ERROR(TAG_STRG, "SD init failed");
-    } else {
-#if LOG_ENABLE_FILE
-        logger::start();
-#endif
-        std::array<char, cfg::FILENAME_BUF_SIZE> filename{};
-        deepsleep::generateFilename(filename.data(), filename.size(), operationalBootCount);
-
-        camera::CaptureResult result = camera::capture();
-        if (!result.valid) {
-            LOG_ERROR(TAG_CAM, "Capture failed");
-            return;
+// Post one capture to the Core-1 task. When waitForDone is true, block until
+// the attempt finishes (wake-path / Wokwi ordering). Returns false if the
+// task is missing or a capture is already in flight / queued.
+static bool requestCapture(bool waitForDone) {
+    if (s_captureTaskHandle == nullptr) {
+        LOG_ERROR(TAG_CAM, "photo_capture task not started");
+        return false;
+    }
+    // USB MSC owns the SD card: refuse rather than let the attempt run and fail
+    // deep in storage::saveFile(). feature.md §2 requires a refusal, not a
+    // silent drop, so this is a WARNING the caller reports back as a failure.
+    if (s_captureBlocked) {
+        LOG_WARNING(TAG_CAM, "CAPTURE refused — SD card is shared with a USB host");
+        return false;
+    }
+    if (s_captureInFlight) {
+        LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture already in flight");
+        return false;
+    }
+    // Claim before notify so a concurrent BLE CAPTURE / button press sees busy.
+    s_captureInFlight = true;
+    // Drain the previous attempt's give (safe: inFlight==false above means the
+    // worker already gave it) so the wait below is for *this* attempt.
+    (void)xSemaphoreTake(s_captureDoneSem, 0);
+    xTaskNotifyGive(s_captureTaskHandle);
+    if (waitForDone) {
+        // Bounded: a wedged SD/camera op on Core 1 must not park loopTask
+        // forever with no watchdog left to break the deadlock.
+        //
+        // CHUNKED, not one 20 s take: this wait is now reachable from a `POST
+        // /capture` handler inside loop(), and a single take that long consumes
+        // two thirds of LOOP_TASK_WDT_TIMEOUT_S (30 s) without feeding the
+        // watchdog — leaving 10 s for everything else in the tick and a real
+        // risk of a panic-reboot on a merely slow capture. Same take-a-slice /
+        // esp_task_wdt_reset() pattern as waitForCaptureIdle().
+        constexpr uint32_t WAIT_SLICE_MS = 500;
+        const uint32_t start = millis();
+        bool done = false;
+        while ((millis() - start) < cfg::CAPTURE_WAIT_TIMEOUT_MS) {
+            if (xSemaphoreTake(s_captureDoneSem, pdMS_TO_TICKS(WAIT_SLICE_MS)) == pdTRUE) {
+                done = true;
+                break;
+            }
+            (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
         }
-
-        bool success = storage::saveFile(filename.data(), result.data, result.length);
-        if (success) {
-            LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), result.length);
-        } else {
-            LOG_ERROR(TAG_CAM, "Photo save failed");
+        if (!done) {
+            LOG_WARNING(TAG_CAM, "Capture did not finish within %lu ms — continuing",
+                        static_cast<unsigned long>(cfg::CAPTURE_WAIT_TIMEOUT_MS));
         }
+    }
+    return true;
+}
 
-        camera::release();
+// `POST /capture` backend — HTTP parity for the BLE CAPTURE opcode. Runs on
+// loopTask via WebServer::handleClient, so it may block on the Core-1
+// rendezvous (bounded + watchdog-fed inside requestCapture).
+static httpServer::CaptureOutcome handleHttpCaptureRequest(uint32_t& outId) {
+    // s_captureRequested covers a BLE CAPTURE queued this tick but not yet
+    // posted — handleClient() runs before processPendingCapture() in loop().
+    if (s_captureInFlight || s_captureRequested) {
+        return httpServer::CaptureOutcome::InFlight;
+    }
+    // Cleared before the request so a timed-out wait below cannot report the
+    // PREVIOUS attempt's id as this request's result.
+    s_lastCaptureOk = false;
+    s_lastCaptureId = 0;
+    if (!requestCapture(/*waitForDone=*/true)) {
+        return httpServer::CaptureOutcome::Failed;
+    }
+    if (!s_lastCaptureOk) {
+        return httpServer::CaptureOutcome::Failed;
+    }
+    outId = s_lastCaptureId;
+    return httpServer::CaptureOutcome::Ok;
+}
+
+// Bounded wait for an in-flight Core-1 capture before deep sleep, so power is
+// never yanked mid SD write (torn photo file / FAT corruption).
+static void waitForCaptureIdle() {
+    if (!s_captureInFlight) {
+        return;
+    }
+    LOG_INFO(TAG_SYS, "Waiting for in-flight capture before sleep");
+    constexpr uint32_t MAX_WAIT_MS = 15000;
+    const uint32_t start = millis();
+    while (s_captureInFlight && (millis() - start) < MAX_WAIT_MS) {
+        (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
+        delay(10);
+    }
+    if (s_captureInFlight) {
+        LOG_WARNING(TAG_SYS, "Capture still in flight after %lu ms — sleeping anyway",
+                    static_cast<unsigned long>(MAX_WAIT_MS));
+    }
+}
+
+// Camera gate for USB MSC, injected into usbMsc as function pointers (src/ is
+// not compiled into `pio test`, so the module cannot `extern` these).
+//
+// pause: block new captures, then wait out any in-flight one. Returning before
+// the Core-1 write finishes would hand a half-written photo to the host — the
+// torn-file case feature.md §2 forbids. Same bounded, watchdog-fed shape as
+// waitForCaptureIdle(); this runs on loopTask, which stays TWDT-subscribed here
+// (unlike the sleep path, which has already released the watchdog).
+static void pauseCameraForMsc() {
+    s_captureBlocked = true;
+    if (!s_captureInFlight) {
+        return;
+    }
+    LOG_INFO(TAG_SYS, "Waiting for in-flight capture before sharing SD over USB");
+    const uint32_t start = millis();
+    while (s_captureInFlight && (millis() - start) < cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS) {
+        (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
+        delay(10);
+    }
+    if (s_captureInFlight) {
+        LOG_WARNING(TAG_SYS, "Capture still in flight after %lu ms — sharing anyway",
+                    static_cast<unsigned long>(cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS));
+    }
+}
+
+static void resumeCameraAfterMsc() { s_captureBlocked = false; }
+
+static void processPendingCapture() {
+    if (!s_captureRequested) {
+        return;
+    }
+    s_captureRequested = false;
+    (void)requestCapture(/*waitForDone=*/false);
+}
+
+void capturePhoto() { (void)requestCapture(/*waitForDone=*/true); }
+
+static void startPhotoCaptureTask() {
+    s_captureDoneSem = xSemaphoreCreateBinary();
+    if (s_captureDoneSem == nullptr) {
+        LOG_ERROR(TAG_CAM, "photo_capture done semaphore alloc failed");
+        return;
+    }
+    const BaseType_t ok =
+        xTaskCreatePinnedToCore(photoCaptureTask, "photo_capture", cfg::PHOTO_CAPTURE_TASK_STACK,
+                                nullptr, static_cast<UBaseType_t>(cfg::PHOTO_CAPTURE_TASK_PRIORITY),
+                                &s_captureTaskHandle, cfg::PHOTO_CAPTURE_TASK_CORE);
+    if (ok != pdPASS) {
+        s_captureTaskHandle = nullptr;
+        LOG_ERROR(TAG_CAM, "photo_capture task alloc failed");
     }
 }
 
@@ -673,11 +1652,29 @@ void setup() {
     rgbLed::set(rgbLed::State::BootFlash);  // blocking 150 ms white flash
 
     initLogger();
+    // SD mutex must exist before the Core-1 capture task can contend for it.
+    storage::initSdLock();
+    // Serialise logger SD flush against Core-1 capture / HTTP (Logger stays
+    // Storage-agnostic via function-pointer hooks).
+    logger::setSdLockHooks(storage::lockSd, storage::unlockSd);
+    LOG_INFO(TAG_SYS, "Arduino loopTask on core %d (WiFi/BLE affinity)",
+             static_cast<int>(xPortGetCoreID()));
 
-    bleConnectivity::init();
-    bleConnectivity::setCommandCallback(handleBleCommand);
-    bleConnectivity::setActivityCallback(noteBleActivity);
-    bleConnectivity::setDisconnectCallback(noteBleCentralDisconnected);
+    // Before the Core-1 task exists, so the gate is wired the first time
+    // usbMsc::update() can possibly take the card. No-op unless USB_MSC=1.
+    usbMsc::setCameraGateCallbacks(pauseCameraForMsc, resumeCameraAfterMsc);
+    (void)usbMsc::begin();
+
+    startPhotoCaptureTask();
+
+    startBleStack();
+    httpServer::setActivityCallback(noteHttpActivity);
+    // Injected, not `extern`-linked: src/ is not compiled into `pio test`, so
+    // an extern reference from the HttpServer library would break every
+    // unit-test env that links it.
+    httpServer::setTransportKindProvider(activeTransportKind);
+    httpServer::setTransportSwitchHandler(handleTransportSwitchRequest);
+    httpServer::setCaptureHandler(handleHttpCaptureRequest);
 
     // Advertise first so the app can connect over BLE while boot Wi-Fi
     // rejoin/scan runs non-blocking on loop() (was blocking setup for ≤10s).
@@ -687,16 +1684,33 @@ void setup() {
     // Boot Wi-Fi policy (v2 provisioning_strategy) — queued, drained in loop():
     //   rejoin_first (default): BootRejoin; on failure → BootScan.
     //   scan_first: BootScan only.
-    const wifiManager::ProvisioningStrategy strategy =
-        wifiManager::getProvisioningStrategy();
-    if (strategy == wifiManager::ProvisioningStrategy::SCAN_FIRST) {
-        LOG_INFO(TAG_SYS, "provisioning_strategy=scan_first — queueing boot scan");
-        (void)queueWifiOp(PendingWifiOp::BootScan);
-    } else if (wifiManager::hasStoredCredentials()) {
-        LOG_INFO(TAG_SYS, "Stored credentials found — queueing boot rejoin");
-        (void)queueWifiOp(PendingWifiOp::BootRejoin);
+    //
+    // SKIPPED on a long-press wake (exclusive-energy-modes): a long press is
+    // the explicit "I want BLE / Low energy" request, and under the
+    // exclusivity invariant a successful boot rejoin would tear BLE down
+    // seconds later (finalizeWifiBringUp) — defeating the escape hatch on
+    // any provisioned device within reach of its home AP. Only observable on
+    // real hardware, which is where it was caught. (The Wokwi sim has no
+    // button/EXT1 wake — the classification only exists on real builds, so
+    // the sim always runs the policy.)
+#if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+    const bool longPressWake = ext1Wake && wakePhase == buttonPress::PressPhase::Long;
+#else
+    const bool longPressWake = false;
+#endif
+    if (longPressWake) {
+        LOG_INFO(TAG_SYS, "Long-press wake: boot Wi-Fi policy skipped (BLE requested)");
     } else {
-        LOG_INFO(TAG_SYS, "No stored credentials, BLE advertising only");
+        const wifiManager::ProvisioningStrategy strategy = wifiManager::getProvisioningStrategy();
+        if (strategy == wifiManager::ProvisioningStrategy::SCAN_FIRST) {
+            LOG_INFO(TAG_SYS, "provisioning_strategy=scan_first — queueing boot scan");
+            (void)queueWifiOp(PendingWifiOp::BootScan);
+        } else if (wifiManager::hasStoredCredentials()) {
+            LOG_INFO(TAG_SYS, "Stored credentials found — queueing boot rejoin");
+            (void)queueWifiOp(PendingWifiOp::BootRejoin);
+        } else {
+            LOG_INFO(TAG_SYS, "No stored credentials, BLE advertising only");
+        }
     }
 
 #if defined(RGB_LED_FORCE_SELFTEST_FAIL)
@@ -737,10 +1751,9 @@ void setup() {
         simulateDeepSleep();  // rgbLed::fadeToSleep() runs at its top (§4.5.11)
         operationalBootCount++;
         LOG_INFO(TAG_SYS, "[BOOT] EXT1 wakeup, count=%ld", static_cast<long>(operationalBootCount));
-        capturePhoto();
-        // The sim has no real BLE central: advertising is the appropriate rest
-        // state after a simulated wake (esp32_spec.md §4.5.11). Pump tick() so
-        // the non-blocking advertising blink animates and logs.
+        capturePhoto();  // → runCaptureAttempt(); sim has no subscribed central
+        // The sim has no real central, so isStatusSubscribed() is false and the sim
+        // behaves exactly as today apart from the id source.
         rgbLed::onBleAdvertisingStart();
         rgbLed::tick();
     }
@@ -759,7 +1772,7 @@ void setup() {
             // Skip photo capture on long-press.
         } else {
             s_connectivityMode = ConnectivityMode::PhotoWake;
-            capturePhoto();
+            (void)requestCapture(/*waitForDone=*/true);
         }
     } else {
         LOG_INFO(TAG_SYS, "[BOOT] cold boot, count=%ld", static_cast<long>(operationalBootCount));
@@ -771,17 +1784,108 @@ void setup() {
     // immediately and looping forever.
     waitForButtonRelease();
 
-    // Stay awake to serve BLE provisioning + HTTP; loop() pumps the HTTP server and
-    // deep-sleeps on TRANSFER_COMPLETE or after IDLE_TIMEOUT_MS of inactivity. The
-    // task watchdog is released so the long-lived loop doesn't trip it.
-    deinitWatchdogIfActive();
+    // Stay awake to serve BLE provisioning + HTTP; loop() pumps the HTTP server
+    // and deep-sleeps on TRANSFER_COMPLETE or after IDLE_TIMEOUT_MS of
+    // inactivity. The watchdog is re-aimed at loopTask (see the function) so a
+    // wedged loop still reboots the device instead of stranding it awake.
+    configureWatchdogForConnectivity();
     lastActivityMs = millis();
     LOG_INFO(TAG_SYS, "Connectivity mode active (idle timeout %lu ms)",
              static_cast<unsigned long>(cfg::IDLE_TIMEOUT_MS));
+    if (cfg::SLEEP_DISABLED) {
+        // Serial is the only place an operator will notice which firmware is
+        // on the board — announce a debug build every boot.
+        LOG_WARNING(TAG_SYS,
+                    "NO_SLEEP build: idle timeout, BLE advertising window and "
+                    "SoftAP idle timeout DISABLED (SLEEP command still sleeps)");
+    }
 #endif
 }
 
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+// Shared long-press action, also reachable from the serial bench escape
+// below: open/renew the BLE advertising window, or — when a Wi-Fi transport
+// is active — force Low energy through the same internal path as
+// `POST /transport {"ble"}` (exclusivity invariant: a bare
+// startAdvertising() would no-op against a deinit'd stack and leave a mixed
+// state). Safe from loopTask only — the same context the HTTP handler calls
+// it from; the NimBLE host task must not queue Wi-Fi work directly.
+static void openBleWindowOrForceLow(const char* origin) {
+    if (isWifiTransport(s_activeTransport)) {
+        LOG_INFO(TAG_SYS, "%s: forcing Low energy (BLE) from %s", origin, activeTransportKind());
+        const httpServer::TransportSwitchOutcome outcome = handleTransportSwitchRequest("ble");
+        if (outcome != httpServer::TransportSwitchOutcome::Switching) {
+            // Busy (capture/upload/switch in flight) — rejected without
+            // aborting the in-flight work, same contract as HTTP/BLE.
+            LOG_WARNING(TAG_SYS, "%s: switch to BLE rejected (outcome=%d)", origin,
+                        static_cast<int>(outcome));
+        }
+    } else {
+        // Same intent as the long-press boot-policy skip in setup(): the user
+        // (button or bench serial) explicitly asked for BLE, so cancel any
+        // queued/in-flight boot Wi-Fi work — letting a boot rejoin finish
+        // would tear BLE down seconds later (finalizeWifiBringUp) and defeat
+        // the escape hatch. Mirrors the PendingSwitch::BleWaiting entry
+        // sequence (minus the HTTP/mDNS stop — no Wi-Fi transport is up yet).
+        if (s_pendingWifiOp != PendingWifiOp::None || s_activeWifiOp != PendingWifiOp::None) {
+            LOG_INFO(TAG_SYS, "%s: cancelling queued boot Wi-Fi work (BLE requested)", origin);
+            cancelPendingWifiWork();
+        }
+        if (bleConnectivity::isAdvertising()) {
+            LOG_INFO(TAG_BLE, "%s: BLE already advertising, nothing to do", origin);
+        } else {
+            LOG_INFO(TAG_BLE, "%s: starting BLE advertising", origin);
+            bleConnectivity::startAdvertising();
+            rgbLed::onBleAdvertisingStart();  // LED → advertising blink (§4.5.3)
+        }
+    }
+    // Re-anchor the window so the user gets a full budget from this press.
+    // Only meaningful in LongPressWindow mode; the ColdBoot / PhotoWake
+    // idle timeout is longer and must not be shortened by a long press.
+    if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
+        s_modeStartMs = millis();
+    }
+}
+
+// Bench escape: a `BLE_WINDOW` line on the USB serial acts exactly like a
+// physical long press. Host-driven e2e (bleak / tests.sh) needs the device
+// advertising without an operator: a DTR/RTS toggle resets even a
+// deep-sleeping board into cold boot (which stays awake for IDLE_TIMEOUT_MS
+// but never advertises on its own), and this token then opens the window.
+// Line-oriented, bounded buffer, unknown lines discarded silently — the
+// port also carries humans typing and log followers.
+static void handleSerialBenchWake() {
+    static char buf[16];
+    static size_t len = 0;
+    while (Serial.available() > 0) {
+        const char c = static_cast<char>(Serial.read());
+        if (c == '\n' || c == '\r') {
+            buf[len] = '\0';
+            const bool match = strcmp(buf, "BLE_WINDOW") == 0;
+            // Hot toggle for USB MSC sharing, on the same line-oriented channel.
+            // Deliberately not a BLE opcode or an HTTP route: both are governed
+            // by /contracts, and this feature adds no contract surface.
+            const bool mscOn = strcmp(buf, "USB_MSC_ON") == 0;
+            const bool mscOff = strcmp(buf, "USB_MSC_OFF") == 0;
+            len = 0;
+            if (match) {
+                LOG_INFO(TAG_SYS, "Serial bench wake: BLE_WINDOW received");
+                openBleWindowOrForceLow("Serial bench wake");
+                lastActivityMs = millis();
+            } else if (mscOn || mscOff) {
+                // Only the flag flips here; usbMsc::update() in loop() performs
+                // the actual handover on this same task.
+                usbMsc::setMscAllowed(mscOn);
+                lastActivityMs = millis();
+            }
+        } else if (len < sizeof(buf) - 1) {
+            buf[len++] = c;
+        } else {
+            len = 0;  // overlong line: discard until the next terminator
+        }
+    }
+}
+
 // Serve the button while the device is awake. EXT1 only fires from deep sleep,
 // so without this the button is dead for the whole IDLE_TIMEOUT_MS window that
 // follows every wake — press #1 works, presses #2..n do nothing until the
@@ -791,7 +1895,10 @@ void setup() {
 // calling it once per loop() iteration keeps HTTP being served instead of
 // spinning like the wake-path classifier does.
 //   short press -> capture a photo
-//   long press  -> start BLE advertising if it isn't already running
+//   long press  -> force Low energy: when a Wi-Fi transport is active, run the
+//                  same switch-to-BLE path as `POST /transport {"ble"}`
+//                  (physical escape hatch); otherwise start BLE advertising if
+//                  it isn't already running
 void handleButtonWhileAwake() {
     const bool held = digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW;
 
@@ -814,22 +1921,10 @@ void handleButtonWhileAwake() {
     }
 
     if (phase == buttonPress::PressPhase::Long) {
-        if (bleConnectivity::isAdvertising()) {
-            LOG_INFO(TAG_BLE, "Long press: BLE already advertising, nothing to do");
-        } else {
-            LOG_INFO(TAG_BLE, "Long press: starting BLE advertising");
-            bleConnectivity::startAdvertising();
-            rgbLed::onBleAdvertisingStart();  // LED → advertising blink (§4.5.3)
-        }
-        // Re-anchor the window so the user gets a full budget from this press.
-        // Only meaningful in LongPressWindow mode; the ColdBoot / PhotoWake
-        // idle timeout is longer and must not be shortened by a long press.
-        if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
-            s_modeStartMs = millis();
-        }
+        openBleWindowOrForceLow("Long press");
     } else {
         LOG_INFO(TAG_SYS, "Short press: capturing photo");
-        capturePhoto();
+        (void)requestCapture(/*waitForDone=*/false);
         // Same activity promotion handleBleCommand() applies: a deliberate
         // capture is user activity, so it lifts the session out of the 2-min
         // advertising window and onto the full idle timeout.
@@ -852,11 +1947,26 @@ void handleButtonWhileAwake() {
 // advertising, deinit NimBLE, re-arm EXT1 wake, enter deep sleep. Called only
 // from loop() (single-threaded); never returns.
 static void shutdownRadiosAndDeepSleep() {
+    // Past this point the blocking waits below are expected to exceed the
+    // loopTask budget, and there is nothing to recover into — we are going to
+    // deep sleep either way.
+    releaseWatchdogForShutdown();
+    // Take the card back from any USB host BEFORE waiting on the camera: the
+    // capture path cannot complete while MSC still owns the card, and sleeping
+    // with the host holding a mounted volume risks the FAT. No-op unless
+    // USB_MSC=1.
+    usbMsc::prepareForSleep();
+    waitForCaptureIdle();  // never sleep mid SD write (Core-1 capture)
     httpServer::stop();
     mdnsManager::stop();
     wifiManager::disconnect();
-    bleConnectivity::stopAdvertising();
-    NimBLEDevice::deinit(true);
+    // Route the radio down through teardown() rather than a bare
+    // NimBLEDevice::deinit(true): it drains in-flight notifiers, gives the
+    // queued Status PDU (GOING_TO_SLEEP) its flush window, and quiesces the
+    // log_ble_stream task before the characteristics are freed. It is also
+    // idempotent, so a device already switched to Wi-Fi (BLE torn down) no
+    // longer double-deinits.
+    bleConnectivity::teardown();
     rgbLed::setRGB(0, 0, 0);  // all channels dark entering sleep (esp32_spec.md §4.5.9)
     LOG_INFO(TAG_BLE, "Radios shutdown complete");
     configureExt1Wakeup();
@@ -866,13 +1976,14 @@ static void shutdownRadiosAndDeepSleep() {
 
 // Pre-sleep shutdown with notice (inactivity timeout + SLEEP command only,
 // per gatt-profile.yaml:50-55). Emits `GOING_TO_SLEEP` on the Status
-// characteristic, takes a bounded flush window (`cfg::SLEEP_NOTIFY_FLUSH_MS`)
-// so the notify reaches the air, then tears down and sleeps.
+// characteristic, then tears down and sleeps. The bounded flush window that
+// lets the notify reach the air (`cfg::BLE_NOTIFY_FLUSH_MS`) lives inside
+// bleConnectivity::teardown(), which the shutdown path below calls — one
+// implementation for both the sleep and the transport-switch teardown.
 static void enterDeepSleepWithNotice() {
     rgbLed::fadeToSleep();  // blocking magenta fade, ~255 ms (esp32_spec.md §4.5.8)
     LOG_INFO(TAG_SYS, "Emitting GOING_TO_SLEEP before deep sleep");
     bleConnectivity::notifyStatus(cfg::BLE_PAYLOAD_GOING_TO_SLEEP);
-    delay(cfg::SLEEP_NOTIFY_FLUSH_MS);  // bounded; see Config.h comment
     shutdownRadiosAndDeepSleep();
 }
 #endif
@@ -883,6 +1994,10 @@ void loop() {
     rgbLed::tick();  // pump non-blocking animations (advertising blink /
                      // command-flash auto-revert) — esp32_spec.md §4.3 / §4.4
     handleButtonWhileAwake();
+    handleSerialBenchWake();  // `BLE_WINDOW` over USB serial == long press
+    // Settle SD-card ownership before any handler below can touch the card.
+    // No-op unless USB_MSC=1.
+    usbMsc::update();
     httpServer::handleClient();
     // BLE central left → drop Wi-Fi before processing a queued CONNECT that
     // belonged to the departed session.
@@ -892,7 +2007,13 @@ void loop() {
     // before idle-timeout checks so a just-queued provision is not raced by
     // deep sleep.
     processPendingWifiOp();
+    processPendingSwitch();
+    // After processPendingSwitch so an in-flight switch owns the radio for the
+    // whole tick, and before the shutdown/idle checks below so the deep-sleep
+    // guard sees this tick's teardown decision.
+    processSoftApLifetime();
     processPendingPref();
+    processPendingCapture();
 
     switch (s_shutdownRequest) {
         case ShutdownRequest::TransferComplete:
@@ -911,7 +2032,28 @@ void loop() {
             break;
     }
 
-    if (millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
+    // A phone pulling photos is the device being USED, and under the
+    // exclusivity invariant there is no BLE heartbeat left to prove it — so a
+    // live SoftAP (or one inside its flush window) suppresses the sleep check.
+    // This cannot strand the device awake: the AP is itself bounded by
+    // SOFTAP_IDLE_TIMEOUT_MS, and shutdownSoftApSurface's lastActivityMs
+    // reset grants exactly one IDLE_TIMEOUT_MS reconnect window over the BLE
+    // advertising it restores (see there) before the idle branch below sleeps
+    // the device. The extra SOFTAP_TEARDOWN_GRACE_MS after the radio drops
+    // is deliberate slack for final ACKs/FINs — never sleep in the same tick the
+    // AP came down. Station count is deliberately NOT part of this test:
+    // "associated but silent" must not keep the device awake.
+    const bool apBusy =
+        wifiManager::isSoftApActive() || s_apStopAtMs != 0 ||
+        !wifiManager::deadlineReached(millis(), s_apStoppedAtMs + cfg::SOFTAP_TEARDOWN_GRACE_MS);
+
+    // Same suppression for a USB host holding the card. Cutting power while the
+    // host has the volume mounted (and dirty FAT cache) is the most likely
+    // corruption path we can actually control. Always false unless USB_MSC=1.
+    const bool mscBusy = usbMsc::isMscActive();
+
+    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy &&
+        millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
         LOG_INFO(TAG_SYS, "Idle timeout reached, entering deep sleep with notice");
         enterDeepSleepWithNotice();
     }
@@ -921,7 +2063,10 @@ void loop() {
     // lastActivityMs), so a held press does not "consume" the window budget.
     // Promotion from LongPressWindow -> PhotoWake (in handleBleCommand) makes
     // subsequent idle checks fall into the 5-min branch above.
-    if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
+    // Same SoftAP suppression as the idle branch above: an advertising window
+    // that elapses while a phone is mid-transfer over the AP must not sleep.
+    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy &&
+        s_connectivityMode == ConnectivityMode::LongPressWindow) {
         if (millis() - s_modeStartMs > cfg::BLE_ADVERTISING_WINDOW_MS) {
             LOG_INFO(TAG_SYS,
                      "BLE advertising window elapsed (%lu ms), "
@@ -933,5 +2078,14 @@ void loop() {
             shutdownRadiosAndDeepSleep();
         }
     }
+
+    // loopTask shares Core 0 with WiFi/BLE and Arduino only auto-yields on
+    // UNICORE builds, so yield explicitly — IDLE0 needs to run even though it
+    // is no longer watchdog-subscribed.
+    delay(1);
+    // Feed the watchdog that configureWatchdogForConnectivity() armed on this
+    // task. Placed at the very end so any path that returns early above
+    // (shutdown requests, which never come back) does not feed it needlessly.
+    (void)esp_task_wdt_reset();
 #endif
 }

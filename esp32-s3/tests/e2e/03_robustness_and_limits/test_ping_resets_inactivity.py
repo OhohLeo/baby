@@ -59,7 +59,7 @@ async def test_ping_resets_inactivity(real_ble_device, status_collector):
             start = time.monotonic()
             while time.monotonic() - start < _TOTAL_RUN_S:
                 await client.write_gatt_char(CHAR_COMMAND, PAYLOAD_PING)
-                pong = await status_collector.wait_for_next(timeout=10.0)
+                pong = await status_collector.wait_for_token((PAYLOAD_PONG,), timeout=10.0)
                 assert pong == PAYLOAD_PONG, (
                     f"Expected '{PAYLOAD_PONG}' after PING, got '{pong}'"
                 )

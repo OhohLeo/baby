@@ -5,6 +5,7 @@ const fr: TranslationDictionary = {
     welcome: 'Bienvenue',
     ok: 'OK',
     cancel: 'Annuler',
+    close: 'Fermer',
     connect: 'Connecter',
     disconnect: 'Déconnecter',
     delete: 'Supprimer',
@@ -49,8 +50,21 @@ const fr: TranslationDictionary = {
     openDevicesHint:
       'Ouvrez Appareils depuis la barre latérale pour ajouter ou sélectionner un équipement.',
     appVersion: "Version de l'application",
-    transport: 'Transport',
-    transportValue: 'Découverte BLE · Liaison Wi-Fi',
+    energyMode: 'Mode d’énergie',
+    energyModeHint:
+      'Basse énergie communique uniquement en Bluetooth (capture). Haute énergie communique uniquement en Wi-Fi (capture et affichage des photos).',
+    energyLow: 'Basse énergie',
+    energyHigh: 'Haute énergie',
+    energySwitchingLow: 'Passage en Basse énergie…',
+    energySwitchingHigh: 'Passage en Haute énergie…',
+    energySwitchFailed: 'Impossible de changer de mode d’énergie. L’appareil a conservé son mode.',
+    energyLowUnavailable:
+      'La Basse énergie est indisponible pour les appareils ajoutés en Wi-Fi — l’application n’a pas d’identité Bluetooth pour eux.',
+    hotspotFailedTitle: 'Échec du point d’accès de l’appareil',
+    hotspotFailedBody:
+      'L’application n’a pas pu joindre l’appareil via son point d’accès. Réessayez le point d’accès, ou passez par votre Wi-Fi domestique.',
+    retryHotspot: 'Réessayer le point d’accès',
+    useHomeWifi: 'Utiliser le Wi-Fi domestique',
   },
   ble: {
     deviceName: "Nom de l'appareil",
@@ -73,8 +87,6 @@ const fr: TranslationDictionary = {
   },
   wifi: {
     setUp: 'Configurer le Wi-Fi',
-    setUpHint:
-      'Choisissez un réseau pour cet appareil, ou utilisez le point d’accès de l’appareil en secours.',
     connected: 'Connecté',
     connectedWithIp: 'Connecté · {{name}} · {{ip}}',
     reachabilityFailed: 'Wi-Fi actif mais injoignable · {{name}} · {{ip}}',
@@ -91,15 +103,19 @@ const fr: TranslationDictionary = {
     failed: 'Échec de la connexion Wi-Fi',
     startingHotspot: 'Démarrage du point d’accès…',
     useHotspot: 'Utiliser le point d’accès',
+    joiningHotspot: 'Connexion au point d’accès de l’appareil…',
+    rejoiningHotspot: 'Reconnexion au point d’accès de l’appareil…',
+    joinAutomatically: 'Connecter automatiquement',
+    joinDeclinedHint:
+      'L’application n’a pas pu rejoindre automatiquement le point d’accès. Rejoignez-le depuis vos réglages Wi-Fi, ou réessayez.',
+    joinPermissionHint:
+      'Autorisez l’accès aux appareils Wi-Fi à proximité pour que l’application rejoigne le point d’accès à votre place.',
+    joinWifiOffHint:
+      'Activez le Wi-Fi pour que l’application puisse rejoindre le point d’accès de l’appareil.',
     hotspotInstructions:
       'Rejoignez le point d’accès de l’appareil sur votre téléphone, puis revenez ici. SSID et mot de passe ci-dessous.',
     hotspotReachabilityHint:
       'L’adresse IP (192.168.4.1) n’est joignable qu’après avoir rejoint le hotspot baby — un ping depuis un autre réseau échouera.',
-    provisioningStrategy: 'Politique Wi-Fi au démarrage',
-    provisioningStrategyHint:
-      'Choisissez le comportement au démarrage : rejoindre le dernier réseau, ou scanner d’abord.',
-    rejoinFirst: 'Rejoindre',
-    scanFirst: 'Scanner',
   },
   devicesSheet: {
     title: 'Appareils',
@@ -126,14 +142,26 @@ const fr: TranslationDictionary = {
     httpSuffix: 'HTTP',
   },
   connectSteps: {
-    detecting: "Détection de l'équipement",
-    detectingSub: 'Recherche via Bluetooth',
-    wifiLink: 'Liaison via Wi-Fi',
-    wifiLinkSub: 'Bluetooth déclenche la liaison Wi-Fi',
-    wifiDirect: 'Connexion via Wi-Fi',
-    wifiDirectSub: 'Liaison Wi-Fi directe',
-    done: 'Connecté',
-    doneSub: 'Équipement prêt',
+    requestingHigh: 'Demande de bascule à l’appareil',
+    requestingHighSub: 'Envoi de la demande via Bluetooth',
+    requestingLow: 'Demande de bascule à l’appareil',
+    requestingLowSub: 'Envoi de la demande via Wi-Fi',
+    bringUpHigh: 'Démarrage du Wi-Fi sur l’appareil',
+    bringUpHighSub: 'Le Bluetooth s’éteint pendant que le Wi-Fi démarre',
+    bringUpLow: 'Redémarrage du Bluetooth sur l’appareil',
+    bringUpLowSub: 'Attente du retour de l’appareil en diffusion',
+    joining: 'Connexion au point d’accès',
+    joiningSub: 'Raccordement du téléphone au réseau de l’appareil',
+    verifyingHigh: 'Vérification de la connexion',
+    verifyingHighSub: 'Confirmation que l’appareil répond en Wi-Fi',
+    verifyingLow: 'Reconnexion en Bluetooth',
+    verifyingLowSub: 'Nouvel appairage avec l’appareil',
+    scanning: 'Recherche des réseaux',
+    scanningSub: 'L’appareil scanne le Wi-Fi à proximité',
+    selecting: 'Choisir un réseau',
+    selectingSub: 'Sélectionnez un réseau et saisissez son mot de passe',
+    doneHigh: 'Connecté en Wi-Fi',
+    doneLow: 'Connecté en Bluetooth',
   },
   permissions: {
     message:
@@ -160,6 +188,21 @@ const fr: TranslationDictionary = {
   },
   sleep: {
     notification: "L'ESP32 entre en mode Deep Sleep",
+  },
+  photos: {
+    title: 'Photos',
+    capture: 'Prendre une photo',
+    capturing: 'Capture…',
+    captureFailed: 'Échec de la capture. Réessayez.',
+    loading: 'Chargement de la photo…',
+    loadFailed: 'Impossible de charger la photo.',
+    retry: 'Réessayer',
+    empty: "Pas encore de photo. Capturez-en une pour l'afficher ici.",
+    waitingForWifi: 'En attente de la connexion Wi-Fi…',
+    needsBle: 'Connectez-vous en Bluetooth pour capturer.',
+    hotspotJoinTitle: 'L’aperçu photo nécessite le point d’accès de l’appareil',
+    previewLabel: 'Dernière photo de {{name}}',
+    notification: 'Nouvelle photo sur {{name}} (#{{id}})',
   },
 };
 

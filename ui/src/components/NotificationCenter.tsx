@@ -27,6 +27,8 @@ function kindIcon(kind: NotificationKind): string {
     case 'sleeping':
       // Zzz / moon glyph — same `sleep` mapping used by ConnectionIcons.
       return 'sleep';
+    case 'photo':
+      return 'photo_camera';
   }
 }
 
@@ -42,6 +44,8 @@ function kindColor(kind: NotificationKind, t: ReturnType<typeof useThemeTokens>)
       // Sleep is a passive end-of-session state — the same muted surface colour
       // as 'disconnected' keeps the panel visually calm.
       return t.onSurfaceVar;
+    case 'photo':
+      return t.primary;
   }
 }
 

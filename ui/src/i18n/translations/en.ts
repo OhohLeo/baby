@@ -3,6 +3,7 @@ const en = {
     welcome: 'Welcome',
     ok: 'OK',
     cancel: 'Cancel',
+    close: 'Close',
     connect: 'Connect',
     disconnect: 'Disconnect',
     delete: 'Delete',
@@ -49,8 +50,22 @@ const en = {
     noDeviceSelected: 'No device selected',
     openDevicesHint: 'Open Devices from the sidebar to add or select equipment.',
     appVersion: 'App version',
-    transport: 'Transport',
-    transportValue: 'BLE discovery · Wi-Fi link',
+    // Exclusive energy modes (Low = BLE-only, High = Wi-Fi/HTTP-only).
+    energyMode: 'Energy mode',
+    energyModeHint:
+      'Low energy talks over Bluetooth only (capture). High energy talks over Wi-Fi only (capture and view photos).',
+    energyLow: 'Low energy',
+    energyHigh: 'High energy',
+    energySwitchingLow: 'Switching to Low energy…',
+    energySwitchingHigh: 'Switching to High energy…',
+    energySwitchFailed: 'Could not switch energy mode. The device kept its current mode.',
+    energyLowUnavailable:
+      'Low energy is unavailable for devices added over Wi-Fi — the app has no Bluetooth identity for them.',
+    hotspotFailedTitle: 'Device hotspot failed',
+    hotspotFailedBody:
+      'The app could not reach the device over its hotspot. Retry the hotspot, or switch using your home Wi-Fi instead.',
+    retryHotspot: 'Retry hotspot',
+    useHomeWifi: 'Use home Wi-Fi',
   },
   ble: {
     deviceName: 'Device name',
@@ -72,8 +87,9 @@ const en = {
     viewLabel: 'Log view for {{name}}',
   },
   wifi: {
+    // Heading of the manual fallback form INSIDE the connection modal — it is
+    // no longer a Settings section of its own.
     setUp: 'Set up Wi-Fi',
-    setUpHint: 'Choose a network for this device, or use the device hotspot as a fallback.',
     connected: 'Connected',
     connectedWithIp: 'Connected · {{name}} · {{ip}}',
     reachabilityFailed: 'Wi-Fi up but unreachable · {{name}} · {{ip}}',
@@ -90,15 +106,25 @@ const en = {
     failed: 'Wi-Fi connection failed',
     startingHotspot: 'Starting device hotspot…',
     useHotspot: 'Use device hotspot',
+    // Automatic in-app join (WifiNetworkSpecifier). `joining` covers the first
+    // attempt including the system consent dialog; `rejoining` is recovery after
+    // the OS tore the network down (backgrounding), and is deliberately worded as
+    // transient so it never reads like a misconfigured device.
+    joiningHotspot: 'Joining the device hotspot…',
+    rejoiningHotspot: 'Reconnecting to the device hotspot…',
+    joinAutomatically: 'Join automatically',
+    joinDeclinedHint:
+      'The app could not join the device hotspot automatically. Join it from your Wi-Fi settings instead, or try again.',
+    joinPermissionHint:
+      'Allow the nearby Wi-Fi devices permission to let the app join the device hotspot for you.',
+    joinWifiOffHint: 'Turn Wi-Fi on so the app can join the device hotspot.',
+    // Kept: these are the manual-fallback UI, still load-bearing whenever the
+    // automatic join is declined, unsupported (iOS / Android < 29) or out of
+    // retries.
     hotspotInstructions:
       'Join the device hotspot on your phone, then return here. SSID and password shown below.',
     hotspotReachabilityHint:
       'The device IP (192.168.4.1) is only reachable after you join the baby hotspot — ping from another network will fail.',
-    provisioningStrategy: 'Boot Wi-Fi policy',
-    provisioningStrategyHint:
-      'Choose what the device does on boot: rejoin the last network, or scan first.',
-    rejoinFirst: 'Rejoin first',
-    scanFirst: 'Scan first',
   },
   devicesSheet: {
     title: 'Devices',
@@ -124,15 +150,31 @@ const en = {
     blePrefix: 'BLE',
     httpSuffix: 'HTTP',
   },
+  // One row per `EnergySwitchStep` in the connection modal. The request,
+  // bring-up and verify legs read differently in each direction, so they carry
+  // a High / Low variant; joining and the manual fallback exist in one
+  // direction only.
   connectSteps: {
-    detecting: 'Detecting equipment',
-    detectingSub: 'Searching over Bluetooth',
-    wifiLink: 'Linking over Wi-Fi',
-    wifiLinkSub: 'Bluetooth triggers the Wi-Fi link',
-    wifiDirect: 'Connecting over Wi-Fi',
-    wifiDirectSub: 'Direct Wi-Fi link',
-    done: 'Connected',
-    doneSub: 'Equipment ready',
+    requestingHigh: 'Asking the device to switch',
+    requestingHighSub: 'Sending the request over Bluetooth',
+    requestingLow: 'Asking the device to switch',
+    requestingLowSub: 'Sending the request over Wi-Fi',
+    bringUpHigh: 'Starting Wi-Fi on the device',
+    bringUpHighSub: 'Bluetooth shuts down as Wi-Fi comes up',
+    bringUpLow: 'Restarting Bluetooth on the device',
+    bringUpLowSub: 'Waiting for the device to advertise again',
+    joining: 'Joining the device hotspot',
+    joiningSub: 'Connecting this phone to the device network',
+    verifyingHigh: 'Checking the connection',
+    verifyingHighSub: 'Confirming the device answers over Wi-Fi',
+    verifyingLow: 'Reconnecting over Bluetooth',
+    verifyingLowSub: 'Pairing with the device again',
+    scanning: 'Looking for networks',
+    scanningSub: 'The device is scanning nearby Wi-Fi',
+    selecting: 'Choose a network',
+    selectingSub: 'Pick a network and enter its password',
+    doneHigh: 'Connected over Wi-Fi',
+    doneLow: 'Connected over Bluetooth',
   },
   permissions: {
     message: 'Bluetooth and location permissions are required to discover and connect to devices.',
@@ -160,6 +202,29 @@ const en = {
     // NotificationCenter entry on GOING_TO_SLEEP — verbatim from feature.md §2.
     notification: 'ESP32 entering Deep Sleep mode',
   },
+  photos: {
+    title: 'Photos',
+    capture: 'Take a photo',
+    capturing: 'Capturing…',
+    captureFailed: 'Capture failed. Try again.',
+    loading: 'Loading photo…',
+    loadFailed: 'Could not load the photo.',
+    retry: 'Retry',
+    empty: 'No photo yet. Capture one to preview it here.',
+    // Exclusive energy modes: in Low the photo screen captures over BLE and
+    // viewing needs a mode switch — this replaces the old `needsWifi` copy.
+    // High energy but the HTTP surface is not reachable yet (hotspot join /
+    // STA confirm still in flight).
+    waitingForWifi: 'Waiting for the Wi-Fi connection…',
+    needsBle: 'Connect over Bluetooth to capture.',
+    // Manual SoftAP fallback banner — shown when `useSoftApJoin` gave up on the
+    // automatic join (declined/unsupported/out of retries) while this screen,
+    // unlike the connection modal, stays mounted after `TRANSPORT:wifi_ap` lands. Detail
+    // copy + credentials + retry re-use the `wifi.*` strings verbatim.
+    hotspotJoinTitle: 'Photo preview needs the device hotspot',
+    previewLabel: 'Latest photo from {{name}}',
+    notification: 'New photo on {{name}} (#{{id}})',
+  },
 };
 
 export default en;
@@ -169,6 +234,7 @@ export type TranslationDictionary = {
     welcome: string;
     ok: string;
     cancel: string;
+    close: string;
     connect: string;
     disconnect: string;
     delete: string;
@@ -212,8 +278,18 @@ export type TranslationDictionary = {
     noDeviceSelected: string;
     openDevicesHint: string;
     appVersion: string;
-    transport: string;
-    transportValue: string;
+    energyMode: string;
+    energyModeHint: string;
+    energyLow: string;
+    energyHigh: string;
+    energySwitchingLow: string;
+    energySwitchingHigh: string;
+    energySwitchFailed: string;
+    energyLowUnavailable: string;
+    hotspotFailedTitle: string;
+    hotspotFailedBody: string;
+    retryHotspot: string;
+    useHomeWifi: string;
   };
   ble: {
     deviceName: string;
@@ -236,7 +312,6 @@ export type TranslationDictionary = {
   };
   wifi: {
     setUp: string;
-    setUpHint: string;
     connected: string;
     ipAddress: string;
     credentials: string;
@@ -251,14 +326,16 @@ export type TranslationDictionary = {
     failed: string;
     startingHotspot: string;
     useHotspot: string;
+    joiningHotspot: string;
+    rejoiningHotspot: string;
+    joinAutomatically: string;
+    joinDeclinedHint: string;
+    joinPermissionHint: string;
+    joinWifiOffHint: string;
     hotspotInstructions: string;
     hotspotReachabilityHint: string;
     connectedWithIp: string;
     reachabilityFailed: string;
-    provisioningStrategy: string;
-    provisioningStrategyHint: string;
-    rejoinFirst: string;
-    scanFirst: string;
   };
   devicesSheet: {
     title: string;
@@ -283,14 +360,26 @@ export type TranslationDictionary = {
     httpSuffix: string;
   };
   connectSteps: {
-    detecting: string;
-    detectingSub: string;
-    wifiLink: string;
-    wifiLinkSub: string;
-    wifiDirect: string;
-    wifiDirectSub: string;
-    done: string;
-    doneSub: string;
+    requestingHigh: string;
+    requestingHighSub: string;
+    requestingLow: string;
+    requestingLowSub: string;
+    bringUpHigh: string;
+    bringUpHighSub: string;
+    bringUpLow: string;
+    bringUpLowSub: string;
+    joining: string;
+    joiningSub: string;
+    verifyingHigh: string;
+    verifyingHighSub: string;
+    verifyingLow: string;
+    verifyingLowSub: string;
+    scanning: string;
+    scanningSub: string;
+    selecting: string;
+    selectingSub: string;
+    doneHigh: string;
+    doneLow: string;
   };
   permissions: {
     message: string;
@@ -315,6 +404,21 @@ export type TranslationDictionary = {
     removeLabel: string;
   };
   sleep: {
+    notification: string;
+  };
+  photos: {
+    title: string;
+    capture: string;
+    capturing: string;
+    captureFailed: string;
+    loading: string;
+    loadFailed: string;
+    retry: string;
+    empty: string;
+    waitingForWifi: string;
+    needsBle: string;
+    hotspotJoinTitle: string;
+    previewLabel: string;
     notification: string;
   };
 };

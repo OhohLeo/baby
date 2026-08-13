@@ -1,20 +1,20 @@
 #include "BleLogStreaming.h"
 
-#include "BleConnectivity.h"  // notifyStatus for the out-of-band START refusal
-#include "Config.h"
-#include "Logger.h"
-
 #include <Arduino.h>  // Serial.printf for the recursion-safe Serial-only sink
 #include <NimBLEDevice.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+
 #include <array>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
-#include <freertos/FreeRTOS.h>
-#include <freertos/semphr.h>
-#include <freertos/task.h>
+#include "BleConnectivity.h"  // notifyStatus for the out-of-band START refusal
+#include "Config.h"
+#include "Logger.h"
 
 namespace bleLogStreaming {
 
@@ -55,7 +55,15 @@ static std::atomic<unsigned long> s_lastDropNotice{0};
 // `s_centralSubscribed` flips on/off from the
 // `NimBLECharacteristicCallbacks::onSubscribe` callback (Log Stream
 // subscriptions are write events on the auto-created 0x2902 CCCD).
-static NimBLECharacteristic* s_pLogStreamChar = nullptr;
+// `s_pLogStreamChar` is atomic because `clearStreamCharacteristic()` (loop(),
+// Core 0, inside BLE teardown) races the stream task's own read of it, and the
+// object it points at is destroyed by `NimBLEDevice::deinit(true)` right after.
+// `s_streamBusy` is the handshake that makes clearing it SAFE rather than
+// merely racy-in-a-smaller-window: the task raises it BEFORE loading the
+// pointer, so a clearer that observes it low is guaranteed the task will load
+// the already-nulled pointer on its next pass.
+static std::atomic<NimBLECharacteristic*> s_pLogStreamChar{nullptr};
+static std::atomic<bool> s_streamBusy{false};
 static std::atomic<bool> s_centralSubscribed{false};
 static TaskHandle_t s_streamTaskHandle = nullptr;
 
@@ -70,11 +78,11 @@ static void serialOnlyLog(LogLevel level, const char* fmt, ...) {
     va_start(args, fmt);
     vsnprintf(msg.data(), msg.size(), fmt, args);
     va_end(args);
-    Serial.printf("{\"name\":\"esp32\",\"hostname\":\"esp32-s3\",\"pid\":1,"
-                  "\"level\":%d,\"tag\":\"%s\",\"msg\":\"%s\",\"time\":%lu,"
-                  "\"v\":0}\n",
-                  static_cast<int>(level), TAG_BLE, msg.data(),
-                  static_cast<unsigned long>(millis()));
+    Serial.printf(
+        "{\"name\":\"esp32\",\"hostname\":\"esp32-s3\",\"pid\":1,"
+        "\"level\":%d,\"tag\":\"%s\",\"msg\":\"%s\",\"time\":%lu,"
+        "\"v\":0}\n",
+        static_cast<int>(level), TAG_BLE, msg.data(), static_cast<unsigned long>(millis()));
 }
 
 // Fold `n` lost lines into the drop counter, emitting one Serial-only WARNING
@@ -93,9 +101,7 @@ static void s_recordDroppedLines(unsigned long n) {
     }
 }
 
-void onStreamCccdEnabled(bool enabled) {
-    s_centralSubscribed.store(enabled);
-}
+void onStreamCccdEnabled(bool enabled) { s_centralSubscribed.store(enabled); }
 
 void onDisconnect() {
     // Ordered teardown (§3.b "Disconnect semantics"):
@@ -116,11 +122,32 @@ void onDisconnect() {
     s_bleStreaming.store(false);
     s_centralSubscribed.store(false);
     s_negotiatedMtu.store(0);
-    if (s_mutex != nullptr &&
-        xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+    if (s_mutex != nullptr && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         s_head.store(0);
         s_tail.store(0);
         xSemaphoreGive(s_mutex);
+    }
+}
+
+void clearStreamCharacteristic() {
+    // Called from the BLE teardown path (transport switch / pre-deep-sleep)
+    // immediately before `NimBLEDevice::deinit(true)` frees the Log Stream
+    // characteristic.
+    //
+    // onDisconnect() alone is NOT enough: it clears the gating flags, but the
+    // stream task re-checks nothing once it is inside the batch loop, so a
+    // task preempted mid-batch resumes into setValue()/notify() on freed
+    // memory (heap corruption / LoadProhibited). Null the pointer first, then
+    // wait for any in-progress batch to finish.
+    onDisconnect();
+    s_pLogStreamChar.store(nullptr);
+
+    const uint32_t deadline = millis() + cfg::BLE_TEARDOWN_QUIESCE_MS;
+    while (s_streamBusy.load() && static_cast<int32_t>(millis() - deadline) < 0) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    if (s_streamBusy.load()) {
+        serialOnlyLog(LogLevel::WARN, "log_ble_stream still in a notify batch at teardown");
     }
 }
 
@@ -138,9 +165,8 @@ static bool s_drainOneLine(char* outBuf, size_t outSize, size_t* outWritten) {
     // cap = min(negotiated MTU, BLE_LOG_APP_BUFFER_MAX) - 3
     const uint16_t negotiated = s_negotiatedMtu.load();
     const size_t appMax = static_cast<size_t>(cfg::BLE_LOG_APP_BUFFER_MAX);
-    const size_t rawCap = (static_cast<size_t>(negotiated) < appMax)
-                              ? static_cast<size_t>(negotiated)
-                              : appMax;
+    const size_t rawCap =
+        (static_cast<size_t>(negotiated) < appMax) ? static_cast<size_t>(negotiated) : appMax;
     const size_t cap = (rawCap > 3) ? rawCap - 3 : 0;
     if (cap == 0 || cap > outSize) return false;
 
@@ -196,7 +222,19 @@ static void streamTask(void* /*arg*/) {
     std::array<char, cfg::BLE_LOG_APP_BUFFER_MAX> lineBuf{};
     while (true) {
         if (!s_bleStreaming.load() || !s_centralSubscribed.load() ||
-            s_pLogStreamChar == nullptr) {
+            s_pLogStreamChar.load() == nullptr) {
+            vTaskDelay(pdMS_TO_TICKS(cfg::BLE_LOG_STREAM_IDLE_DELAY_MS));
+            continue;
+        }
+
+        // Raise the busy handshake BEFORE loading the pointer. The ordering is
+        // what makes clearStreamCharacteristic() safe: a clearer that stores
+        // nullptr and then sees s_streamBusy low knows this task has not yet
+        // captured the pointer and will load the null on its next pass.
+        s_streamBusy.store(true);
+        NimBLECharacteristic* streamChar = s_pLogStreamChar.load();
+        if (streamChar == nullptr) {
+            s_streamBusy.store(false);
             vTaskDelay(pdMS_TO_TICKS(cfg::BLE_LOG_STREAM_IDLE_DELAY_MS));
             continue;
         }
@@ -213,9 +251,8 @@ static void streamTask(void* /*arg*/) {
             }
             // Raw-buffer overload — avoids a per-notify std::string heap
             // allocation on what is otherwise an allocation-free path.
-            s_pLogStreamChar->setValue(
-                reinterpret_cast<uint8_t*>(lineBuf.data()), written);
-            if (!s_pLogStreamChar->notify()) {
+            streamChar->setValue(reinterpret_cast<uint8_t*>(lineBuf.data()), written);
+            if (!streamChar->notify()) {
                 // Out of mbufs: the host stack could not queue the packet. The
                 // line is already off the ring and cannot be put back, so count
                 // it as a drop — otherwise the app sees a gap with no drop
@@ -228,11 +265,13 @@ static void streamTask(void* /*arg*/) {
             }
             ++notified;
         }
+        // Release the handshake before sleeping — the pointer is no longer
+        // held past this point.
+        s_streamBusy.store(false);
 
         // Ran dry this sweep → back off; still draining → yield one tick and
         // come straight back for the next batch.
-        vTaskDelay(pdMS_TO_TICKS(notified == 0 ? cfg::BLE_LOG_STREAM_IDLE_DELAY_MS
-                                               : 1));
+        vTaskDelay(pdMS_TO_TICKS(notified == 0 ? cfg::BLE_LOG_STREAM_IDLE_DELAY_MS : 1));
     }
     // Never returns; task is deleted only on device shutdown via the
     // BLE teardown path (NOT done from this task itself).
@@ -246,20 +285,17 @@ void init(NimBLECharacteristic* pLogStreamChar) {
         if (s_mutex == nullptr) {
             // Allocation failure: emit a Serial-only Bunyan ERROR so it does
             // not route back through the logger.
-            serialOnlyLog(LogLevel::ERROR,
-                          "BLE log ring mutex alloc failed");
+            serialOnlyLog(LogLevel::ERROR, "BLE log ring mutex alloc failed");
         }
     }
     s_head.store(0);
     s_tail.store(0);
-    s_pLogStreamChar = pLogStreamChar;
+    s_pLogStreamChar.store(pLogStreamChar);
     if (s_streamTaskHandle == nullptr) {
-        if (xTaskCreatePinnedToCore(streamTask, "log_ble_stream", 4096,
-                                    nullptr, 1, &s_streamTaskHandle,
-                                    0) != pdPASS) {
+        if (xTaskCreatePinnedToCore(streamTask, "log_ble_stream", 4096, nullptr, 1,
+                                    &s_streamTaskHandle, 0) != pdPASS) {
             s_streamTaskHandle = nullptr;
-            serialOnlyLog(LogLevel::ERROR,
-                          "log_ble_stream task alloc failed");
+            serialOnlyLog(LogLevel::ERROR, "log_ble_stream task alloc failed");
         }
     }
 }
@@ -268,9 +304,7 @@ bool drainOneLogLineForTest(char* outBuf, size_t outSize, size_t* outWritten) {
     return s_drainOneLine(outBuf, outSize, outWritten);
 }
 
-void onNegotiatedMtu(uint16_t mtu) {
-    s_negotiatedMtu.store(mtu);
-}
+void onNegotiatedMtu(uint16_t mtu) { s_negotiatedMtu.store(mtu); }
 
 void onLogControlWrite(uint8_t opcode) {
     switch (opcode) {
@@ -288,8 +322,7 @@ void onLogControlWrite(uint8_t opcode) {
             // (no recursion concern).
             const uint16_t mtu = s_negotiatedMtu.load();
             if (mtu < cfg::BLE_MTU_MIN_STREAMING) {
-                LOG_WARNING(TAG_BLE, "Start refused: MTU %u < %u",
-                            static_cast<unsigned int>(mtu),
+                LOG_WARNING(TAG_BLE, "Start refused: MTU %u < %u", static_cast<unsigned int>(mtu),
                             static_cast<unsigned int>(cfg::BLE_MTU_MIN_STREAMING));
                 // Log Control is write-without-response-class and cannot NACK,
                 // so a silent refusal leaves the app showing "Streaming" with
@@ -297,8 +330,8 @@ void onLogControlWrite(uint8_t opcode) {
                 // cannot raise its MTU (iOS caps ATT MTU at 185) always gets.
                 // Report it out-of-band on Status, alongside CONNECTED:/
                 // WIFI_FAILED/WIFI_READY:.
-                bleConnectivity::notifyStatus(String(cfg::BLE_PAYLOAD_LOG_REFUSED_MTU) +
-                                              ":" + String(mtu));
+                bleConnectivity::notifyStatus(String(cfg::BLE_PAYLOAD_LOG_REFUSED_MTU) + ":" +
+                                              String(mtu));
                 break;
             }
             s_bleStreaming.store(true);
@@ -317,23 +350,16 @@ void onLogControlWrite(uint8_t opcode) {
         default:
             // WRITE-class characteristic cannot NACK (write-without-response-class
             // per feature.md §2 / gatt-profile.yaml). WARNING + ignore.
-            LOG_WARNING(TAG_BLE, "Unknown log opcode 0x%02X",
-                        static_cast<unsigned int>(opcode));
+            LOG_WARNING(TAG_BLE, "Unknown log opcode 0x%02X", static_cast<unsigned int>(opcode));
             break;
     }
 }
 
-bool isLogStreaming() {
-    return s_bleStreaming.load();
-}
+bool isLogStreaming() { return s_bleStreaming.load(); }
 
-void setNegotiatedMtuForTest(uint16_t mtu) {
-    s_negotiatedMtu.store(mtu);
-}
+void setNegotiatedMtuForTest(uint16_t mtu) { s_negotiatedMtu.store(mtu); }
 
-uint16_t getNegotiatedMtu() {
-    return s_negotiatedMtu.load();
-}
+uint16_t getNegotiatedMtu() { return s_negotiatedMtu.load(); }
 
 void logStreamingEnqueue(const char* data, size_t len) {
     // Fast path: when streaming is off, the common case, bail out without
@@ -406,9 +432,7 @@ void logStreamingEnqueue(const char* data, size_t len) {
     s_recordDroppedLines(droppedLines);
 }
 
-unsigned long getDroppedLinesForTest() {
-    return s_droppedLines.load();
-}
+unsigned long getDroppedLinesForTest() { return s_droppedLines.load(); }
 
 void resetForTest() {
     // Lazily allocate the ring mutex so Unity host tests — which never call
@@ -423,8 +447,7 @@ void resetForTest() {
     s_bleStreaming.store(false);
     s_negotiatedMtu.store(0);
     s_centralSubscribed.store(false);
-    if (s_mutex != nullptr &&
-        xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+    if (s_mutex != nullptr && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         s_head.store(0);
         s_tail.store(0);
         xSemaphoreGive(s_mutex);

@@ -9,8 +9,9 @@ import M3Card from '@/components/M3Card';
 import InfoRow from '@/components/InfoRow';
 import PermissionBanner from '@/components/PermissionBanner';
 import LogsSection from '@/components/LogsSection';
-import WifiSetup from '@/components/WifiSetup';
-import ProvisioningStrategyPicker from '@/components/ProvisioningStrategyPicker';
+import EnergyModePicker from '@/components/EnergyModePicker';
+import ConnectionModal from '@/components/ConnectionModal';
+import ConnectionDetails from '@/components/ConnectionDetails';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { usePermissions } from '@/hooks/use-permissions';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
@@ -18,7 +19,7 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { mapIcon } from '@/constants/icons';
 import type { NotifyPayload } from '@/types/notification';
-import { deviceNeedsWifiProvisioning } from '@/utils/wifi-provisioning';
+import { energyModeOf, isDeviceReachable } from '@/utils/device-helpers';
 
 const SettingsScreen = () => {
   const t = useThemeTokens();
@@ -29,13 +30,9 @@ const SettingsScreen = () => {
 
   const device = selectedDevice ?? devices[0] ?? null;
 
-  // Device-side TRANSPORT: gates provisioning; SoftAP vs Station is chosen
-  // inside WifiSetup.
-  const needsWifiSetup = device != null && deviceNeedsWifiProvisioning(device);
-
-  const showProvisioningStrategy =
-    device != null &&
-    ((device.ip != null && device.wifiState === 'connected') || device.btState === 'connected');
+  // The details section reports an ESTABLISHED connection, so it appears only
+  // once one is — otherwise its rows would be a list of blanks.
+  const showConnection = device != null && isDeviceReachable(device);
 
   const handleNotify = ({ kind, message }: NotifyPayload) => {
     push(kind, message);
@@ -97,20 +94,23 @@ const SettingsScreen = () => {
         </M3Card>
       )}
 
-      {needsWifiSetup && device ? (
+      {device ? (
         <>
-          <SectionLabel>{translate('wifi.setUp')}</SectionLabel>
-          <Text style={[styles.wifiHint, { color: t.onSurfaceVar }]}>
-            {translate('wifi.setUpHint')}
-          </Text>
-          <WifiSetup device={device} onNotify={handleNotify} />
+          <SectionLabel>{translate('settings.energyMode')}</SectionLabel>
+          <EnergyModePicker device={device} />
+          {/* Establishing the connection happens here and nowhere else — the
+              modal opens off the `energySwitch` marker the picker's dispatch
+              creates, so there is no second entry point to keep in sync. */}
+          <ConnectionModal device={device} onNotify={handleNotify} />
         </>
       ) : null}
 
-      {showProvisioningStrategy && device ? (
+      {showConnection && device ? (
         <>
-          <SectionLabel>{translate('wifi.provisioningStrategy')}</SectionLabel>
-          <ProvisioningStrategyPicker device={device} />
+          <SectionLabel>
+            {translate(energyModeOf(device) === 'high' ? 'common.wifi' : 'common.bluetooth')}
+          </SectionLabel>
+          <ConnectionDetails device={device} />
         </>
       ) : null}
 
@@ -180,12 +180,6 @@ const styles = StyleSheet.create({
   },
   sectionCard: {
     marginBottom: 16,
-  },
-  wifiHint: {
-    marginTop: -4,
-    marginBottom: 12,
-    fontSize: 14,
-    lineHeight: 20,
   },
 });
 

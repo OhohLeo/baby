@@ -30,7 +30,8 @@ services:
       # Command — app→device well-known opcodes (UTF-8 strings):
       # SCAN_WIFI, CONNECT:<ssid>:<password>, START_AP,
       # HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP,
-      # STATUS, GET_PREF, and SET_PREF:<value>.
+      # STATUS, GET_PREF, SET_PREF:<value>, CAPTURE, and
+      # SWITCH:<kind> (NEW — switchable-transport feature; see below).
       #
       # Vocabulary vs. the prior feature:
       #  - RENAMED: PROV → CONNECT:<ssid>:<password>,
@@ -39,6 +40,11 @@ services:
       #  - NEW (v2): STATUS (non-mutating transport query → TRANSPORT: notify),
       #              GET_PREF (read provisioning_strategy → PREF: notify),
       #              SET_PREF:<value> (write strategy → PREF: echo).
+      #  - NEW (remote-photo): CAPTURE (trigger one JPEG capture → PHOTO:<id>
+      #              or PHOTO_FAILED notify).
+      #  - NEW (switchable-transport): SWITCH:<kind> (request active-transport
+      #              switch → SWITCHING:<kind>, then TRANSPORT:<kind> on
+      #              success or SWITCH_FAILED:<kind> on failure; see below).
       #  - UNCHANGED: HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP.
       # `HOTSPOT:` keeps its comma separator even though it has the same
       # <ssid>/<password> shape as `CONNECT:` — unifying them is tracked as
@@ -61,6 +67,18 @@ services:
       # GET_PREF → PREF:<value>. SET_PREF echoes PREF:<value> after persist;
       # an unknown value is rejected silently (no PREF: echo).
       #
+      # CAPTURE (NORMATIVE, remote-photo): bare UTF-8 string with no argument.
+      # Triggers one JPEG capture on the device camera and stores it under
+      # /photos/photo_<NNNNNN>.jpg using a durable per-photo counter (never
+      # reused; saturates at 999999 → PHOTO_FAILED, no wrap). Success →
+      # exactly one PHOTO:<id> Status notify (id is the unpadded decimal
+      # matching that file). Failure → exactly one PHOTO_FAILED. A CAPTURE
+      # with a trailing argument is malformed and MUST be ignored (logged, no
+      # notify). A CAPTURE arriving while a capture is already in flight is
+      # ignored (logged); the in-flight attempt's single notification is the
+      # only reply. CAPTURE is a valid command and resets the inactivity
+      # timer like every other opcode.
+      #
       # PING is the link-level heartbeat: the device resets its inactivity
       # timer on it (as on any valid command) and acks it with a PONG Status
       # notification.
@@ -69,6 +87,37 @@ services:
       # Status characteristic, take a short flush window, then deep-sleep,
       # severing the BLE link). SLEEP is a valid command and resets the
       # inactivity timer before the sleep sequence runs.
+      #
+      # SWITCH:<kind> (NORMATIVE, switchable-transport): request the device
+      # designate <kind> as the active control channel. <kind> ∈ ble | wifi
+      # (a narrower vocabulary than the reported TRANSPORT:<kind> kinds — the
+      # switch targets one of the two user-facing transports; the reported
+      # kind is the specific Wi-Fi mode or ble). Parsing follows the
+      # first-colon-split rule used by the other prefixed opcodes: strip the
+      # "SWITCH:" prefix, the remainder is <kind>. An unknown <kind> ⇒
+      # SWITCH_FAILED:<kind> Status notify and the device STAYS on the
+      # current active transport (no state change). Switching to the
+      # already-active transport is a no-op that acks with TRANSPORT:<kind>
+      # directly (no SWITCHING). Otherwise the device emits SWITCHING:<kind>,
+      # brings the new link up (see §2.3 of feature.md), and on success emits
+      # the existing success tokens — for ble→wifi the CONNECTED:<mode> then
+      # WIFI_READY:<ip> double-notify plus finally TRANSPORT:wifi_*; for
+      # wifi→ble the existing LINK_READY (BLE central connected) plus
+      # TRANSPORT:ble. On failure emits SWITCH_FAILED:<kind> and reverts to
+      # the prior active transport, re-emitting TRANSPORT:<old_kind>.
+      # SWITCH:<kind> is a valid command and resets the inactivity timer,
+      # consistent with every other opcode.
+      #
+      # Exclusivity invariant (NORMATIVE, exclusive-energy-modes — broadens
+      # the switchable-transport inactive-radio policy): the inactive radio
+      # stack is fully torn down on EVERY Wi-Fi bring-up, not only on an
+      # explicit SWITCH:wifi. While any wifi_* transport is active the BLE
+      # stack is deinitialized (no central can connect, no advertising);
+      # while ble is active the HTTP surface is down. A short overlap exists
+      # only while a switch establishes the new link. Consequently a
+      # successful CONNECT:/START_AP/HOTSPOT:/boot-rejoin also ends the BLE
+      # session — the app MUST treat that disconnect as expected, exactly as
+      # for SWITCH:wifi.
       - name: Command
         uuid: a1b2c3d4-1234-5678-9abc-def012345679
         properties: [write]
@@ -78,7 +127,8 @@ services:
       # `:`-separated argument: LINK_READY, PONG, NETWORKS:<csv>,
       # CONNECTED:<mode>, WIFI_READY:<ip>, WIFI_FAILED,
       # LOG_REFUSED_MTU:<negotiated_mtu>, GOING_TO_SLEEP,
-      # TRANSPORT:<kind>, and PREF:<value>.
+      # TRANSPORT:<kind>, PREF:<value>, PHOTO:<id>, PHOTO_FAILED,
+      # and (switchable-transport) SWITCHING:<kind>, SWITCH_FAILED:<kind>.
       #
       # Vocabulary vs. the prior feature:
       #  - RENAMED: IP_READY:<ip> → WIFI_READY:<ip>,
@@ -86,15 +136,39 @@ services:
       #  - NEW (v1): NETWORKS:<csv> (one-shot Wi-Fi scan result).
       #  - NEW (v2): TRANSPORT:<kind> (reply to STATUS),
       #              PREF:<value> (reply/echo for GET_PREF / SET_PREF).
+      #  - NEW (remote-photo): PHOTO:<id> (successful capture),
+      #              PHOTO_FAILED (failed capture, no id).
+      #  - NEW (switchable-transport): SWITCHING:<kind> (switch request ack,
+      #              in-progress), SWITCH_FAILED:<kind> (switch failed;
+      #              device reverts to the prior active transport). See the
+      #              SWITCH:<kind> Command block above and feature.md §2.3.
       #  - UNCHANGED: LINK_READY, PONG, CONNECTED:<mode>, LOG_REFUSED_MTU:<mtu>,
       #               GOING_TO_SLEEP.
       # The app MUST ignore tokens it does not recognise.
       #
+      # PHOTO:<id> (NORMATIVE, remote-photo): emitted exactly once per successful
+      # capture attempt (CAPTURE command or short button press), and ONLY after
+      # the JPEG is durably stored. <id> is a non-negative decimal integer in
+      # 0–999999 with NO zero-padding (e.g. PHOTO:42 ⇄ stored
+      # /photos/photo_000042.jpg). Parse by splitting on the FIRST ":" only.
+      # PHOTO_FAILED (NORMATIVE, remote-photo): emitted exactly once per failed
+      # capture attempt; bare token, no reason argument. Never emit both
+      # PHOTO:<id> and PHOTO_FAILED for the same attempt. When no central is
+      # subscribed to Status, notifications are fire-and-forget (not queued).
+      #
       # TRANSPORT:<kind> (NORMATIVE, v2): reply to STATUS. <kind> ∈ wifi_sta,
-      # wifi_ap, wifi_hotspot, idle. The value ethernet is RESERVED (no PHY
-      # today) and MUST NOT be emitted by v2 firmware. Reusing CONNECTED:<mode>
+      # wifi_ap, wifi_hotspot, ble, idle. `ble` is reported when the BLE Baby
+      # Control service is the active control channel (a subscribed central is
+      # connected); `idle` means no transport is currently established
+      # (initial/transient state). The value ethernet is RESERVED (no PHY
+      # today) and MUST NOT be emitted by firmware. Reusing CONNECTED:<mode>
       # for this query reply is FORBIDDEN — CONNECTED: remains a reactive
-      # success indicator after connect/SoftAP.
+      # success indicator after connect/SoftAP. The TRANSPORT:<kind> token is
+      # ALSO emitted at the end of a successful transport switch (see
+      # feature.md §2.3): after SWITCHING:<kind>, the new active transport is
+      # reported via TRANSPORT:<new_kind> (the same vocabulary), and after a
+      # SWITCH_FAILED:<kind> the device re-emits TRANSPORT:<old_kind> to
+      # signal it reverted to the prior active transport.
       #
       # PREF:<value> (NORMATIVE, v2): reply to GET_PREF / echo for SET_PREF.
       # <value> ∈ rejoin_first | scan_first.
@@ -147,6 +221,14 @@ services:
       # writes are write-without-response-class). Idempotent semantics:
       # START while streaming = no-op (no cursor reset, log INFO);
       # STOP while idle = no-op (log INFO).
+      # Log Control `START`/`STOP` and the Log Stream notify characteristic are
+      # BLE-ONLY on the control side. HTTP log access is a POLLED `GET /logs`
+      # endpoint (see feature.md §2.4) with NO HTTP parity for Log Control — the
+      # app PULLS `LogsPage` pages of `LogStreamEvent` (same JSON as these
+      # notifies, minus the trailing `\n`) via plain `fetch` while on Wi-Fi,
+      # and the snapshot source is the SAME BLE log ring buffer this stream
+      # reads (a poll MAY run concurrently with an active BLE Log Stream;
+      # synchronization owned by the device).
       - name: Log Control
         uuid: a1b2c3d4-1234-5678-9abc-def01234567b
         properties: [write, write-without-response]

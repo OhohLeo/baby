@@ -35,6 +35,21 @@ export type HttpRequestOptions = {
   onSettled?: () => void;
 };
 
+/**
+ * Transport-level failures that are worth another attempt.
+ *
+ * The web spec says `fetch` rejects with a `TypeError` on a network error, and
+ * that is what the browser does — but React Native on Android rejects with a
+ * PLAIN `Error` carrying the Java cause, e.g.
+ *   `fetch failed: java.net.ConnectException: Failed to connect to /192.168.4.1:80`
+ *
+ * Matching only `TypeError` therefore made `withHttpRetries` give up after a
+ * single attempt on the exact case it exists for — a device that is not
+ * reachable *yet* — which silently disabled every retry budget on device.
+ */
+const RETRYABLE_NETWORK_ERROR =
+  /network request failed|failed to connect|connectexception|sockettimeout|unreachable|econnrefused|econnreset|etimedout|fetch failed/i;
+
 function isRetryableError(err: unknown): boolean {
   if (err instanceof HttpTimeoutError) {
     return true;
@@ -45,6 +60,9 @@ function isRetryableError(err: unknown): boolean {
   }
   if (typeof DOMException !== 'undefined' && err instanceof DOMException) {
     return err.name === 'AbortError';
+  }
+  if (err instanceof Error && RETRYABLE_NETWORK_ERROR.test(err.message)) {
+    return true;
   }
   return false;
 }

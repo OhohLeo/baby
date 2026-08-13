@@ -59,15 +59,17 @@ async def test_idle_timeout_emits_going_to_sleep(real_ble_device, status_collect
             # Send one PING to confirm the link + reset the inactivity timer
             # to a known point before the silence.
             await client.write_gatt_char(CHAR_COMMAND, PAYLOAD_PING)
-            pong = await status_collector.wait_for_next()
+            pong = await status_collector.wait_for_token((PAYLOAD_PONG,))
             assert pong == PAYLOAD_PONG, (
                 f"Expected '{PAYLOAD_PONG}' after PING, got '{pong}'"
             )
 
             # Silence: stop writing anything and wait for GOING_TO_SLEEP.
-            notice = await asyncio.wait_for(
-                status_collector.wait_for_next(timeout=_IDLE_TIMEOUT_WAIT_S),
-                timeout=_IDLE_TIMEOUT_WAIT_S,
+            # (No outer asyncio.wait_for: an identical outer deadline used to
+            # cancel the inner wait at the same instant it would fail, turning
+            # the meaningful timeout message into a bare CancelledError.)
+            notice = await status_collector.wait_for_token(
+                (PAYLOAD_GOING_TO_SLEEP,), timeout=_IDLE_TIMEOUT_WAIT_S
             )
             assert notice == PAYLOAD_GOING_TO_SLEEP, (
                 f"Expected '{PAYLOAD_GOING_TO_SLEEP}' after idle window, "

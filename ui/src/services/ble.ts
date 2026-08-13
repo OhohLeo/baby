@@ -13,6 +13,7 @@ import type {
   BluetoothRemoteGATTServer,
 } from '@/types/web-bluetooth';
 import { LogLineReassembler } from '@/types/log-line';
+import { parsePhotoToken } from '@/utils/photos';
 
 let manager: BleManager | null = null;
 
@@ -21,7 +22,7 @@ let manager: BleManager | null = null;
  * notifications are actually enabled (CCCD written). Callers that write a
  * command expecting a Status reply (e.g. SCAN_WIFI → NETWORKS:) MUST await
  * `ready` before the write, otherwise the notify can race past an unsubscribed
- * CCCD — which is exactly what stuck WifiSetup on "Scanning…".
+ * CCCD — which is exactly what stuck the manual Wi-Fi form on "Scanning…".
  */
 export type StatusSubscription = {
   remove: () => void;
@@ -283,10 +284,30 @@ export function subscribeStatusTokens(
       onToken(payload);
       return;
     }
-    // v2 query replies — forwarded so session + Settings can update transport/pref.
+    // v2 query reply — forwarded so the session can update the transport.
+    if (payload.startsWith(`${BLE_PAYLOAD_TOKENS.TRANSPORT}:`)) {
+      onToken(payload);
+      return;
+    }
+    // Energy-mode switch progress (exclusive-energy-modes) — forwarded so the
+    // session can mirror `energySwitch` state (blink / failure surface). This
+    // allowlist exists ONCE: the Web Bluetooth arm shares it via
+    // `subscribeStatus` → `subscribeStatusWeb`, so both platforms get these.
+    // NOTE: SWITCH_FAILED is checked before SWITCHING would not matter — the
+    // prefixes are disjoint — but keep them together for readability.
     if (
-      payload.startsWith(`${BLE_PAYLOAD_TOKENS.TRANSPORT}:`) ||
-      payload.startsWith(`${BLE_PAYLOAD_TOKENS.PREF}:`)
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.SWITCHING}:`) ||
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.SWITCH_FAILED}:`)
+    ) {
+      onToken(payload);
+      return;
+    }
+    // Photo capture tokens — forwarded so the always-mounted session can
+    // persist the latest id and push a Notification Center entry, and so
+    // capture traffic counts toward `linkProven`.
+    if (
+      payload === BLE_PAYLOAD_TOKENS.PHOTO_FAILED ||
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.PHOTO}:`)
     ) {
       onToken(payload);
     }
@@ -296,16 +317,6 @@ export function subscribeStatusTokens(
 /** Non-mutating STATUS query; device replies with `TRANSPORT:<kind>`. */
 export async function queryStatus(deviceId: string): Promise<void> {
   await sendCommand(deviceId, BLE_COMMANDS.STATUS);
-}
-
-/** Read NVS provisioning_strategy; device replies with `PREF:<value>`. */
-export async function getPref(deviceId: string): Promise<void> {
-  await sendCommand(deviceId, BLE_COMMANDS.GET_PREF);
-}
-
-/** Write NVS provisioning_strategy; device echoes `PREF:<value>` on success. */
-export async function setPref(deviceId: string, value: string): Promise<void> {
-  await sendCommand(deviceId, BLE_COMMANDS.SET_PREF(value));
 }
 
 // ---------------------------------------------------------------------------
@@ -340,6 +351,47 @@ export async function startAccessPoint(deviceId: string): Promise<void> {
   await sendCommand(deviceId, BLE_COMMANDS.START_AP);
 }
 
+/** Capture one photo now; result arrives as `PHOTO:<id>` or `PHOTO_FAILED`. */
+export async function capturePhoto(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.CAPTURE);
+}
+
+/**
+ * Request an active-transport switch (`SWITCH:<kind>`, exclusive-energy-modes).
+ * Progress arrives on Status: `SWITCHING:<kind>`, then `TRANSPORT:<kind>` on
+ * success (after which, for `'wifi'`, the device fully tears BLE down — the
+ * central disconnect is EXPECTED) or `SWITCH_FAILED:<kind>` on failure.
+ */
+export async function switchTransport(deviceId: string, kind: 'ble' | 'wifi'): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.SWITCH(kind));
+}
+
+export interface PhotoEventHandlers {
+  onPhoto: (id: number) => void;
+  onFailed: () => void;
+}
+
+/**
+ * Subscribe to photo Status tokens. Await `ready` before writing `CAPTURE`
+ * (same CCCD race as `SCAN_WIFI` → `NETWORKS:`).
+ */
+export function subscribePhotoEvents(
+  deviceId: string,
+  handlers: PhotoEventHandlers,
+): StatusSubscription {
+  return subscribeStatus(deviceId, (payload) => {
+    const event = parsePhotoToken(payload);
+    if (event === null) {
+      return;
+    }
+    if (event.kind === 'photo') {
+      handlers.onPhoto(event.id);
+      return;
+    }
+    handlers.onFailed();
+  });
+}
+
 /**
  * Handlers for {@link subscribeWifiProvisioning}. `onNetworks([])` means zero
  * networks were found (the literal `NETWORKS:` tail); `onReady(ip)` carries
@@ -362,7 +414,7 @@ export interface WifiProvisioningHandlers {
  *
  * Returns a {@link StatusSubscription}; await `ready` before writing commands
  * that expect a Status reply. `remove()` reverses this subscriber only (web
- * Status CCCD is shared/refcounted across session + WifiSetup).
+ * Status CCCD is shared/refcounted across session + the manual Wi-Fi form).
  */
 export function subscribeWifiProvisioning(
   deviceId: string,
@@ -616,7 +668,7 @@ async function resolveWebEntry(deviceId: string): Promise<WebDeviceEntry> {
  * The shared Status CCCD fanout must be invalidated here too: its
  * `characteristic` object dies with the link, but the Map entry (and an
  * already-resolved `ready`) used to survive. Re-pair then awaited that stale
- * `ready`, wrote SCAN_WIFI, and never heard NETWORKS: — WifiSetup stuck on
+ * `ready`, wrote SCAN_WIFI, and never heard NETWORKS: — the manual Wi-Fi form stuck on
  * "Scanning…" while firmware still logged the notify.
  */
 function hookDisconnect(entry: WebDeviceEntry): void {
@@ -1035,7 +1087,7 @@ function subscribeNotificationWeb(
 }
 
 /**
- * Per-device Status CCCD fanout. `useDeviceBleSession` and `WifiSetup` both
+ * Per-device Status CCCD fanout. `useDeviceBleSession` and `WifiManualForm` both
  * subscribe to Status; a naive per-subscriber `stopNotifications()` would
  * mute NETWORKS:/WIFI_READY: for the other listener (firmware logs showed
  * subscribe→notify→unsubscribe while the UI stayed on "Scanning…").

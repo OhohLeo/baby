@@ -1,4 +1,27 @@
-import { Device, Transport, ConnectionState } from '@/types/device';
+import { Device, EnergyMode, Transport, ConnectionState } from '@/types/device';
+
+/**
+ * Resolved energy mode with the migration default applied (Wi-Fi-added ⇒
+ * High, BLE-added ⇒ Low). `normalizeDevice` always populates `energyMode`,
+ * but the field stays optional in the type — every predicate goes through
+ * this single helper instead of re-deriving the default.
+ */
+export function energyModeOf(device: Pick<Device, 'energyMode' | 'transport'>): EnergyMode {
+  return device.energyMode ?? (device.transport === 'wifi' ? 'high' : 'low');
+}
+
+/**
+ * Is any link to the device alive right now?
+ *
+ * Deliberately an OR across both radios rather than the mode-keyed channel:
+ * switching mode has to stay offered whenever ANY link is up, since a stale
+ * mode is exactly what the user would be trying to correct. Shared by the
+ * energy picker's edit gate and the Settings connection-details section so the
+ * control and the readout can never disagree about being connected.
+ */
+export function isDeviceReachable(device: Pick<Device, 'ip' | 'wifiState' | 'btState'>): boolean {
+  return device.btState === 'connected' || (device.ip != null && device.wifiState === 'connected');
+}
 
 export function formatRssi(rssi?: number | string): string {
   if (rssi === undefined || rssi === null || rssi === '') {
@@ -46,13 +69,28 @@ export function normalizeDevice(
     btState,
     wifiState,
     paired: raw.paired ?? false,
-    // v2 transport / boot policy — must survive updateDevice → normalizeDevice
-    // or Settings gating and the strategy picker snap back to defaults.
+    // v2 transport — must survive updateDevice → normalizeDevice or the
+    // connection-details section and the SoftAP join lose track of the link.
     currentTransport: raw.currentTransport,
-    provisioningStrategy: raw.provisioningStrategy,
+    // Exclusive energy mode — the migration default lives HERE so it covers
+    // storage load, addDevice and every updateDevice in one place: Wi-Fi-added
+    // devices are High from the start; BLE-added devices start Low.
+    energyMode: energyModeOf(raw),
+    // Same silent-drop rule as apJoinState below: an unlisted field vanishes
+    // on the first updateDevice, and a dropped energySwitch would freeze the
+    // switching blink / failure dialog logic with no error anywhere.
+    energySwitch: raw.energySwitch,
+    // Same rule, and the reason it is called out again: this function rebuilds
+    // the Device field by field, so an unlisted field is silently DROPPED. Leave
+    // apJoinState out and the entire SoftAP-join UI (spinner, re-join notice,
+    // manual fallback) is invisible with no error anywhere.
+    apJoinState: raw.apJoinState,
     mac: raw.mac,
     btRssi: raw.btRssi ?? (raw.rssi !== undefined ? formatRssi(raw.rssi) : undefined),
     ip: raw.ip,
+    // Same rule once more: drop this and the network row of the
+    // connection-details section empties on the first updateDevice.
+    ssid: raw.ssid,
     httpRetrying: raw.httpRetrying,
   };
 }
@@ -71,7 +109,7 @@ export function createDeviceFromBle(id: string, name: string, mac: string, rssi?
     btRssi: formatRssi(rssi),
     // `ip` is intentionally left undefined here (feature: Smart Wi-Fi
     // configuration over BLE). The real IP is learned from the
-    // `WIFI_READY:<ip>` notification via `WifiSetup.onReady` →
+    // `WIFI_READY:<ip>` notification via `WifiManualForm` →
     // `updateDevice({ ip, ... })`; hardcoding `192.168.4.1` lied for AP
     // devices that obtained a different lease and for Station devices that
     // obtained a router-assigned IP.

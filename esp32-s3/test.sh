@@ -72,7 +72,10 @@ e2e() {
     case "$kind" in
         simulate)
             info "E2E mode: simulate (Wokwi serial only — no hardware required)"
-            pytest_marker=(-m 'not bleak')
+            # `usb_msc` joins `bleak` on the deselect list: USB mass storage has
+            # no Wokwi device model, and its witnesses additionally need a
+            # firmware built with USB_MSC=1.
+            pytest_marker=(-m 'not bleak and not usb_msc')
             ;;
         real)
             info "E2E mode: real (bleak real-hardware witnesses only)"
@@ -82,7 +85,10 @@ e2e() {
                 return 1
             fi
             info "ESP32-S3 detected on $hw_port"
-            pytest_marker=(-m bleak)
+            # The usb_msc witnesses self-skip (with a precise reason) unless the
+            # attached board is running a USB_MSC=1 build, so selecting them here
+            # is safe on a bench flashed with the default firmware.
+            pytest_marker=(-m 'bleak or usb_msc')
             ;;
         both)
             info "E2E mode: both (Wokwi serial + bleak real-hardware witnesses)"
@@ -99,12 +105,23 @@ e2e() {
     pio run -d "$SCRIPT_DIR" -e wokwi
     success "Firmware built"
 
+    # Interpreter override: E2E_PYTHON names the python used for the pytest
+    # suite. Needed because a debug-build CPython (e.g. pyenv X.Y.Z-debug)
+    # makes dbus_fast's native unmarshaller die randomly under bleak's BLE
+    # churn (EOFError mid-suite, cascading failures) — bench-verified: the
+    # same tests are stable on a release-build interpreter.
+    local e2e_python="${E2E_PYTHON:-python3}"
+    if "$e2e_python" -c 'import sys; sys.exit(0 if hasattr(sys, "gettotalrefcount") else 1)' 2>/dev/null; then
+        info "WARNING: $e2e_python is a debug-build CPython — dbus_fast is unstable on it."
+        info "         Set E2E_PYTHON to a release-build python if the suite flakes."
+    fi
+
     info "Installing E2E test dependencies..."
-    pip3 install -q -r "$SCRIPT_DIR/tests/e2e/requirements.txt"
+    "$e2e_python" -m pip install -q -r "$SCRIPT_DIR/tests/e2e/requirements.txt"
     success "Dependencies installed"
 
     info "Running E2E test suite (kind=$kind)..."
-    python3 -m pytest "$SCRIPT_DIR/tests/e2e/" -v --tb=short ${pytest_marker[@]+"${pytest_marker[@]}"}
+    "$e2e_python" -m pytest "$SCRIPT_DIR/tests/e2e/" -v --tb=short ${pytest_marker[@]+"${pytest_marker[@]}"}
     success "E2E tests passed (kind=$kind)"
 }
 

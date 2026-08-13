@@ -1,0 +1,18 @@
+# negotiation.log — BLE logs pairing (implementation phase)
+# Format: domain agents (@esp32/@ui) append `issue:` lines when blocked;
+#         main appends `resolved:` / `implemented:` outcomes.
+# Append-only. Negotiation state lives in frontmatter, not here.
+implemented: feat(ble): pin MTU 512 + log control/stream chars
+implemented: feat(ble): decode log control opcodes idempotent
+implemented: feat(ble): refuse streaming below MTU 256
+implemented: feat(logger): add BLE log sink ring buffer
+implemented: feat(ble): add log_ble_stream task notify per line
+implemented: feat(ble): teardown streaming on disconnect
+implemented: test(ble): unit test log control opcodes+mtu
+tested: final gate — pio run realhw/wokwi/realhw_ov3660=PASS, pio test test_ble_connectivity (realhw,wokwi) compile=PASS, pio check --fail-on-defect=high=PASS
+implemented: ui/commit-1 feat(ble): add Log Control + Stream UUIDs/opcodes (0dcf3ba) — yarn workspace ui run check=PASS
+implemented: ui/commit-2 feat(ble): add pairing + log streaming helpers (1690028) — yarn workspace ui run check=PASS
+implemented: ui/commit-3 feat(ui): add log-line reassembler type (f15b583) — yarn run check=PASS
+implemented: ui/commit-4 feat(ui): add paired flag to Device model (dc67632) — yarn run check=PASS
+implemented: ui/commit-8 feat(i18n): add Logs section strings + a11y keys (cb030e8) — yarn run check=PASS [landed before commits 5/7 so keys exist for the consuming UI; §5 subjects unchanged]
+implemented: ui/commit-5 feat(ui): rewrite ConnectionIcons for paired (22b914a) — yarn run check=PASS

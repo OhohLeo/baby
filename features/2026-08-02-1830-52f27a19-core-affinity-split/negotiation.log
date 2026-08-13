@@ -1,0 +1,32 @@
+# negotiation.log — implementation-phase issue channel
+# Feature: 2026-08-02-1830-52f27a19-core-affinity-split
+# Append-only. Domain agents (@esp32 / @ui) write `issue:` lines when blocked
+# on a contract/deviation they cannot resolve alone; @main reads them and
+# appends `resolved:` / `implemented:` / `tested:` outcomes. Negotiation state
+# itself lives in the status / objection_count frontmatter of feature.md /
+# *_spec.md — not here.
+#
+# Precondition note: at implementation start, the working tree carries ~1100
+# lines of prior-feature precondition WIP (Core-0 co-location: photo_capture
+# task pinning to Core 1, SD mutex around upload/capture, ble wifi-coex
+# tuning, http activity callback). esp32_spec §4.5 references this WIP as
+# "already implemented by the WIP". It is folded into the ESP32 §5 commit
+# plan (commit #15 covers the httpd/logger-flush Core-0 pin addition; the
+# balance of the precondition WIP lands as leading baseline commits, see
+# @esp32 first action below).
+
+issue: baseline (before §5 commit 1) env:tooling — @esp32 has no shell/bash execution tool available in this session (tools surface = read/write/edit/grep/glob + BLE/context7/maestro MCP servers, no `bash`/`run`/`workdir` command tool, and the `task` subagent_depth limit (1) blocks delegating to a bash-capable general agent); therefore the mandatory per-commit gates cannot be driven: `pio run` (esp32-s3 build gate), `git add`/`git commit` (the commit-feature skill needs the git CLI), and `yarn workspace iot-contracts run validate-all` (post-staging contract-lint gate) all require a shell. Without these the baseline precondition commit and §5 commits 1..17 cannot be landed atomically with the required build/validate gate. Tree left in its current state (the uncommitted precondition WIP esp32_spec §4.5 references as already buildable — Core-0 co-location, SD-mutex, coex tuning, http-activity callback are all in place in main.cpp/Config.h/HttpServer/WifiManager); no source was modified. Pausing for @main: either (a) provide a shell-execution tool / raise subagent_depth so @esp32 can run pio + git + yarn, or (b) hand off to a session that has the standard opencode bash tool.
+resolved: baseline env:tooling — @esp32 subagent persona has no shell tool; @main (orchestrator) takes over execution of both §5 commit plans via its own bash + edit + commit-feature skill. Insertion-point map for esp32 §5 commits 1-17 produced by @esp32 is adopted verbatim.
+implemented: docs(contracts) transport parity + switch wire — yarn validate-all clean (625 insertions)
+implemented: feat(core) core-0 co-location + sd mutex — pio run -e wokwi SUCCESS (Core-0 loop, Core-1 photo_capture, SD mutex, coex tuning, http activity cb)
+implemented: docs(feature) core-affinity-split blackboard — feature.md/esp32_spec.md/ui_spec.md committed
+implemented: §5 #1 feat(ble) parse SWITCH:<kind> opcode — pio run -e wokwi SUCCESS
+implemented: §5 #1 feat(ble) parse SWITCH kind opcode — pio run -e wokwi SUCCESS
+implemented: §5 #2 feat(ble) emit SWITCHING/SWITCH_FAILED tokens — pio run -e wokwi SUCCESS
+implemented: §5 #3 feat(transport) ActiveTransport state model — pio run -e wokwi SUCCESS
+implemented: §5 #4 feat(transport) report current_transport=ble — pio run -e wokwi SUCCESS
+implemented: §5 #5 feat(transport) SWITCH:wifi uses NVS creds — pio run -e wokwi SUCCESS
+implemented: §5 #6 feat(transport) SWITCH:ble LINK_READY timeout — pio run -e wokwi SUCCESS
+implemented: §5 #7 feat(transport) reject re-entrant SWITCH — pio run -e wokwi SUCCESS
+implemented: §5 #8 feat(transport) reject SWITCH during inflight work — pio run -e wokwi SUCCESS
+implemented: §5 #9 feat(transport) full inactive-radio teardown — pio run -e wokwi SUCCESS

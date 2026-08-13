@@ -49,8 +49,11 @@ async def test_ping_pong_round_trip(real_ble_device, status_collector):
         # Send the PING probe.
         await client.write_gatt_char(CHAR_COMMAND, PAYLOAD_PING)
 
-        # Wait for the PONG notification.
-        pong = await status_collector.wait_for_next()
+        # Wait for the PONG notification. The first command of a session also
+        # triggers the Idle→BleActive promotion notify (`TRANSPORT:ble`,
+        # exclusive-energy-modes) — per the Status contract, tokens other
+        # than the awaited reply are ignored.
+        pong = await status_collector.wait_for_token((PAYLOAD_PONG,))
         assert pong == PAYLOAD_PONG, f"Expected '{PAYLOAD_PONG}', got '{pong}'"
 
         await client.stop_notify(CHAR_STATUS)

@@ -1,21 +1,80 @@
 #include "Storage.h"
-#include "Config.h"
-#include "Logger.h"
 
 #include <Arduino.h>
 #include <SD_MMC.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+
 #include <array>
 #include <cstring>
+
+#include "Config.h"
+#include "Logger.h"
+
+namespace {
+bool s_mounted = false;
+// Written from loopTask (usbMsc::update) and read from the Core-1 capture task
+// and the logger flush task, so it must not be cached in a register.
+volatile bool s_suspended = false;
+SemaphoreHandle_t s_sdMutex = nullptr;
+}  // namespace
+
+// Must run from setup() before the Core-1 capture task starts: creating the
+// mutex lazily from two cores would race. Recursive because the capture path
+// takes the lock and then re-enters via ensureMounted/saveFile.
+void storage::initSdLock() {
+    if (s_sdMutex != nullptr) {
+        return;
+    }
+    s_sdMutex = xSemaphoreCreateRecursiveMutex();
+    if (s_sdMutex == nullptr) {
+        Serial.println("{\"level\":60,\"tag\":\"STRG\",\"msg\":\"SD mutex alloc failed\"}");
+    }
+}
+
+auto storage::lockSd() -> bool {
+    if (s_sdMutex == nullptr) {
+        // No mutex (alloc failed, or initSdLock() not reached yet on the
+        // single-threaded setup path) — there is nothing to contend with.
+        return true;
+    }
+    if (xSemaphoreTakeRecursive(s_sdMutex, pdMS_TO_TICKS(cfg::SD_LOCK_TIMEOUT_MS)) == pdTRUE) {
+        return true;
+    }
+    // Never wait unbounded: one wedged SD op (card pulled mid-write, bad card)
+    // would otherwise deadlock every other consumer — HTTP handlers, the
+    // logger flush and the Core-1 capture task — permanently.
+    LOG_ERROR(TAG_STRG, "SD bus lock timed out after %lu ms (core=%d)",
+              static_cast<unsigned long>(cfg::SD_LOCK_TIMEOUT_MS),
+              static_cast<int>(xPortGetCoreID()));
+    return false;
+}
+
+void storage::unlockSd() {
+    if (s_sdMutex != nullptr) {
+        xSemaphoreGiveRecursive(s_sdMutex);
+    }
+}
 
 // cppcheck-suppress unusedFunction
 auto storage::initStorage() -> bool {
     // 1-bit SD_MMC on the board's dedicated SD pins. setPins() must precede
     // begin(); the 4th arg (1-bit mode) keeps us off pins the camera uses.
-    SD_MMC.setPins(cfg::SdMmcPins::SD_MMC_CLK, cfg::SdMmcPins::SD_MMC_CMD, cfg::SdMmcPins::SD_MMC_D0);
+    if (s_suspended) {
+        LOG_WARNING(TAG_STRG, "SD init refused — card suspended (another owner holds it)");
+        return false;
+    }
+    SdLock guard;
+    if (!guard.held()) {
+        return false;
+    }
+    SD_MMC.setPins(cfg::SdMmcPins::SD_MMC_CLK, cfg::SdMmcPins::SD_MMC_CMD,
+                   cfg::SdMmcPins::SD_MMC_D0);
     for (uint8_t attempt = 1; attempt <= cfg::SD_INIT_RETRY_COUNT; ++attempt) {
         LOG_INFO(TAG_STRG, "SD init attempt %u/%u", attempt, cfg::SD_INIT_RETRY_COUNT);
         if (SD_MMC.begin("/sdcard", true)) {
             LOG_INFO(TAG_STRG, "SD card initialized (SD_MMC 1-bit mode)");
+            s_mounted = true;
             return true;
         }
         LOG_WARNING(TAG_STRG, "SD init attempt %u failed", attempt);
@@ -23,15 +82,66 @@ auto storage::initStorage() -> bool {
             delay(cfg::SD_INIT_RETRY_DELAY_MS);
         }
     }
-    LOG_ERROR(TAG_STRG, "SD card initialization failed after %u attempts", cfg::SD_INIT_RETRY_COUNT);
+    LOG_ERROR(TAG_STRG, "SD card initialization failed after %u attempts",
+              cfg::SD_INIT_RETRY_COUNT);
+    s_mounted = false;
     return false;
 }
+
+auto storage::ensureMounted() -> bool {
+    if (s_suspended) {
+        return false;
+    }
+    if (s_mounted) {
+        return true;
+    }
+    return initStorage();
+}
+
+auto storage::isMounted() -> bool { return s_mounted; }
+
+// cppcheck-suppress unusedFunction
+auto storage::unmount() -> bool {
+    SdLock guard;
+    if (!guard.held()) {
+        LOG_ERROR(TAG_STRG, "unmount: SD bus busy, card left mounted");
+        return false;
+    }
+    if (!s_mounted) {
+        return true;  // idempotent: nothing to tear down
+    }
+    // Drops the VFS mountpoint AND deinits the SDMMC host, so a subsequent
+    // sdmmc_host_init() by another owner starts from a clean slot.
+    SD_MMC.end();
+    s_mounted = false;
+    LOG_INFO(TAG_STRG, "SD card unmounted (VFS released)");
+    return true;
+}
+
+// cppcheck-suppress unusedFunction
+void storage::setSuspended(bool suspended) {
+    if (s_suspended == suspended) {
+        return;
+    }
+    s_suspended = suspended;
+    LOG_INFO(TAG_STRG, "SD access %s", suspended ? "suspended" : "resumed");
+}
+
+// cppcheck-suppress unusedFunction
+auto storage::isSuspended() -> bool { return s_suspended; }
 
 // Ensure a single-level directory exists. SD.open(..., FILE_WRITE) does not
 // create missing parent directories, so a write to "/photos/foo.jpg" fails
 // unless "/photos" already exists.
 auto storage::ensureDir(const char* dir) -> bool {
     if (!dir || dir[0] == '\0') {
+        return false;
+    }
+    if (s_suspended) {
+        return false;
+    }
+    SdLock guard;
+    if (!guard.held()) {
         return false;
     }
     if (SD_MMC.exists(dir)) {
@@ -70,15 +180,32 @@ auto storage::saveFile(const char* path, const uint8_t* buf, size_t len) -> bool
         return false;
     }
     if (len > cfg::MAX_JPEG_SIZE) {
-        LOG_ERROR(TAG_STRG, "saveFile: buffer exceeds MAX_JPEG_SIZE (%zu > %zu)", len, cfg::MAX_JPEG_SIZE);
+        LOG_ERROR(TAG_STRG, "saveFile: buffer exceeds MAX_JPEG_SIZE (%zu > %zu)", len,
+                  cfg::MAX_JPEG_SIZE);
+        return false;
+    }
+    // Refuse rather than write behind the back of whoever holds the card now
+    // (USB MSC drives it at the raw-sector level while suspended).
+    if (s_suspended) {
+        LOG_WARNING(TAG_STRG, "saveFile: SD suspended, dropping '%s'", path);
         return false;
     }
 
+    SdLock guard;
+    if (!guard.held()) {
+        LOG_ERROR(TAG_STRG, "saveFile: SD bus busy, dropping '%s'", path);
+        return false;
+    }
     ensureParentDir(path);
 
     File file = SD_MMC.open(path, FILE_WRITE);
     if (!file) {
         LOG_ERROR(TAG_STRG, "saveFile: cannot open '%s' for writing", path);
+        // A card that was mounted but can no longer be opened is gone (pulled
+        // mid-session / gone bad). Drop the mount latch so the next
+        // ensureMounted() actually re-runs initStorage() instead of trusting a
+        // stale `true` for the rest of the awake session.
+        s_mounted = false;
         return false;
     }
 

@@ -11,6 +11,13 @@ namespace bleConnectivity {
 void init();
 void startAdvertising();
 void stopAdvertising();
+// Full teardown for R2 #1 inactive-radio full teardown (esp32_spec §4.3):
+// after a successful ble→wifi switch, stop advertising, gracefully disconnect
+// any connected central, stop log streaming, release the NimBLE controller
+// + host, and flip s_initialized=false so a subsequent init() rebuilds the
+// GATT server on a wifi→ble switch. The caller has already emitted
+// TRANSPORT:wifi_* (no Status notify here). Safe to call from loop() only.
+void teardown();
 
 // True while the advertiser is running. Lets callers implement "start it if it
 // isn't already" without re-entering startAdvertising(), whose payload setup is
@@ -26,11 +33,34 @@ void notifyWifiReady(const String& ip);
 void notifyNetworks(const String& csv);
 // TRANSPORT:<kind> — reply to STATUS (non-mutating).
 void notifyTransport(const String& kind);
+// SWITCHING:<kind> — emitted on the Status characteristic when a
+// SWITCH:<kind> request is accepted and the new transport is being brought
+// up. Kind is the switch target ("ble" | "wifi"). feature.md §2.3 step 3.
+void notifySwitching(const String& kind);
+// SWITCH_FAILED:<kind> — emitted when a switch cannot complete (unknown kind,
+// LINK_READY timeout, NVS-creds-missing, in-flight work rejection, etc.); the
+// device reverts to the prior active transport and re-emits TRANSPORT:<old>.
+// feature.md §2.3 step 5 / §2.3.1.
+void notifySwitchFailed(const String& kind);
 // PREF:<value> — reply to GET_PREF / echo for SET_PREF.
 void notifyPref(const String& value);
-// After Wi-Fi STA/AP is up: renegotiate any live BLE connection toward the
-// longer interval range in Config.h so ARP/HTTP get RF time alongside GATT.
+// PHOTO:<id> — unpadded decimal identifier after a durable capture.
+void notifyPhoto(uint32_t id);
+// PHOTO_FAILED — capture attempt failed; no identifier exists.
+void notifyPhotoFailed();
+// Emit exactly one capture outcome (`PHOTO:<id>` or `PHOTO_FAILED`), and only
+// when a central has the Status CCCD enabled. Callers on the Core-1 photo task
+// MUST use this rather than the isStatusSubscribed() + notifyPhoto*() pair:
+// the check and the notify run under one teardown gate, closing the window
+// where Core 0 frees the characteristics between the two calls.
+void notifyPhotoResult(bool ok, uint32_t id);
+// True while a central has the Status CCCD enabled (notifications/indications).
+bool isStatusSubscribed();
+// After Wi-Fi STA/AP is connecting or up: renegotiate toward
+// BLE_WIFI_COEX_* (100–200 ms, latency 4) so ARP/HTTP get RF time alongside GATT.
 void onWifiUp();
+// When Wi-Fi drops while a central remains: same intervals, latency 0 (snappier).
+void onWifiDown();
 // Byte budget for ONE notification: `clamp(negotiatedMTU, 23u, 512u) - 3`.
 // The negotiated MTU is the cached value maintained by
 // `bleLogStreaming::onNegotiatedMtu` (fed from onConnect / onMTUChange). The
@@ -70,6 +100,6 @@ bool isPingPayload(const std::string& value);
 // TU only wires the characteristics and their callbacks to it. Callers and
 // tests include BleLogStreaming.h and use `bleLogStreaming::*` directly.
 
-}
+}  // namespace bleConnectivity
 
 #endif

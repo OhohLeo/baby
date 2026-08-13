@@ -1,14 +1,17 @@
 import {
   applyBleV2StatusToken,
   autoRescanDelayMs,
+  canProvisionWifi,
   clearedProvisionedState,
   connectedDeviceUpdate,
-  deviceNeedsWifiProvisioning,
+  energyModeHighUpdate,
+  energySwitchFailedUpdate,
+  softApLostUpdate,
   statusSyncUpdate,
   wifiReachabilityErrorUpdate,
   WIFI_AUTO_RESCAN_MAX,
 } from '@/utils/wifi-provisioning';
-import type { Device } from '@/types/device';
+import { makeDevice } from '@/__tests__/test-support';
 
 describe('wifi-provisioning helpers', () => {
   it('connectedDeviceUpdate paints STA green with IP + transport (WIFI_READY)', () => {
@@ -37,7 +40,7 @@ describe('wifi-provisioning helpers', () => {
     });
   });
 
-  it('clearedProvisionedState drops association paint so WifiSetup stays mounted', () => {
+  it('clearedProvisionedState drops association paint after a failed association', () => {
     expect(clearedProvisionedState()).toEqual({
       ip: undefined,
       wifiState: 'disconnected',
@@ -53,14 +56,40 @@ describe('wifi-provisioning helpers', () => {
     });
   });
 
+  it('softApLostUpdate moves the device back to BLE — which IS Low energy', () => {
+    // exclusive-energy-modes: `energyMode: 'low'` rides along so every caller
+    // (fallback edge, completed Low switch) flips the mode in the same patch
+    // that drops the Wi-Fi paint. The `energySwitch` marker is deliberately
+    // NOT included — callers decide (failure surfaced vs. switch completed).
+    expect(softApLostUpdate()).toEqual({
+      ip: undefined,
+      wifiState: 'disconnected',
+      currentTransport: 'ble',
+      httpRetrying: false,
+      apJoinState: undefined,
+      energyMode: 'low',
+    });
+  });
+
+  it('energyModeHighUpdate encodes "arriving in High implies BLE is gone"', () => {
+    // Exclusivity invariant: one patch flips the mode, resolves any in-flight
+    // switch, and drops the stale BLE-connected paint.
+    expect(energyModeHighUpdate()).toEqual({
+      energyMode: 'high',
+      energySwitch: undefined,
+      btState: 'disconnected',
+      paired: false,
+    });
+  });
+
   it('statusSyncUpdate maps HTTP status onto Device fields (health already passed)', () => {
     expect(
       statusSyncUpdate({
-        provisioning_strategy: 'scan_first',
         current_transport: 'wifi_sta',
+        ssid: 'home-net',
       }),
     ).toEqual({
-      provisioningStrategy: 'scan_first',
+      ssid: 'home-net',
       currentTransport: 'wifi_sta',
       wifiState: 'connected',
     });
@@ -69,60 +98,106 @@ describe('wifi-provisioning helpers', () => {
   it('statusSyncUpdate ignores ethernet_reserved transport', () => {
     expect(
       statusSyncUpdate({
-        provisioning_strategy: 'rejoin_first',
         current_transport: 'ethernet_reserved',
       }),
+    ).toEqual({});
+  });
+
+  it('statusSyncUpdate treats ble as not-on-Wi-Fi', () => {
+    // Regression: the old "anything that is not idle/ethernet_reserved" test
+    // painted wifiState green for a device that had just torn Wi-Fi down.
+    expect(
+      statusSyncUpdate({
+        current_transport: 'ble',
+      }),
     ).toEqual({
-      provisioningStrategy: 'rejoin_first',
+      currentTransport: 'ble',
+      wifiState: 'disconnected',
     });
   });
 
-  it('deviceNeedsWifiProvisioning gates on idle / unknown transport', () => {
-    const base: Device = {
-      id: 'd1',
-      name: 'n',
-      short: 'n',
-      type: 't',
-      icon: 'memory',
-      transport: 'bluetooth',
-      connected: true,
-      btState: 'connected',
-      wifiState: 'disconnected',
-      paired: true,
-    };
-    expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'idle' })).toBe(true);
-    expect(deviceNeedsWifiProvisioning({ ...base, currentTransport: 'wifi_sta' })).toBe(false);
-    expect(deviceNeedsWifiProvisioning(base)).toBe(true);
-    // SoftAP mid-flow: green glyph + IP but transport still idle → keep WifiSetup.
+  it('canProvisionWifi needs a live BLE link and no Wi-Fi transport', () => {
+    // Only ever asked from INSIDE the connection modal, which a failed switch
+    // to High is what opens — so this is a reachability guard, not a trigger.
+    // Merely pairing over Bluetooth still writes no SCAN_WIFI, because nothing
+    // mounts the form until the user has asked for High and it has failed.
+    const paired = makeDevice();
+    expect(canProvisionWifi(paired)).toBe(true);
+    expect(canProvisionWifi({ ...paired, currentTransport: 'idle' })).toBe(true);
+    // `ble` must not lock the form out the way wifi_* does: it means "no Wi-Fi
+    // to speak of", which is exactly when provisioning applies.
+    expect(canProvisionWifi({ ...paired, currentTransport: 'ble' })).toBe(true);
+    // SoftAP mid-flow: green glyph + IP but transport still idle → still ours.
     expect(
-      deviceNeedsWifiProvisioning({
-        ...base,
+      canProvisionWifi({
+        ...paired,
         wifiState: 'connected',
         ip: '192.168.4.1',
         currentTransport: 'idle',
       }),
     ).toBe(true);
-    // Reachability error on STA — setup unmounted.
+
+    // Provisioning is written over BLE, and a device already on Wi-Fi has
+    // nothing left to provision.
+    expect(canProvisionWifi({ ...paired, btState: 'disconnected' })).toBe(false);
+    expect(canProvisionWifi({ ...paired, currentTransport: 'wifi_sta' })).toBe(false);
+    // Reachability error on STA — the form has nothing to offer.
     expect(
-      deviceNeedsWifiProvisioning({
-        ...base,
+      canProvisionWifi({
+        ...paired,
         wifiState: 'error',
         ip: '192.168.1.42',
         currentTransport: 'wifi_sta',
       }),
     ).toBe(false);
+    // High is HTTP-only and already on Wi-Fi by definition — offering
+    // provisioning there is circular, whatever the transport says.
+    expect(canProvisionWifi({ ...paired, energyMode: 'high' })).toBe(false);
+    expect(canProvisionWifi({ ...paired, energyMode: 'high', currentTransport: 'ble' })).toBe(
+      false,
+    );
+  });
+
+  it('energySwitchFailedUpdate records the row that broke', () => {
+    // `step` is what the modal paints its failure marker on, so it is part of
+    // the contract, not a debugging detail.
+    expect(energySwitchFailedUpdate('high', 'verifying')).toEqual({
+      energySwitch: { target: 'high', state: 'failed', step: 'verifying' },
+    });
+    expect(energySwitchFailedUpdate('low', 'requesting')).toEqual({
+      energySwitch: { target: 'low', state: 'failed', step: 'requesting' },
+    });
   });
 
   it('applyBleV2StatusToken maps TRANSPORT without painting wifiState green', () => {
     expect(applyBleV2StatusToken('TRANSPORT:wifi_ap')).toEqual({
       currentTransport: 'wifi_ap',
     });
-    expect(applyBleV2StatusToken('PREF:scan_first')).toEqual({
-      provisioningStrategy: 'scan_first',
-    });
-    expect(applyBleV2StatusToken('PREF:bogus')).toBeNull();
+    // The boot Wi-Fi policy is gone from the app: its token is now just
+    // another unknown one.
+    expect(applyBleV2StatusToken('PREF:scan_first')).toBeNull();
     expect(applyBleV2StatusToken('PONG')).toBeNull();
   });
+
+  it.each([
+    // The device only reports SWITCHING: once it has accepted, so the write
+    // step is behind us — both tokens land on `bringUp`.
+    ['SWITCHING:wifi', { energySwitch: { target: 'high', state: 'switching', step: 'bringUp' } }],
+    ['SWITCHING:ble', { energySwitch: { target: 'low', state: 'switching', step: 'bringUp' } }],
+    // A device-reported failure reaches the modal exactly like an app-side one
+    // — both go through `energySwitchFailedUpdate`.
+    ['SWITCH_FAILED:wifi', { energySwitch: { target: 'high', state: 'failed', step: 'bringUp' } }],
+    ['SWITCH_FAILED:ble', { energySwitch: { target: 'low', state: 'failed', step: 'bringUp' } }],
+  ] as const)('applyBleV2StatusToken maps %s onto energySwitch', (token, expected) => {
+    expect(applyBleV2StatusToken(token)).toEqual(expected);
+  });
+
+  it.each(['SWITCHING:bogus', 'SWITCHING:', 'SWITCH_FAILED:bogus', 'SWITCH_FAILED:'])(
+    'applyBleV2StatusToken drops the unknown-kind switch token %s',
+    (token) => {
+      expect(applyBleV2StatusToken(token)).toBeNull();
+    },
+  );
 
   it('autoRescanDelayMs backs off then caps', () => {
     expect(autoRescanDelayMs(1)).toBe(0);
