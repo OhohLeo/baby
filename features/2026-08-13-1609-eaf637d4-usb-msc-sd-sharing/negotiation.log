@@ -3,3 +3,20 @@
 # Format: [ISO-8601 timestamp] <actor> <action>: <detail>
 #   actor  = esp32 | ui | main | hitl
 #   action = issue | resolved | implemented | tested | e2e_tested | resumed
+
+[2026-08-13T16:09:00Z] main implemented: docs(usb) blackboard contract + esp32_spec (ownership handover design)
+[2026-08-13T16:09:00Z] main implemented: feat(storage) unmount + suspend gate
+[2026-08-13T16:09:00Z] main implemented: feat(logger) TAG_USB module tag
+[2026-08-13T16:09:00Z] main implemented: feat(usb) USBMscManager library
+[2026-08-13T16:09:00Z] main implemented: build USB_MSC=1 env-var toggle
+[2026-08-13T16:09:00Z] main implemented: feat(main) USB MSC wiring + camera gate
+[2026-08-13T16:09:00Z] main implemented: test(usb) unit tests for owner policy + lba
+[2026-08-13T16:09:00Z] esp32 issue: `pre:` extra scripts run before the board manifest merges, so env["CPPDEFINES"] raises KeyError — the board's -DARDUINO_USB_MODE=1 cannot be filtered there
+[2026-08-13T16:09:00Z] main resolved: removal goes through BUILD_UNFLAGS (applied later by the platform builder); USBMscManager.h #errors if it ever fails to apply
+[2026-08-13T16:09:00Z] main tested: `pio run -e wokwi` PASS (-Werror clean); RAM 11.8%, flash 19.1%
+[2026-08-13T16:09:00Z] main tested: `pio run -e realhw` PASS — default build unchanged; RAM 20.5%, flash 35.4%
+[2026-08-13T16:09:00Z] main tested: `USB_MSC=1 pio run -e realhw` PASS; RAM 24.3%, flash 36.3% (+12.4 KB RAM, +28.7 KB flash for TinyUSB MSC)
+[2026-08-13T16:09:00Z] main tested: compile line for USBMscManager.cpp carries -DARDUINO_USB_MODE=0 -DARDUINO_USB_CDC_ON_BOOT=1 -DENABLE_USB_MSC=1, no -DARDUINO_USB_MODE=1 — unflag verified
+[2026-08-13T16:09:00Z] main tested: `pio test -e wokwi -f test_usb_msc --without-uploading --without-testing` PASS (12 tests compiled + linked); on-target execution pending hardware
+[2026-08-13T16:09:00Z] main tested: `./test.sh all` PASS — 0 HIGH defects (16 MEDIUM / 1 LOW all pre-existing in src/main.cpp)
+[2026-08-13T16:09:00Z] main tested: clang-format --dry-run --Werror clean on all touched files
