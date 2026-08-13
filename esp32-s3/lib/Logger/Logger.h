@@ -13,6 +13,7 @@
 #define TAG_HTTP "HTTP"
 #define TAG_MDNS "MDNS"
 #define TAG_RGB "RGB"
+#define TAG_USB "USB"
 
 // Bunyan log levels
 enum class LogLevel : int { TRACE = 10, DEBUG = 20, INFO = 30, WARN = 40, ERROR = 50, FATAL = 60 };
