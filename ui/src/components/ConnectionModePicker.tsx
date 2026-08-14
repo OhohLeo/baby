@@ -1,7 +1,10 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { SegmentedButtons, Text } from 'react-native-paper';
+import type { IconSource } from 'react-native-paper/lib/typescript/components/Icon';
 import type { Device, ConnectionMode } from '@/types/device';
+import ConnectionFlowIcon from './ConnectionFlowIcon';
+import { mapIcon } from '@/constants/icons';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
@@ -29,6 +32,47 @@ const DISPATCH: Record<ConnectionMode, (device: Device, updateDevice: UpdateDevi
   bluetooth: (device, updateDevice) => void switchToBluetooth(device, { updateDevice }),
   wifi_direct: (device, updateDevice) => void switchToWifiDirect(device, { updateDevice }),
   wifi_network: (device, updateDevice) => void switchToWifiNetwork(device, { updateDevice }),
+};
+
+/**
+ * Names the mode a glyph stands for. With the segment labels gone, the caption
+ * built from this is the ONLY place the active mode is spelled out — and it is
+ * not decoration: `SegmentedButtons` reports selection through
+ * `accessibilityState.checked`, which react-native-web drops for its
+ * `role="button"` segments, so without a written statement neither a screen
+ * reader nor a test can tell which mode is live. It follows `shown`, so it
+ * narrates the target while a switch runs.
+ */
+const MODE_LABEL: Record<
+  ConnectionMode,
+  'modeOff' | 'modeBluetooth' | 'modeWifiDirect' | 'modeWifiNetwork'
+> = {
+  off: 'modeOff',
+  bluetooth: 'modeBluetooth',
+  wifi_direct: 'modeWifiDirect',
+  wifi_network: 'modeWifiNetwork',
+};
+
+/**
+ * One glyph per mode. The segments carry NO text label — four of them with the
+ * full mode names do not fit a phone, and the name of the active one is in the
+ * caption below. `accessibilityLabel` still carries the name, so screen readers
+ * and the e2e `getByLabel` selectors are unaffected.
+ *
+ * The two Wi-Fi modes need the composite icon: both are "Wi-Fi", and the only
+ * thing telling them apart is which end joins which.
+ */
+const MODE_ICON: Record<ConnectionMode, IconSource> = {
+  off: mapIcon('sleep'),
+  bluetooth: mapIcon('bluetooth'),
+  // The phone joins the camera's own hotspot — the network IS the camera.
+  wifi_direct: ({ size, color }) => (
+    <ConnectionFlowIcon from="wifi" to="photo_camera" size={size} color={color} />
+  ),
+  // The camera joins the household network and is reachable through it.
+  wifi_network: ({ size, color }) => (
+    <ConnectionFlowIcon from="photo_camera" to="wifi" size={size} color={color} />
+  ),
 };
 
 /**
@@ -98,18 +142,26 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
   const showDirect = hotspotCapable && (!onWifi || mode === 'wifi_direct');
   const showNetwork = !onWifi || mode === 'wifi_network';
 
+  // The accent is the mode's identity, so it is the same checked or not — the
+  // selected segment is already distinguished by its container fill. Tying the
+  // colour to selection instead would make "blue" mean "chosen" rather than
+  // "Bluetooth".
+  const accent = (color: string) => ({ checkedColor: color, uncheckedColor: color });
+
   const buttons = [
     {
       // Always offered while any link is alive: whatever the device is doing,
       // "stop and sleep" is reachable over the radio carrying this very screen.
       value: 'off',
-      label: translate('settings.modeOff'),
+      icon: MODE_ICON.off,
+      ...accent(t.onSurfaceVar),
       disabled: switching || !canEdit,
       accessibilityLabel: translate('settings.modeOff'),
     },
     {
       value: 'bluetooth',
-      label: translate('settings.modeBluetooth'),
+      icon: MODE_ICON.bluetooth,
+      ...accent(t.bluetooth),
       disabled: switching || bluetoothLocked || !canEdit,
       accessibilityLabel: translate('settings.modeBluetooth'),
     },
@@ -117,7 +169,8 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
       ? [
           {
             value: 'wifi_direct',
-            label: translate('settings.modeWifiDirect'),
+            icon: MODE_ICON.wifi_direct,
+            ...accent(t.wifi),
             disabled: switching || !canEdit,
             accessibilityLabel: translate('settings.modeWifiDirect'),
           },
@@ -127,7 +180,8 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
       ? [
           {
             value: 'wifi_network',
-            label: translate('settings.modeWifiNetwork'),
+            icon: MODE_ICON.wifi_network,
+            ...accent(t.wifi),
             disabled: switching || !canEdit,
             accessibilityLabel: translate('settings.modeWifiNetwork'),
           },
@@ -137,10 +191,15 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
 
   return (
     <View style={styles.wrap}>
-      <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
-        {translate('settings.connectionModeHint')}
-      </Text>
+      {/* No standing explanation of the four modes: it was a six-line paragraph
+          above a control the user had already understood, pushing everything
+          below it off the screen. The caption names the live mode; the hints
+          below appear only when an option is missing, which is the one thing
+          the icons genuinely cannot say. */}
       <SegmentedButtons value={shown} onValueChange={onChange} buttons={buttons} />
+      <Text style={[styles.current, { color: t.onSurface }]}>
+        {translate(`settings.${MODE_LABEL[shown]}`)}
+      </Text>
       {bluetoothLocked ? (
         <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
           {translate('settings.modeBluetoothUnavailable')}
@@ -168,6 +227,12 @@ const styles = StyleSheet.create({
   hint: {
     fontSize: 14,
     lineHeight: 20,
+  },
+  current: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '600',
+    textAlign: 'center',
   },
 });
 

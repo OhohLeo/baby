@@ -96,3 +96,30 @@ describe('toNdjson', () => {
     expect(ndjson).toBe(`${FULL_LINE}\n${SHORT_LINE}`);
   });
 });
+
+describe('receivedAt', () => {
+  it('stamps arrival time on parsed AND unparseable lines', () => {
+    // The device's own `time` is uptime since boot, so it cannot say what day
+    // it is. Arrival time is the only real date a line has, and the log page
+    // groups by it — a truncated line still has to land in a group.
+    const before = Date.now();
+    const parsed = parseLogLine(FULL_LINE);
+    const broken = parseLogLine('{"level":30,"tag":"CAM","msg":"capturing fra');
+    const after = Date.now();
+
+    expect(parsed.receivedAt).toBeGreaterThanOrEqual(before);
+    expect(parsed.receivedAt).toBeLessThanOrEqual(after);
+    expect(broken.parsed).toBe(false);
+    expect(broken.receivedAt).toBeGreaterThanOrEqual(before);
+    expect(broken.receivedAt).toBeLessThanOrEqual(after);
+  });
+
+  it('is independent of the device uptime it carries', () => {
+    // A device 96 minutes into its session still produces lines received now —
+    // feeding `time` to `new Date()` would date every line to January 1970.
+    const line = parseLogLine(FULL_LINE);
+
+    expect(line.uptimeMs).toBe(123456);
+    expect(line.receivedAt).toBeGreaterThan(1_600_000_000_000);
+  });
+});

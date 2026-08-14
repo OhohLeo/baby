@@ -39,8 +39,9 @@ static constexpr gpio_num_t BUTTON_GPIO = static_cast<gpio_num_t>(cfg::ButtonPin
 //   - PhotoWake      : short-press wake; photo captured, 5 min idle.
 //   - LongPressWindow: long-press wake; 2 min BLE advertising window, anchored
 //                      at the threshold-crossing instant via `s_modeStartMs`.
-// On any non-PING app-level BLE command during LongPressWindow, the device
-// promotes to PhotoWake for the rest of the session (see handleBleCommand).
+// On ANY BLE write during LongPressWindow — PING included — the device
+// promotes to PhotoWake for the rest of the session (see noteBleActivity):
+// the window bounds waiting for someone to connect, and ends when they do.
 enum class ConnectivityMode : uint8_t {
     ColdBoot,
     PhotoWake,
@@ -167,8 +168,8 @@ static SemaphoreHandle_t s_captureDoneSem = nullptr;
 static bool s_loggerFileStarted = false;
 #endif
 
-// Deferred Wi-Fi / scan / pref work. CONNECT / START_AP / HOTSPOT / SCAN_WIFI /
-// SET_PREF must NOT run on the NimBLE host task: its stack is only ~4 KB (see
+// Deferred Wi-Fi / scan work. CONNECT / START_AP / HOTSPOT / SCAN_WIFI must
+// NOT run on the NimBLE host task: its stack is only ~4 KB (see
 // CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE), and `logger::log` alone parks ~1 KB of
 // arrays on the frame. Mirror the ShutdownRequest pattern: GATT onWrite only
 // queues; loop() polls the non-blocking WifiManager FSM.
@@ -177,9 +178,7 @@ enum class PendingWifiOp : uint8_t {
     Connect,
     StartAp,
     Hotspot,
-    ScanWifi,
-    BootRejoin,  // load NVS creds → connect; on fail → ScanWifi
-    BootScan,
+    ScanWifi,    // on request only — the BLE SCAN_WIFI command, nothing else
 };
 static volatile PendingWifiOp s_pendingWifiOp = PendingWifiOp::None;
 static String s_pendingWifiSsid;
@@ -187,36 +186,50 @@ static String s_pendingWifiPassword;
 // In-flight radio work (connect/scan). Kept until poll reaches a terminal state
 // so queueWifiOp rejects overlapping requests and loop() can yield each tick.
 static PendingWifiOp s_activeWifiOp = PendingWifiOp::None;
-static bool s_saveCredsOnSuccess = false;
 static const char* s_bringUpLabel = "STA";
 
 // Pending transport switch (esp32_spec §4.3). Set in handleBleCommand's SWITCH
 // arm (NimBLE host task) and consumed by loop()'s Wi-Fi FSM success/fail paths
 // and processPendingSwitch():
-//   * Wifi — SWITCH:wifi over BLE reuses PendingWifiOp::BootRejoin (loads NVS
-//     STA creds); on success finalizeWifiBringUp→setActiveTransport(WifiSta)
-//     emits TRANSPORT:wifi_sta. On failure (no creds / connect failed)
-//     failActiveWifiOp emits SWITCH_FAILED:wifi and the device stays on BLE.
 //   * BleWaiting — SWITCH:ble over BLE / HTTP sets this; processPendingSwitch
 //     tears Wi-Fi down + re-advertises BLE and polls bleConnectivity::
 //     isLinkReadyEmitted() bounded by BLE_SWITCH_WAIT_LINK_READY_MS. On
 //     LINK_READY → setActiveTransport(BleActive). On timeout →
-//     SWITCH_FAILED:ble + revert to Wi-Fi.
-//   * BleReverting — after a SWITCH:ble timeout, attempts up to 3 STA
-//     rejoins via NVS creds; on success → Wifi; on 3rd failure → SoftAP
-//     (esp32_spec §4.3 emergency recovery).
+//     SWITCH_FAILED:ble + revert to the mode the switch started from.
+//   * BleReverting — after a SWITCH:ble timeout, returns the device to its
+//     origin mode (feature.md: a failed mode change returns the device to the
+//     mode it started in, in the link itself). A STA/HOTSPOT origin is
+//     rejoined from the RAM-only session snapshot below; a SoftAP origin (or
+//     a failed rejoin) raises SoftAP. s_revertStage bounds the ladder; the
+//     terminal failure is an explicit SWITCH_FAILED:ble.
+// (The former Wifi enumerator is gone with SWITCH:wifi: it meant "rejoin the
+// stored network", and nothing is stored — both SWITCH:wifi and POST
+// /transport wifi refuse outright.)
 // The explicit re-entrancy guard is §5 #7; the in-flight-work (capture/upload)
 // rejection is §5 #8; full inactive-radio teardown #9; HTTP POST /transport #12.
 enum class PendingSwitch : uint8_t {
     None,
-    Wifi,
     BleWaiting,
     BleReverting,
 };
 static volatile PendingSwitch s_pendingSwitch = PendingSwitch::None;
 // Sub-state for BleWaiting/BleReverting (read/written from loop() only — Core 0).
 static uint32_t s_switchBleWaitStartMs = 0;
-static uint8_t s_switchBleRevertAttempts = 0;
+
+// RAM-only session memory for revert-on-failure. Never persisted: nothing
+// about a connection survives a power cycle. The snapshot holds the last
+// SUCCESSFUL STA/HOTSPOT join of this power cycle (overwritten on each), so a
+// failed SWITCH:ble can put the link back where it started even though NVS
+// holds nothing.
+static String s_sessionWifiSsid;
+static String s_sessionWifiPassword;
+static wifiManager::WifiMode s_sessionWifiMode = wifiManager::WifiMode::IDLE;
+// The Wi-Fi mode the in-flight SWITCH:ble started from (IDLE when none).
+static wifiManager::WifiMode s_switchOriginMode = wifiManager::WifiMode::IDLE;
+// Bounds the revert ladder: origin rejoin (at most once) → SoftAP recovery
+// (at most once) → terminal SWITCH_FAILED:ble.
+enum class RevertStage : uint8_t { None, OriginRejoin, SoftApRecovery };
+static RevertStage s_revertStage = RevertStage::None;
 
 bool transportSwitchPending() { return s_pendingSwitch != PendingSwitch::None; }
 
@@ -226,10 +239,6 @@ bool transportSwitchPending() { return s_pendingSwitch != PendingSwitch::None; }
 // SWITCHING: is emitted. BLE emits SWITCH_FAILED:<kind>; HTTP responds 409
 // {"error":"CAPTURE_IN_PROGRESS"} / {"error":"UPLOAD_IN_PROGRESS"} (§5 #12).
 bool transportCaptureOrUploadInFlight() { return s_captureInFlight || httpServer::isUploading(); }
-
-// SET_PREF NVS write deferred off the NimBLE host task.
-static volatile bool s_pendingSetPref = false;
-static String s_pendingPrefValue;
 
 // Set from NimBLE onDisconnect; consumed in loop() to tear down Wi-Fi/HTTP/mDNS
 // when the app leaves. Also aborts an in-flight CONNECT that finishes after the
@@ -253,6 +262,20 @@ void noteBleActivity() {
     lastActivityMs = millis();
     if (s_activeTransport == ActiveTransport::Idle) {
         setActiveTransport(ActiveTransport::BleActive, "first BLE activity");
+    }
+    // The advertising window bounds WAITING FOR SOMEONE TO CONNECT, and ends
+    // when they do (feature.md §2). Any write — PING included, which is why
+    // this lives here and not in handleBleCommand (PING short-circuits inside
+    // onWrite and never reaches it) — proves a live session, so the session
+    // graduates to the full connectivity idle timeout. Without this, a
+    // heartbeat-only session kept LongPressWindow's stale s_modeStartMs and
+    // slept INSTANTLY, notice-free, the moment the central dropped.
+    if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
+        s_connectivityMode = ConnectivityMode::PhotoWake;
+        LOG_INFO(TAG_SYS,
+                 "BLE activity during advertising window: "
+                 "promoting to full connectivity mode (idle timeout %lu ms)",
+                 static_cast<unsigned long>(cfg::IDLE_TIMEOUT_MS));
     }
 }
 
@@ -293,7 +316,6 @@ static void cancelPendingWifiWork() {
 }
 
 static void clearDepartedSessionWifiWork() {
-    s_pendingSetPref = false;
     // A switch belonging to the departed session dies with it. Clearing the
     // Wi-Fi op below removes the only thing that could ever have retired
     // s_pendingSwitch (completeConnectSuccess / failActiveWifiOp both require
@@ -301,7 +323,8 @@ static void clearDepartedSessionWifiWork() {
     // at true and make every later SWITCH fail for the rest of the session.
     s_pendingSwitch = PendingSwitch::None;
     s_switchBleWaitStartMs = 0;
-    s_switchBleRevertAttempts = 0;
+    s_revertStage = RevertStage::None;
+    s_switchOriginMode = wifiManager::WifiMode::IDLE;
     // Cancel queued + in-flight connect/scan for the departed session.
     cancelPendingWifiWork();
 }
@@ -414,7 +437,6 @@ static void finishScanNotify(size_t n) {
 
 static void clearActiveWifiOp() {
     s_activeWifiOp = PendingWifiOp::None;
-    s_saveCredsOnSuccess = false;
     s_pendingWifiSsid = "";
     s_pendingWifiPassword = "";
 }
@@ -462,8 +484,8 @@ static void finalizeWifiBringUp(const char* connectedModeLabel) {
     // Exclusivity invariant (exclusive-energy-modes): while ANY Wi-Fi
     // transport is active, BLE is fully torn down — no central can connect,
     // and the command surface is HTTP only. This runs on EVERY successful
-    // bring-up: boot rejoin, BLE CONNECT:, START_AP, HOTSPOT, SWITCH:wifi,
-    // and the BleReverting emergency recovery (teardown() is idempotent, so
+    // bring-up: BLE CONNECT:, START_AP, HOTSPOT, and the BleReverting
+    // revert-to-origin path (teardown() is idempotent, so
     // the uniform call is safe even when a revert already re-inited BLE —
     // the revert lands on Wi-Fi, so BLE goes down with everything else).
     // The mixed model this replaces did not work: with a BLE central
@@ -496,52 +518,38 @@ static void failActiveWifiOp() {
     // shorter advertising range when association/DHCP fails while GATT stays.
     bleConnectivity::onWifiDown();
     rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
-    if (s_pendingSwitch == PendingSwitch::Wifi) {
-        // A SWITCH:wifi bring-up failed (no NVS creds, or STA connect failed).
-        // Per feature.md §2.3 step 5 / §2.3.1 emit SWITCH_FAILED:wifi, stay on
-        // the prior (BLE) transport, and DO NOT run the BootRejoin→BootScan
-        // fallback — provisioning fresh creds is the app's job via CONNECT:.
-        s_pendingSwitch = PendingSwitch::None;
-        clearActiveWifiOp();
-        bleConnectivity::notifySwitchFailed("wifi");
-        LOG_WARNING(TAG_SYS, "switch wifi failed (core=%d, reason=%s)",
-                    static_cast<int>(xPortGetCoreID()), "no NVS creds / connect failed");
-        bleConnectivity::notifyTransport(activeTransportKind());  // re-affirm BLE/Idle
-        return;
-    }
     if (s_pendingSwitch == PendingSwitch::BleReverting) {
-        // A SWITCH:ble timeout revert attempt failed. Per esp32_spec §4.3
-        // retry up to 3 STA rejoins, then fall back to SoftAP emergency
-        // recovery (TRANSPORT:wifi_ap). Each retry runs through the wifi FSM.
-        s_switchBleRevertAttempts++;
         clearActiveWifiOp();
-        if (s_switchBleRevertAttempts < 3 && queueWifiOp(PendingWifiOp::BootRejoin)) {
-            LOG_WARNING(TAG_SYS, "switch ble revert: STA rejoin attempt %u failed — retrying",
-                        static_cast<unsigned>(s_switchBleRevertAttempts));
-            return;
+        if (s_revertStage == RevertStage::OriginRejoin) {
+            // The origin network no longer answers — escalate to the one Wi-Fi
+            // surface the device can raise unaided, still inside the revert.
+            LOG_WARNING(TAG_SYS, "switch ble revert: origin rejoin failed — SoftAP recovery");
+            if (queueWifiOp(PendingWifiOp::StartAp)) {
+                s_revertStage = RevertStage::SoftApRecovery;
+                return;  // stay in BleReverting; the AP bring-up resolves it
+            }
+        } else {
+            LOG_WARNING(TAG_SYS, "switch ble revert: SoftAP recovery failed");
         }
-        // 3 attempts exhausted (or the Wi-Fi queue is wedged) — SoftAP emergency.
+        // Terminal: no transport surface could be raised. Surface the final
+        // failure explicitly for an app observing the Status characteristic
+        // (BLE is advertising again since the BleWaiting entry).
         s_pendingSwitch = PendingSwitch::None;
-        s_switchBleRevertAttempts = 0;
-        LOG_WARNING(TAG_SYS, "switch ble revert: STA rejoins exhausted — SoftAP recovery");
-        if (!queueWifiOp(PendingWifiOp::StartAp)) {
-            // Queue wedged even for SoftAP — the device has no active transport
-            // surface; surface the final failure for an app observing /status.
-            bleConnectivity::notifySwitchFailed("ble");
-        }
+        s_revertStage = RevertStage::None;
+        s_switchOriginMode = wifiManager::WifiMode::IDLE;
+        bleConnectivity::notifySwitchFailed("ble");
         return;
     }
     // Boot rejoin has no central yet — still emit WIFI_FAILED for consistency
     // when a central is (or later becomes) subscribed.
-    if (s_activeWifiOp != PendingWifiOp::BootScan) {
-        bleConnectivity::notifyWifiFailed();
-    }
-    const bool fallbackScan = (s_activeWifiOp == PendingWifiOp::BootRejoin);
+    bleConnectivity::notifyWifiFailed();
+    // NO automatic scan fallback. A failed boot rejoin used to queue a full
+    // Wi-Fi scan on its own, which is the single biggest source of unrequested
+    // radio work: it ran on every wake of a device that had merely drifted out
+    // of range of its AP. Scanning is now on-request only — the app asks with
+    // SCAN_WIFI over BLE when it is actually provisioning, and WIFI_FAILED
+    // above is what tells it the rejoin did not work.
     clearActiveWifiOp();
-    if (fallbackScan) {
-        LOG_WARNING(TAG_SYS, "Boot rejoin failed — falling back to SCAN_WIFI");
-        (void)queueWifiOp(PendingWifiOp::BootScan);
-    }
 }
 
 static void completeConnectSuccess() {
@@ -549,21 +557,28 @@ static void completeConnectSuccess() {
         clearActiveWifiOp();
         return;
     }
-    if (s_saveCredsOnSuccess) {
-        wifiManager::saveCredentials(s_pendingWifiSsid, s_pendingWifiPassword);
+    // Snapshot the credentials of a successful STA/HOTSPOT join before
+    // clearActiveWifiOp() wipes the pending slot. RAM only — this is what a
+    // failed SWITCH:ble reverts to for the rest of this power cycle.
+    {
+        const wifiManager::WifiMode mode = wifiManager::getMode();
+        if ((mode == wifiManager::WifiMode::STA || mode == wifiManager::WifiMode::HOTSPOT) &&
+            s_pendingWifiSsid.length() > 0) {
+            s_sessionWifiSsid = s_pendingWifiSsid;
+            s_sessionWifiPassword = s_pendingWifiPassword;
+            s_sessionWifiMode = mode;
+        }
     }
     finalizeWifiBringUp(s_bringUpLabel);
-    if (s_activeWifiOp == PendingWifiOp::BootRejoin) {
-        LOG_INFO(TAG_SYS, "Auto-reconnect successful");
-    }
     // Clear any switch-induced pending state — finalizeWifiBringUp has already
-    // emitted TRANSPORT:<wifi_*> (setActiveTransport) closing the switch or
-    // the revert. The re-entrancy guard no longer rejects retries.
-    if (s_pendingSwitch == PendingSwitch::Wifi || s_pendingSwitch == PendingSwitch::BleReverting) {
+    // emitted TRANSPORT:<wifi_*> (setActiveTransport) closing the revert. The
+    // re-entrancy guard no longer rejects retries.
+    if (s_pendingSwitch == PendingSwitch::BleReverting) {
         s_pendingSwitch = PendingSwitch::None;
-        s_switchBleRevertAttempts = 0;
         s_switchBleWaitStartMs = 0;
     }
+    s_revertStage = RevertStage::None;
+    s_switchOriginMode = wifiManager::WifiMode::IDLE;
     clearActiveWifiOp();
 }
 
@@ -587,7 +602,6 @@ static bool startQueuedWifiOp() {
             // (assoc alone is not enough — see WIFI_CONNECT timeout under coex).
             bleConnectivity::onWifiUp();
             s_bringUpLabel = "STA";
-            s_saveCredsOnSuccess = true;
             if (!wifiManager::beginConnect(ssid, password, wifiManager::WifiMode::STA)) {
                 failActiveWifiOp();
                 return false;
@@ -599,39 +613,17 @@ static bool startQueuedWifiOp() {
             rgbLed::onWifiProvisioning();
             bleConnectivity::onWifiUp();
             s_bringUpLabel = "HOTSPOT";
-            s_saveCredsOnSuccess = true;
             if (!wifiManager::beginConnect(ssid, password, wifiManager::WifiMode::HOTSPOT)) {
                 failActiveWifiOp();
                 return false;
             }
             return true;
 
-        case PendingWifiOp::BootRejoin: {
-            LOG_INFO(TAG_SYS, "Boot rejoin starting");
-            rgbLed::onWifiProvisioning();
-            String storedSsid;
-            String storedPass;
-            if (!wifiManager::loadCredentials(storedSsid, storedPass)) {
-                failActiveWifiOp();
-                return false;
-            }
-            s_pendingWifiSsid = storedSsid;
-            s_pendingWifiPassword = storedPass;
-            s_bringUpLabel = "STA";
-            s_saveCredsOnSuccess = false;
-            if (!wifiManager::beginConnect(storedSsid, storedPass, wifiManager::WifiMode::STA)) {
-                failActiveWifiOp();
-                return false;
-            }
-            return true;
-        }
-
         case PendingWifiOp::StartAp:
             LOG_INFO(TAG_BLE, "START_AP executing");
             rgbLed::onWifiProvisioning();
             if (wifiManager::startSoftAP()) {
                 s_bringUpLabel = "AP";
-                s_saveCredsOnSuccess = false;
                 completeConnectSuccess();
             } else {
                 failActiveWifiOp();
@@ -639,7 +631,6 @@ static bool startQueuedWifiOp() {
             return false;
 
         case PendingWifiOp::ScanWifi:
-        case PendingWifiOp::BootScan:
             LOG_INFO(TAG_BLE, "SCAN_WIFI starting");
             rgbLed::onWifiProvisioning();
             if (!wifiManager::beginScan()) {
@@ -661,14 +652,13 @@ static bool startQueuedWifiOp() {
 // and polls bleConnectivity::isLinkReadyEmitted() bounded by
 // cfg::BLE_SWITCH_WAIT_LINK_READY_MS (≤ 30 s cap). On LINK_READY →
 // setActiveTransport(BleActive). On timeout → SWITCH_FAILED:ble + transition
-// to BleReverting (failActiveWifiOp retries STA rejoin up to 3 times then
-// falls back to SoftAP emergency recovery).
+// to BleReverting: rejoin the origin STA/HOTSPOT from the RAM session
+// snapshot when there is one, else raise SoftAP; failActiveWifiOp escalates
+// a failed rejoin to SoftAP and ends the ladder with a terminal
+// SWITCH_FAILED:ble.
 static void processPendingSwitch() {
     switch (s_pendingSwitch) {
         case PendingSwitch::None:
-        case PendingSwitch::Wifi:
-            // Wifi-switch is consumed by the Wi-Fi FSM (pollActiveWifiOp +
-            // completeConnectSuccess/failActiveWifiOp); nothing to poll here.
             return;
         case PendingSwitch::BleWaiting: {
             // First-time entry: tear Wi-Fi down + re-advertise BLE, arm timer.
@@ -699,7 +689,8 @@ static void processPendingSwitch() {
                 setActiveTransport(ActiveTransport::BleActive, "SWITCH:ble LINK_READY");
                 s_pendingSwitch = PendingSwitch::None;
                 s_switchBleWaitStartMs = 0;
-                s_switchBleRevertAttempts = 0;
+                s_revertStage = RevertStage::None;
+                s_switchOriginMode = wifiManager::WifiMode::IDLE;
                 LOG_INFO(TAG_SYS, "switch ble SUCCESS (core=%d)",
                          static_cast<int>(xPortGetCoreID()));
                 return;
@@ -710,9 +701,12 @@ static void processPendingSwitch() {
                             static_cast<unsigned long>(cfg::BLE_SWITCH_WAIT_LINK_READY_MS));
                 bleConnectivity::notifySwitchFailed("ble");
                 s_switchBleWaitStartMs = 0;
-                s_switchBleRevertAttempts = 0;
-                // Attempt 1: STA rejoin via NVS creds. Subsequent attempts/bail
-                // handled in failActiveWifiOp; SoftAP emergency on 3rd fail.
+                // Revert to the mode the switch started from (feature.md: a
+                // failed mode change returns the device to the mode it started
+                // in — in the link itself). A STA/HOTSPOT origin is rejoined
+                // from the RAM session snapshot; a SoftAP origin (or a missing
+                // snapshot) raises the AP directly. failActiveWifiOp's
+                // BleReverting arm escalates a failed rejoin to SoftAP.
                 //
                 // BleReverting is only entered if a Wi-Fi op actually STARTED.
                 // Nothing else can clear it — completeConnectSuccess and
@@ -721,10 +715,23 @@ static void processPendingSwitch() {
                 // no-op — so setting it with both queue attempts refused would
                 // strand transportSwitchPending() at true and lock the device
                 // out of every transport until a power cycle.
-                if (queueWifiOp(PendingWifiOp::BootRejoin) || queueWifiOp(PendingWifiOp::StartAp)) {
+                const bool originWasJoin =
+                    (s_switchOriginMode == wifiManager::WifiMode::STA ||
+                     s_switchOriginMode == wifiManager::WifiMode::HOTSPOT) &&
+                    s_sessionWifiSsid.length() > 0;
+                if (originWasJoin &&
+                    queueWifiOp(s_sessionWifiMode == wifiManager::WifiMode::HOTSPOT
+                                    ? PendingWifiOp::Hotspot
+                                    : PendingWifiOp::Connect,
+                                s_sessionWifiSsid, s_sessionWifiPassword)) {
+                    s_revertStage = RevertStage::OriginRejoin;
+                    s_pendingSwitch = PendingSwitch::BleReverting;
+                } else if (queueWifiOp(PendingWifiOp::StartAp)) {
+                    s_revertStage = RevertStage::SoftApRecovery;
                     s_pendingSwitch = PendingSwitch::BleReverting;
                 } else {
                     s_pendingSwitch = PendingSwitch::None;
+                    s_revertStage = RevertStage::None;
                     LOG_ERROR(TAG_SYS,
                               "switch ble revert: Wi-Fi queue refused both rejoin "
                               "and SoftAP — abandoning revert (core=%d)",
@@ -749,8 +756,7 @@ static void pollActiveWifiOp() {
 
     switch (s_activeWifiOp) {
         case PendingWifiOp::Connect:
-        case PendingWifiOp::Hotspot:
-        case PendingWifiOp::BootRejoin: {
+        case PendingWifiOp::Hotspot: {
             const wifiManager::AsyncPoll r = wifiManager::pollConnect();
             if (r == wifiManager::AsyncPoll::InProgress) {
                 return;
@@ -768,8 +774,7 @@ static void pollActiveWifiOp() {
             return;
         }
 
-        case PendingWifiOp::ScanWifi:
-        case PendingWifiOp::BootScan: {
+        case PendingWifiOp::ScanWifi: {
             size_t written = 0;
             const wifiManager::AsyncPoll r =
                 wifiManager::pollScan(s_scanSsids, cfg::WIFI_SCAN_MAX_NETWORKS, &written);
@@ -797,22 +802,11 @@ static void processPendingWifiOp() {
     if (s_activeWifiOp != PendingWifiOp::None) {
         pollActiveWifiOp();
     }
-    // Start a newly queued op in the same tick (e.g. BootRejoin → BootScan
-    // fallback) so we do not wait an extra loop() for the next radio step.
+    // Start a newly queued op in the same tick (e.g. a SWITCH:ble revert
+    // queueing another rejoin) so we do not wait an extra loop() for the next
+    // radio step.
     if (s_activeWifiOp == PendingWifiOp::None) {
         (void)startQueuedWifiOp();
-    }
-}
-
-static void processPendingPref() {
-    if (!s_pendingSetPref) {
-        return;
-    }
-    s_pendingSetPref = false;
-    const String value = s_pendingPrefValue;
-    s_pendingPrefValue = "";
-    if (wifiManager::setProvisioningStrategy(value)) {
-        bleConnectivity::notifyPref(wifiManager::provisioningStrategyString());
     }
 }
 
@@ -938,6 +932,17 @@ static void processSoftApLifetime() {
     if (wifiManager::tickSoftAp() == wifiManager::ApTick::Expired) {
         if (cfg::SLEEP_DISABLED) {
             wifiManager::noteApActivity();
+        } else if (wifiManager::softApStationCount() > 0) {
+            // A JOINED CLIENT IS PRESENCE. A phone associated to the AP but
+            // between HTTP requests (the app backgrounds and its /status poll
+            // stops) must not have its network yanked away and the device
+            // slept out from under it — a connected device never enters deep
+            // sleep on its own (feature.md §2: only the app ends an
+            // established connection). Polled only here, at expiry, so the
+            // driver query costs nothing per-tick. The AP with ZERO stations
+            // still expires exactly as before.
+            wifiManager::noteApActivity();
+            LOG_INFO(TAG_WIFI, "SoftAP idle deadline deferred — station still associated");
         } else {
             armSoftApTeardown("SoftAP idle timeout");
         }
@@ -951,23 +956,10 @@ void handleBleCommand(const String& command) {
                              // where it emits its own flashCommand(). One flash per
                              // write in either path; the "exactly once per write"
                              // §6 assertion holds.
-    // Activity promotion: any command that reaches us means the app did
-    // something app-level. PING is short-circuited inside onWrite at
-    // BleConnectivity.cpp and never reaches this callback, so it cannot
-    // promote — it is a link-level heartbeat (it still defers the idle
-    // timeout via noteBleActivity). If we are inside the long-press
-    // advertising window, switch to full connectivity idle timeout for the
-    // rest of the session so provisioning / commands are not capped at 2 min.
-    if (s_connectivityMode == ConnectivityMode::LongPressWindow) {
-        s_connectivityMode = ConnectivityMode::PhotoWake;
-        LOG_INFO(TAG_SYS,
-                 "App activity during advertising window: "
-                 "promoting to full connectivity mode (idle timeout %lu ms)",
-                 static_cast<unsigned long>(cfg::IDLE_TIMEOUT_MS));
-    }
     // BleConnectivity::onWrite already invoked the ActivityCallback for this
-    // write (every write, not only PING), so lastActivityMs and the
-    // Idle → BleActive promotion are both done by the time we get here.
+    // write (every write, PING included), so lastActivityMs, the
+    // Idle → BleActive promotion AND the LongPressWindow → PhotoWake
+    // promotion (see noteBleActivity) are all done by the time we get here.
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(command);
 
     switch (cmd.type) {
@@ -1016,21 +1008,6 @@ void handleBleCommand(const String& command) {
             // emits `wifi_*|idle` and never `ble` (esp32_spec §4.1 gap).
             LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s", activeTransportKind());
             bleConnectivity::notifyTransport(activeTransportKind());
-            break;
-        }
-
-        case bleCommandParser::CommandType::GET_PREF: {
-            const char* value = wifiManager::provisioningStrategyString();
-            LOG_INFO(TAG_BLE, "GET_PREF → PREF:%s", value);
-            bleConnectivity::notifyPref(value);
-            break;
-        }
-
-        case bleCommandParser::CommandType::SET_PREF: {
-            // Defer NVS write to loop() — Preferences I/O must not run on the
-            // NimBLE host task. Unknown values are rejected there (no PREF: echo).
-            s_pendingPrefValue = cmd.value;
-            s_pendingSetPref = true;
             break;
         }
 
@@ -1091,6 +1068,7 @@ void handleBleCommand(const String& command) {
                 // in processPendingSwitch() (no WiFi ops from the NimBLE host
                 // task). emit SWITCHING:ble and set the pending state.
                 bleConnectivity::notifySwitching("ble");
+                s_switchOriginMode = wifiManager::getMode();  // revert target on timeout
                 s_pendingSwitch = PendingSwitch::BleWaiting;
                 s_switchBleWaitStartMs = 0;  // processPendingSwitch arms it.
                 break;
@@ -1118,18 +1096,15 @@ void handleBleCommand(const String& command) {
                 bleConnectivity::notifySwitchFailed("wifi");
                 break;
             }
-            if (!queueWifiOp(PendingWifiOp::BootRejoin)) {
-                // Wi-Fi queue busy (another op pending/active/async-busy). No
-                // SWITCHING emitted, active transport unchanged.
-                bleConnectivity::notifySwitchFailed("wifi");
-                break;
-            }
-            // Reuse the existing NVS-creds BootRejoin bring-up (wifiManager
-            // loads creds); on missing creds failActiveWifiOp emits
-            // SWITCH_FAILED:wifi (no BootScan fallback — that fallback is
-            // suppressed while a switch is pending).
-            bleConnectivity::notifySwitching("wifi");
-            s_pendingSwitch = PendingSwitch::Wifi;
+            // SWITCH:wifi cannot be honoured any more: it used to mean "rejoin
+            // the stored network", and nothing is stored. Refuse it outright
+            // rather than emitting SWITCHING: and failing a tick later — the
+            // contract's unknown-<kind> branch already establishes
+            // SWITCH_FAILED with no preceding SWITCHING and no state change.
+            // Wi-Fi is reached with CONNECT:<ssid>:<password> instead, which the
+            // app sends after a SCAN_WIFI.
+            LOG_INFO(TAG_BLE, "SWITCH:wifi refused — Wi-Fi needs credentials, send CONNECT:");
+            bleConnectivity::notifySwitchFailed("wifi");
             break;
         }
 
@@ -1176,11 +1151,10 @@ static httpServer::TransportSwitchOutcome handleTransportSwitchRequest(const Str
         // AP up with no central attached — the case A4 created. The normal
         // SWITCH:ble path is actively harmful here: it waits
         // BLE_SWITCH_WAIT_LINK_READY_MS (30 s) for a LINK_READY that no central
-        // can emit, then burns up to 3 × WIFI_CONNECT_TIMEOUT_MS on STA rejoins,
-        // and ends by raising a brand-new SoftAP — i.e. right back where it
-        // started, two minutes later. With a live central the existing path is
-        // correct (linkReadyEmitted is already true from the original CCCD
-        // subscribe, so it completes on the next tick).
+        // can emit, then reverts by raising a brand-new SoftAP — i.e. right
+        // back where it started, half a minute later. With a live central the
+        // existing path is correct (linkReadyEmitted is already true from the
+        // original CCCD subscribe, so it completes on the next tick).
         if (wifiManager::isSoftApActive() && !bleConnectivity::isCentralConnected()) {
             s_pendingApStop = true;  // consumed in loop() behind the grace window:
                                      // stopping HTTP from inside a handler deletes the
@@ -1188,16 +1162,15 @@ static httpServer::TransportSwitchOutcome handleTransportSwitchRequest(const Str
             return httpServer::TransportSwitchOutcome::Switching;
         }
         bleConnectivity::notifySwitching("ble");
+        s_switchOriginMode = wifiManager::getMode();  // revert target on timeout
         s_pendingSwitch = PendingSwitch::BleWaiting;
         s_switchBleWaitStartMs = 0;  // processPendingSwitch arms it
         return httpServer::TransportSwitchOutcome::Switching;
     }
-    if (!queueWifiOp(PendingWifiOp::BootRejoin)) {
-        return httpServer::TransportSwitchOutcome::Failed;
-    }
-    bleConnectivity::notifySwitching("wifi");
-    s_pendingSwitch = PendingSwitch::Wifi;
-    return httpServer::TransportSwitchOutcome::Switching;
+    // Same as the BLE arm above: there is no stored network to return to, and
+    // this surface has no way to carry credentials. Fail the request outright.
+    LOG_INFO(TAG_SYS, "POST /transport wifi refused — Wi-Fi needs credentials, send CONNECT:");
+    return httpServer::TransportSwitchOutcome::Failed;
 }
 
 // Bring the NimBLE stack up and wire its callbacks (setup path).
@@ -1645,6 +1618,12 @@ void simulateDeepSleep() {
 }
 #else
 void enterDeepSleep() {
+    // Arm the wake source HERE, not at the call sites: EXT1 config lives in
+    // ordinary RAM and is wiped by every deep-sleep reset, so a sleep entered
+    // without re-arming leaves the device button-dead until a power cycle.
+    // Folding the arm into the one function that actually sleeps makes that
+    // mistake impossible to reintroduce.
+    configureExt1Wakeup();
     LOG_INFO(TAG_SYS, "Entering deep sleep");
 #if LOG_ENABLE_FILE
     logger::shutdown();
@@ -1667,9 +1646,9 @@ void setup() {
         ext1Wake ? classifyWakePress() : buttonPress::PressPhase::Idle;
     if (wakePhase == buttonPress::PressPhase::Long) {
         // Anchor the advertising window on the threshold-crossing instant,
-        // which is *now* — classifyWakePress() returns the moment the 2 s
+        // which is *now* — classifyWakePress() returns the moment the 3 s
         // threshold is crossed, while the button is still held. Subtracting
-        // the threshold means a 4 s hold still yields a full 120 s window.
+        // the threshold means a 5 s hold still yields a full 120 s window.
         s_modeStartMs = millis() - cfg::BUTTON_LONG_PRESS_MS;
     }
 #endif
@@ -1711,42 +1690,30 @@ void setup() {
     httpServer::setCaptureHandler(handleHttpCaptureRequest);
     httpServer::setSleepHandler(handleHttpSleepRequest);
 
-    // Advertise first so the app can connect over BLE while boot Wi-Fi
-    // rejoin/scan runs non-blocking on loop() (was blocking setup for ≤10s).
+    // Advertise so the app can connect over BLE — the one boot-time surface,
+    // raised UNCONDITIONALLY on every wake (cold boot, long press, short
+    // press). The device must always come up connectable: whatever woke it,
+    // Bluetooth is how the app reaches it.
     bleConnectivity::startAdvertising();
     rgbLed::onBleAdvertisingStart();  // LED → advertising blink (esp32_spec.md §4.5.3)
 
-    // Boot Wi-Fi policy (v2 provisioning_strategy) — queued, drained in loop():
-    //   rejoin_first (default): BootRejoin; on failure → BootScan.
-    //   scan_first: BootScan only.
+    // THERE IS NO BOOT WI-FI POLICY, DELIBERATELY. Do not restore one.
     //
-    // SKIPPED on a long-press wake (exclusive-energy-modes): a long press is
-    // the explicit "I want BLE / Low energy" request, and under the
-    // exclusivity invariant a successful boot rejoin would tear BLE down
-    // seconds later (finalizeWifiBringUp) — defeating the escape hatch on
-    // any provisioned device within reach of its home AP. Only observable on
-    // real hardware, which is where it was caught. (The Wokwi sim has no
-    // button/EXT1 wake — the classification only exists on real builds, so
-    // the sim always runs the policy.)
-#if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
-    const bool longPressWake = ext1Wake && wakePhase == buttonPress::PressPhase::Long;
-#else
-    const bool longPressWake = false;
-#endif
-    if (longPressWake) {
-        LOG_INFO(TAG_SYS, "Long-press wake: boot Wi-Fi policy skipped (BLE requested)");
-    } else {
-        const wifiManager::ProvisioningStrategy strategy = wifiManager::getProvisioningStrategy();
-        if (strategy == wifiManager::ProvisioningStrategy::SCAN_FIRST) {
-            LOG_INFO(TAG_SYS, "provisioning_strategy=scan_first — queueing boot scan");
-            (void)queueWifiOp(PendingWifiOp::BootScan);
-        } else if (wifiManager::hasStoredCredentials()) {
-            LOG_INFO(TAG_SYS, "Stored credentials found — queueing boot rejoin");
-            (void)queueWifiOp(PendingWifiOp::BootRejoin);
-        } else {
-            LOG_INFO(TAG_SYS, "No stored credentials, BLE advertising only");
-        }
-    }
+    // The device always starts on Bluetooth, whatever woke it. Every Wi-Fi entry
+    // point is a request that arrives over that link — CONNECT:, START_AP,
+    // HOTSPOT: — and none of them can be anticipated at boot:
+    //  - it cannot rejoin, because credentials are never stored (see
+    //    WifiManager: nothing about a connection survives a power cycle, so that
+    //    every session exercises a real establishment);
+    //  - it cannot scan, because scanning is on-request only (SCAN_WIFI);
+    //  - and a successful bring-up here would tear BLE down seconds later under
+    //    the exclusivity invariant (finalizeWifiBringUp) — leaving a device that
+    //    has just powered on unreachable by the app that is looking for it.
+    //
+    // The `provisioning_strategy` preference is gone with the stored
+    // credentials — with no remembered network there is nothing for a strategy
+    // to choose between. This supersedes smart-wifi-provisioning's boot
+    // rejoin/scan rules.
 
 #if defined(RGB_LED_FORCE_SELFTEST_FAIL)
     const bool camOk = false;  // test seam: force self-test failure (§4.5.2 / §6)
@@ -1806,6 +1773,12 @@ void setup() {
                      static_cast<unsigned long>(cfg::BLE_ADVERTISING_WINDOW_MS));
             // Skip photo capture on long-press.
         } else {
+            // One press = one photo, then the device stays up in connectivity
+            // mode like any other wake: BLE already advertising (above), idle
+            // timeout in loop() decides when it goes back down. The earlier
+            // photo-only variant slept right here — without re-arming EXT1,
+            // which left the button dead until a power cycle — and it also
+            // meant a press never gave the app a device to connect to.
             s_connectivityMode = ConnectivityMode::PhotoWake;
             (void)requestCapture(/*waitForDone=*/true);
         }
@@ -2004,8 +1977,7 @@ static void shutdownRadiosAndDeepSleep() {
     bleConnectivity::teardown();
     rgbLed::setRGB(0, 0, 0);  // all channels dark entering sleep (esp32_spec.md §4.5.9)
     LOG_INFO(TAG_BLE, "Radios shutdown complete");
-    configureExt1Wakeup();
-    enterDeepSleep();  // logs "Entering deep sleep", Serial.flush(),
+    enterDeepSleep();  // arms EXT1, logs "Entering deep sleep", Serial.flush(),
                        // esp_deep_sleep_start()
 }
 
@@ -2037,17 +2009,15 @@ void loop() {
     // BLE central left → drop Wi-Fi before processing a queued CONNECT that
     // belonged to the departed session.
     processBleCentralDisconnect();
-    // Drain deferred CONNECT / START_AP / HOTSPOT / SCAN_WIFI / boot policy
-    // and SET_PREF off the NimBLE host task (see PendingWifiOp). Must run
-    // before idle-timeout checks so a just-queued provision is not raced by
-    // deep sleep.
+    // Drain deferred CONNECT / START_AP / HOTSPOT / SCAN_WIFI off the NimBLE
+    // host task (see PendingWifiOp). Must run before idle-timeout checks so a
+    // just-queued provision is not raced by deep sleep.
     processPendingWifiOp();
     processPendingSwitch();
     // After processPendingSwitch so an in-flight switch owns the radio for the
     // whole tick, and before the shutdown/idle checks below so the deep-sleep
     // guard sees this tick's teardown decision.
     processSoftApLifetime();
-    processPendingPref();
     processPendingCapture();
 
     switch (s_shutdownRequest) {
@@ -2076,8 +2046,10 @@ void loop() {
     // advertising it restores (see there) before the idle branch below sleeps
     // the device. The extra SOFTAP_TEARDOWN_GRACE_MS after the radio drops
     // is deliberate slack for final ACKs/FINs — never sleep in the same tick the
-    // AP came down. Station count is deliberately NOT part of this test:
-    // "associated but silent" must not keep the device awake.
+    // AP came down. Station count needs no term here: processSoftApLifetime()
+    // defers the AP's own idle deadline while a station is associated (a joined
+    // client IS presence — user decision reversing the earlier "associated but
+    // silent" rule), so isSoftApActive() stays true for as long as one is.
     const bool apBusy =
         wifiManager::isSoftApActive() || s_apStopAtMs != 0 ||
         !wifiManager::deadlineReached(millis(), s_apStoppedAtMs + cfg::SOFTAP_TEARDOWN_GRACE_MS);
@@ -2087,7 +2059,21 @@ void loop() {
     // corruption path we can actually control. Always false unless USB_MSC=1.
     const bool mscBusy = usbMsc::isMscActive();
 
-    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy &&
+    // An ESTABLISHED link is never idled out. Once the app is connected — over
+    // BLE with a central attached, or over any Wi-Fi transport — going to sleep
+    // is the app's decision to make, not a timer's: SLEEP over BLE,
+    // POST /sleep over HTTP, or TRANSFER_COMPLETE. A phone that is connected but
+    // quiet (screen off, user watching the nursery rather than tapping) was
+    // being disconnected out from under itself at IDLE_TIMEOUT_MS.
+    //
+    // The cost is real and deliberate: with a central attached and no explicit
+    // sleep request, nothing here will ever power the device down. The
+    // advertising-window branch below still bounds the case that matters for
+    // battery — a long press that NOBODY connects to.
+    const bool linkEstablished =
+        bleConnectivity::isCentralConnected() || isWifiTransport(s_activeTransport);
+
+    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy && !linkEstablished &&
         millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
         LOG_INFO(TAG_SYS, "Idle timeout reached, entering deep sleep with notice");
         enterDeepSleepWithNotice();
@@ -2096,11 +2082,18 @@ void loop() {
     // Mode-aware idle timeout. The 2-min advertising window is anchored at
     // the long-press threshold-crossing instant (s_modeStartMs, NOT
     // lastActivityMs), so a held press does not "consume" the window budget.
-    // Promotion from LongPressWindow -> PhotoWake (in handleBleCommand) makes
-    // subsequent idle checks fall into the 5-min branch above.
+    // Promotion from LongPressWindow -> PhotoWake (in noteBleActivity, on ANY
+    // write including PING) makes subsequent idle checks fall into the branch
+    // above — so a session that connected and proved itself once can never
+    // reach this branch again, even after its central drops (it gets the full
+    // IDLE_TIMEOUT_MS reconnect grace instead of an instant, notice-free sleep
+    // on a stale window deadline).
     // Same SoftAP suppression as the idle branch above: an advertising window
     // that elapses while a phone is mid-transfer over the AP must not sleep.
-    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy &&
+    //
+    // `linkEstablished` for the same reason as above: the window is time for
+    // SOMEONE TO CONNECT. While they are connected it must never fire.
+    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy && !linkEstablished &&
         s_connectivityMode == ConnectivityMode::LongPressWindow) {
         if (millis() - s_modeStartMs > cfg::BLE_ADVERTISING_WINDOW_MS) {
             LOG_INFO(TAG_SYS,

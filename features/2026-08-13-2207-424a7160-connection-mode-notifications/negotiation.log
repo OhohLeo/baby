@@ -16,3 +16,51 @@
 [2026-08-14T00:10:00Z] main implemented: feat(ui) rail notification bell + RailPopover restyle — 307 jest tests green
 [2026-08-14T00:10:00Z] main implemented: feat(ui) log feed store, bunyan parser, rail panel, NDJSON export — 325 jest tests green
 [2026-08-14T00:10:00Z] main tested: web e2e 40 passed (transitions 3, availability 2, sleep-refusal 1, log feed 1, existing 33)
+[2026-08-14T06:40:00Z] main implemented: fix(ui) connection mode stuck on 'off' after BLE reconnect — connect-device + applyBleV2StatusToken + switchToBluetooth short-circuit; 328 jest green
+[2026-08-14T06:40:00Z] main implemented: feat(ui) logs & notifications as routed pages (/logs, /notifications); RailPopover/LogCenter/NotificationCenter deleted
+[2026-08-14T06:40:00Z] ui issue: making logs a page unmounted LogsSection, whose useLogStreaming cleanup stops the stream and CLEARS the buffer — caught by web e2e, not by unit tests
+[2026-08-14T06:40:00Z] main resolved: log session hoisted above the router into LogStreamingContext, mounted by AppShell
+[2026-08-14T06:40:00Z] main implemented: feat(ui) icon-only connection modes + ConnectionFlowIcon composites + active-mode caption
+[2026-08-14T06:40:00Z] ui issue: react-native-web drops aria-checked for SegmentedButtons' role="button", so icon-only segments state no selection to AT or to Playwright
+[2026-08-14T06:40:00Z] main resolved: caption under the picker names the active mode — restores the information and gives e2e a handle
+[2026-08-14T06:40:00Z] main implemented: feat(ui) language picker moves from the nav rail into Settings; LocaleToggle deleted
+[2026-08-14T06:40:00Z] main implemented: fix(ui) failed wifi_direct verify falls all the way back to Bluetooth instead of stranding half-applied state
+[2026-08-14T06:40:00Z] main implemented: feat(esp32) short press = photo only then deep sleep; long press >= 3s = BLE only; no automatic Wi-Fi scan; established links are never idled out
+[2026-08-14T06:40:00Z] esp32 issue: no auto-sleep once connected removes the last power backstop — a connected, pocketed phone flattens the battery
+[2026-08-14T06:40:00Z] main resolved: requester's explicit decision; recorded in feature.md §5 and esp32_spec.md as an overruled objection
+[2026-08-14T06:40:00Z] main tested: ui — 328 jest, typecheck/lint/dup/knip/prettier clean, web e2e 41 passed
+[2026-08-14T06:40:00Z] main tested: esp32 — pio run -e realhw SUCCESS, pio check 0 HIGH; unit tests compile but need the board to run
+[2026-08-14T07:55:00Z] ui issue: on hardware, the in-app language choice reverted on every backgrounding — LocaleContext derived the locale from the device each launch and its foreground listener overwrote the user's pick
+[2026-08-14T07:55:00Z] main resolved: LocaleContext is two-level like ThemePreferenceContext — explicit choice persisted to AsyncStorage and wins; verified surviving a force-stop on the phone
+[2026-08-14T07:55:00Z] main implemented: feat(ui) log page newest-first, grouped by minute; receivedAt stamped at parse; formatDateTime shared with the notification rows
+[2026-08-14T07:55:00Z] main implemented: feat(ui) drop the always-on connection-mode hint paragraph and the dead nav.switchLanguage key
+[2026-08-14T07:55:00Z] ui issue: notification timestamps followed the DEVICE locale, printing "14 août" beside English copy
+[2026-08-14T07:55:00Z] main resolved: formatDateTime takes the app locale explicitly
+[2026-08-14T07:55:00Z] main implemented: fix(ui) unread badges stay clear while their page is open — mark-read on every batch, not only on mount
+[2026-08-14T07:55:00Z] main implemented: test(e2e) android app.yaml made state-conditional; device-connectivity deletes remembered devices first so the add journey always starts clean
+[2026-08-14T07:55:00Z] main tested: ui — 335 jest, all gates clean, web e2e 41 passed, maestro 7/7 on a Pixel 6 Pro
+[2026-08-14T07:55:00Z] main tested: hardware — BLE pair at -47 dBm; picker reads Bluetooth after a sleep+reconnect (the reported bug); log stream survives navigation and keeps arriving; language persists across a restart
+[2026-08-14T08:05:00Z] hitl issue: bench log shows POWERON still queueing a boot rejoin and burning ~7s on AUTH_EXPIRE — the camera must always start on Bluetooth
+[2026-08-14T08:05:00Z] hitl issue: no connection memory on either radio for now, so that communication establishment is proven rather than replayed
+[2026-08-14T08:05:00Z] main implemented: feat(esp32) delete the boot Wi-Fi policy — setup() queues no radio work on any reset cause; longPressWake retired with it
+[2026-08-14T08:05:00Z] main implemented: feat(esp32) never store Wi-Fi credentials — save/load/hasStored removed, BootRejoin retired; SWITCH:wifi and POST /transport wifi refuse outright, SWITCH:ble revert goes straight to SoftAP
+[2026-08-14T08:05:00Z] main resolved: no contract change — SWITCH:<kind> never specified the credential source, and the unknown-kind branch already allows SWITCH_FAILED with no SWITCHING; only the stale "boot-rejoin" word dropped from gatt-profile prose
+[2026-08-14T08:05:00Z] main implemented: feat(ui) Rejoin network runs the provisioning flow (scan → pick → CONNECT:) instead of SWITCH:wifi; MANUAL_STEPS/selecting finally have a writer
+[2026-08-14T08:05:00Z] ui issue: WifiManualForm hid itself on state==='switching', which is now true from the first moment of a household switch — the form never rendered
+[2026-08-14T08:05:00Z] main resolved: form hides on the STEP instead; scanning/selecting are the steps the user is inside it for
+[2026-08-14T08:05:00Z] ui issue: with the run starting in 'switching', the modal had no Cancel — picking the mode trapped the user
+[2026-08-14T08:05:00Z] main resolved: Cancel offered while choosing a network, where nothing has been asked of the device yet
+[2026-08-14T08:05:00Z] main implemented: fix(ui) reverse boot probe — a failed HTTP reconnect chases a bluetooth-added device onto BLE, so a power-cycled camera is picked back up instead of dead-ending
+[2026-08-14T08:05:00Z] main tested: ui — 345 jest, typecheck/lint/dup/knip/prettier clean, web e2e 41 passed
+[2026-08-14T08:05:00Z] main tested: esp32 — ./test.sh all green (pio build SUCCESS, pio check 0 HIGH)
+[2026-08-14T10:30:00Z] main proposed: no-memory completion round — driver-level credential scrub, provisioning_strategy removal end-to-end, revert-to-origin on failed SWITCH:ble, STA hardware e2e off .env NETWORK_ID/NETWORK_PASS
+[2026-08-14T10:30:00Z] esp32 updated: esp32_spec Amendment 3 — WiFi.persistent(false)+setAutoReconnect(false)+eraseap=true at every disconnect; prov_strat/GET_PREF/SET_PREF/PREF:/prefs removed everywhere; PendingSwitch::Wifi deleted; RevertStage ladder (origin rejoin from RAM snapshot → SoftAP → terminal SWITCH_FAILED:ble)
+[2026-08-14T10:30:00Z] esp32 updated: contracts — openapi.yaml drops /prefs + DeviceStatus.provisioning_strategy, rewrites POST /transport wifi as an unconditional 503 and documents the ble revert ladder; gatt-profile.yaml drops the PREF vocabulary and documents SWITCH:wifi refusal + revert-to-origin
+[2026-08-14T10:30:00Z] esp32 implemented: e2e — test_switch_wifi_no_creds_fails rewritten deterministic (no SWITCHING before the refusal); new test_sta_join_capture (BLE→STA join, HTTP capture+photo bytes, STA→BLE, STA→sleep) and test_switch_ble_reverts_to_origin (STA origin, RAM-snapshot rejoin); bleak_conftest gains a .env loader + home_network_credentials (skip-if-absent) + join_home_network
+[2026-08-14T10:30:00Z] ui updated: ui_spec B14 — capture.spec.ts covers CAPTURE-over-BLE and POST /capture + /photos preview over wifi_network; stub drops GET_PREF/provisioning_strategy; jest wired as yarn test + ui:test CI job; useSoftApJoin fixtures cleaned
+[2026-08-14T10:30:00Z] main resolved: feature.md §5 — strategy-setting sentence now records full removal; "wire vocabulary never went away" narrowed to the provisioning vocabulary; §2 no-memory statements unchanged (RAM-only in-session revert stays inside the power-cycle boundary)
+[2026-08-14T13:40:00Z] main issue: bench — push button dead after the amendment round; root cause: A3's short-press path slept via enterDeepSleep() without configureExt1Wakeup(), leaving no wake source (button dead until power cycle); the amendment's photo-only/no-advertising short press also overruled by requester
+[2026-08-14T13:40:00Z] main resolved: esp32_spec Amendment 4 F1/F2 — configureExt1Wakeup() folded into enterDeepSleep() (no sleep path can forget the arm); short press restored to capture + BLE advertising + normal idle window; advertising unconditional on every wake; BUTTON_LONG_PRESS_MS stays 3000 per requester
+[2026-08-14T13:40:00Z] main issue: bench — a connected client could still lose its device to a timer: SoftAP idle teardown ignored associated stations (app backgrounded → /status poll stops → AP torn down at 160 s, sleep 120 s later); a heartbeat-only BLE session slept instantly and notice-free on link drop (PING never promoted out of LongPressWindow)
+[2026-08-14T13:40:00Z] main resolved: Amendment 4 F3/F4 — AP idle deadline deferred while softApStationCount()>0 (a joined client IS presence; zero-station expiry unchanged); LongPressWindow→PhotoWake promotion moved into noteBleActivity so ANY write incl. PING ends the window and a dropped central gets the IDLE_TIMEOUT_MS reconnect grace
+[2026-08-14T13:40:00Z] esp32 implemented: e2e — test_idle_timeout_emits_going_to_sleep.py replaced by test_connected_central_never_idled_out.py (150 s silent-but-connected stays up; SLEEP still sleeps promptly); feature.md button/battery wording updated

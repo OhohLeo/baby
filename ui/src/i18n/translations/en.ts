@@ -36,7 +36,6 @@ const en = {
     openDevices: 'Open devices',
     closeDevices: 'Close devices',
     toggleTheme: 'Toggle theme',
-    switchLanguage: 'Switch language',
     disconnectDevice: 'Disconnect {{name}}',
     connectDevice: 'Connect {{name}}',
     deleteDevice: 'Delete {{name}}',
@@ -51,12 +50,18 @@ const en = {
     noDeviceSelected: 'No device selected',
     openDevicesHint: 'Open Devices from the sidebar to add or select equipment.',
     appVersion: 'App version',
+    // Language moved out of the nav rail: picking a language is a preference,
+    // not a destination, and a rail icon that silently cycled locales gave no
+    // way to see which ones existed.
+    language: 'Language',
+    // Autonyms, deliberately NOT translated — a French speaker looking for
+    // French looks for "Français", not "French".
+    languageEnglish: 'English',
+    languageFrench: 'Français',
     // Exclusive connection modes. Bluetooth = BLE-only; both Wi-Fi modes are
     // HTTP-only and differ in WHOSE network is used — the device's own hotspot
     // (Direct) or the household one (Rejoin).
     connectionMode: 'Connection mode',
-    connectionModeHint:
-      'No connection puts the camera into deep sleep. Bluetooth captures photos but cannot show them. Direct connection joins the camera’s own Wi-Fi; Rejoin network puts the camera back on your home Wi-Fi. Both show photos.',
     modeOff: 'No connection',
     modeBluetooth: 'Bluetooth',
     modeWifiDirect: 'Direct connection',
@@ -95,13 +100,6 @@ const en = {
     empty: 'No log lines yet.',
     stopped: 'Streaming stopped',
     bufferTruncated: 'Buffer full — oldest lines evicted',
-    // Settings only holds the switch now; the lines are read in the rail feed,
-    // so this is what tells the user where they went.
-    collected: {
-      zero: 'No log lines yet.',
-      one: '{{count}} line collected — open Logs in the sidebar to read it',
-      other: '{{count}} lines collected — open Logs in the sidebar to read them',
-    },
     closeLabel: 'Close logs',
     export: 'Export',
     exportFailed: 'Could not export the log file.',
@@ -288,7 +286,6 @@ export type TranslationDictionary = {
     openDevices: string;
     closeDevices: string;
     toggleTheme: string;
-    switchLanguage: string;
     disconnectDevice: string;
     connectDevice: string;
     deleteDevice: string;
@@ -303,8 +300,10 @@ export type TranslationDictionary = {
     noDeviceSelected: string;
     openDevicesHint: string;
     appVersion: string;
+    language: string;
+    languageEnglish: string;
+    languageFrench: string;
     connectionMode: string;
-    connectionModeHint: string;
     modeOff: string;
     modeBluetooth: string;
     modeWifiDirect: string;
@@ -336,11 +335,6 @@ export type TranslationDictionary = {
     empty: string;
     stopped: string;
     bufferTruncated: string;
-    collected: {
-      zero: string;
-      one: string;
-      other: string;
-    };
     closeLabel: string;
     export: string;
     exportFailed: string;

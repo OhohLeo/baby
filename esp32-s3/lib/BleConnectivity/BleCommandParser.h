@@ -12,10 +12,8 @@ enum class CommandType {
     HOTSPOT,
     TRANSFER_COMPLETE,
     SLEEP,     // Manual sleep request — emits GOING_TO_SLEEP, then deep sleep.
-    STATUS,    // Non-mutating transport query → TRANSPORT:<kind>.
-    GET_PREF,  // Read provisioning_strategy → PREF:<value>.
-    SET_PREF,  // Write provisioning_strategy → PREF:<value> echo.
-    CAPTURE,   // Capture one photo → PHOTO:<id> or PHOTO_FAILED.
+    STATUS,   // Non-mutating transport query → TRANSPORT:<kind>.
+    CAPTURE,  // Capture one photo → PHOTO:<id> or PHOTO_FAILED.
     // Switch the active transport. feature.md §2.1.1: `SWITCH:<kind>`
     // parses on the FIRST `:` like the other prefixed opcodes; `<kind>` ∈
     // `ble | wifi` (the handler validates and emits `SWITCH_FAILED:<kind>`
@@ -28,7 +26,7 @@ struct ParsedCommand {
     CommandType type;
     String ssid;
     String password;
-    // SET_PREF:<value> stores the strategy string here (rejoin_first | scan_first).
+    // SWITCH:<kind> stores the kind string here (ble | wifi).
     String value;
 };
 

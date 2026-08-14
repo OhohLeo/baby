@@ -43,6 +43,17 @@ export type ParsedLogLine = {
   msg: string;
   /** Device uptime in ms at emit time. NOT a timestamp — see the module note. */
   uptimeMs?: number;
+  /**
+   * Wall-clock ms when the APP received this line.
+   *
+   * The only real date a log line has. The device's own `time` field is uptime
+   * since boot — it cannot say what day it is, and the firmware has no clock to
+   * ask. Arrival time is a good approximation: BLE notifications are delivered
+   * as they are emitted, so the error is the flush interval, not the age of the
+   * session. Used to group the log page by minute; never exported (the NDJSON
+   * carries `raw`, exactly what came off the wire).
+   */
+  receivedAt: number;
   /** Exactly what came off the wire, for export. */
   raw: string;
   /** False when the line could not be parsed and `msg` is the raw text. */
@@ -87,19 +98,22 @@ export function levelName(level: number | undefined): string {
  */
 export function parseLogLine(raw: string): ParsedLogLine {
   const id = `log-${(nextId += 1)}`;
+  // Stamped once, here, so every line in one flush batch shares an arrival time
+  // and cannot straddle a minute boundary that the device never crossed.
+  const receivedAt = Date.now();
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
-    return { id, msg: raw, raw, parsed: false };
+    return { id, msg: raw, raw, receivedAt, parsed: false };
   }
 
   let record: unknown;
   try {
     record = JSON.parse(trimmed);
   } catch {
-    return { id, msg: trimmed, raw, parsed: false };
+    return { id, msg: trimmed, raw, receivedAt, parsed: false };
   }
   if (typeof record !== 'object' || record === null || Array.isArray(record)) {
-    return { id, msg: trimmed, raw, parsed: false };
+    return { id, msg: trimmed, raw, receivedAt, parsed: false };
   }
 
   const fields = record as Record<string, unknown>;
@@ -107,7 +121,7 @@ export function parseLogLine(raw: string): ParsedLogLine {
   if (typeof msg !== 'string') {
     // Valid JSON but not a log record — keep it visible rather than inventing
     // a message for it.
-    return { id, msg: trimmed, raw, parsed: false };
+    return { id, msg: trimmed, raw, receivedAt, parsed: false };
   }
 
   return {
@@ -116,6 +130,7 @@ export function parseLogLine(raw: string): ParsedLogLine {
     tag: typeof fields['tag'] === 'string' ? fields['tag'] : undefined,
     msg,
     uptimeMs: typeof fields['time'] === 'number' ? fields['time'] : undefined,
+    receivedAt,
     raw,
     parsed: true,
   };

@@ -163,6 +163,214 @@ imply a role the file does not have.
 
 Run `./test.sh all` (build + `pio check`, the CI gate) after implementation.
 
+### Amendment — button gestures, scanning, and the idle timer
+
+Added after the original scope was implemented, from hardware use: a single press was
+observed raising both radios. Everything below is in `src/main.cpp` unless stated.
+
+**A1 — long-press threshold 2000 → 3000 ms** (`include/Config.h`, `BUTTON_LONG_PRESS_MS`).
+`ButtonPress::poll` compares `>=` and latches `Fired`, so "3 s or longer" is already the
+semantics; only the constant moves. Two knock-ons worth stating: `classifyWakePress()`
+busy-polls up to this budget at the very top of `setup()`, so a long-press boot is now 1 s
+slower before anything else runs; and the existing threshold unit tests inject their own
+value via `setThresholdMsForTest`, so none of them would have noticed. A new test asserts
+the shipped constant and the sticky `>=` behaviour directly.
+
+**A2 — the two gestures are resolved once, above the radio bring-up.** `longPressWake` was
+computed inline next to the boot Wi-Fi policy; it and a new `shortPressWake` are now
+resolved right after `classifyWakePress()` and guarded `#if !WOKWI` in one place, because
+three separate decisions read them and must not disagree. The sim has no button, so both
+are compile-time `false` there and it keeps taking the cold-boot path.
+
+**A3 — short press is radio-silent and sleeps immediately.**
+- `bleConnectivity::startAdvertising()` + `rgbLed::onBleAdvertisingStart()` are skipped
+  when `shortPressWake`.
+- After `requestCapture(waitForDone=true)` returns (synchronous — the frame is on the card),
+  the `PhotoWake` arm sets the LED dark, calls `waitForButtonRelease()` and
+  `enterDeepSleep()`. The release wait is NOT optional: re-arming EXT1 (`ANY_LOW`) with the
+  button still held wakes the device again immediately, forever.
+- Suppressed by `cfg::SLEEP_DISABLED` (the `BABY_NO_SLEEP` bench seam) and by
+  `usbMsc::isMscActive()` — cutting power under a mounted volume with a dirty FAT cache is
+  the corruption path we can actually control. Both log why and fall through to the normal
+  awake path.
+- `handleButtonWhileAwake()` is untouched: an awake short press was already capture-only,
+  and it must stay awake.
+
+**A4 — there is no boot Wi-Fi policy at all.** Superseded by D below: the block at
+`main.cpp:1740-1764` is deleted outright rather than narrowed to cold boot, so `setup()`
+queues no radio work on any reset cause. `longPressWake` disappeared with it — a long press
+asks for Bluetooth, which is now what every boot does anyway, leaving `shortPressWake` as
+the only gesture that changes anything.
+
+**A5 — no automatic scanning anywhere.** `PendingWifiOp::BootScan` is deleted along with
+its two producers: the `SCAN_FIRST` boot branch, and the `BootRejoin` → `BootScan` fallback
+in `failActiveWifiOp()` (which was the big one — it ran a full scan on every wake of a
+device that had merely drifted out of range). `failActiveWifiOp` now emits `WIFI_FAILED`
+and stops; that notify is how the app learns to offer a scan. Arms in `startQueuedWifiOp`,
+`pollActiveWifiOp` and the `s_activeWifiOp != BootScan` guard go with it.
+`ProvisioningStrategy::SCAN_FIRST` is still read from NVS and still written by the app — it
+simply schedules nothing at boot now. **`PendingWifiOp::ScanWifi` and the whole BLE
+`SCAN_WIFI` → `NETWORKS:<csv>` path are untouched**; no contract change.
+
+**A6 — an established link is never idled out.** New `linkEstablished` predicate,
+`bleConnectivity::isCentralConnected() || isWifiTransport(s_activeTransport)`, added to
+BOTH sleep branches in `loop()`:
+- the `IDLE_TIMEOUT_MS` branch, so a connected-but-quiet phone is not disconnected out from
+  under itself;
+- the `LongPressWindow` branch, which is the half the existing command-promotion path
+  missed — `PING` never promotes, so a central that connected and only heartbeated was
+  still dropped at the 120 s mark. The window bounds *waiting for someone to connect*; once
+  they have, it has done its job.
+
+> **Objection, recorded and overruled by the requester.** A6 removes the last automatic
+> power backstop for a connected device: with a central attached and no explicit `SLEEP` /
+> `POST /sleep` / `TRANSFER_COMPLETE`, nothing in the firmware will ever power it down. A
+> phone that connects and is pocketed flattens the battery. Implemented as asked; carried
+> in `feature.md` §5.
+
+### Amendment 2 — the device remembers nothing about a connection
+
+From the bench: after the first amendment shipped, a power-on boot still rejoined the
+stored network and spent ~7 s failing `AUTH_EXPIRE` against credentials that had gone
+stale. Stale state was hiding a credential problem behind what looked like a flaky radio.
+
+**D1 — never write credentials.** `saveCredentials` is deleted from `WifiManager.cpp`
+(was `:320-334`) with its single caller in `completeConnectSuccess` and the
+`s_saveCredsOnSuccess` latch that gated it. Only `CONNECT:` and `HOTSPOT:` ever set that
+latch, and neither needs it: both already hand their SSID and password straight to
+`beginConnect()` → `WiFi.begin()`, and NVS was only ever touched *after* success.
+
+**D2 — never read them.** `loadCredentials` and `hasStoredCredentials` go too, along with
+`NVS_WIFI_SSID_KEY` / `NVS_WIFI_PASS_KEY` in `Config.h`. **`Preferences`, the `wifi_creds`
+namespace and every `prov_strat` function stay** — the provisioning-strategy pref shares
+that namespace and is still served by `GET_PREF` / `SET_PREF`. The namespace name is now
+historical, and says so.
+
+**D3 — `PendingWifiOp::BootRejoin` is retired.** It was defined as "load NVS creds →
+connect", so with nothing stored it could only ever fail. Its consumers:
+
+| Site | After |
+| --- | --- |
+| boot | gone with A4 |
+| `SWITCH:wifi` over BLE | refused immediately with `SWITCH_FAILED:wifi`, no `SWITCHING:`, no state change |
+| `POST /transport {"transport":"wifi"}` | returns `Failed` directly |
+| `SWITCH:ble` revert | raises SoftAP straight away; the 3 STA rejoins it used to try could not succeed, and `s_switchBleRevertAttempts` went with them |
+
+Both refusals log "Wi-Fi needs credentials, send CONNECT:" so the serial trace explains
+itself. `Connect`, `Hotspot`, `StartAp` and `ScanWifi` are untouched — `CONNECT:`,
+`HOTSPOT:`, `START_AP` and `SCAN_WIFI` all work exactly as before.
+
+**No contract change.** `SWITCH:<kind>` never said where credentials come from, and the
+unknown-`<kind>` branch already establishes `SWITCH_FAILED:<kind>` with no preceding
+`SWITCHING:` and no state change — which is the precedent the refusal follows. The only
+edit to `gatt-profile.yaml` is dropping the now-inaccurate word `boot-rejoin` from the
+non-normative list of things that end a BLE session.
+
+**Consequence:** a provisioned camera is unreachable over Wi-Fi after a power cut until the
+app provisions it again. That is the point. `feature.md` §5 records it, and records that it
+is a "for now" decision.
+
+**Verification.** `pio run -e realhw` SUCCESS; `pio check` 0 HIGH (17 medium / 1 low, all
+pre-existing style rules). The new unit test compiles under `pio test -e realhw`. A1–A4, A6
+and all of D are only observable on real hardware — `classifyWakePress()` is compiled out on
+Wokwi — so they need the board to be witnessed.
+
+### Amendment 3 — no-memory completion: driver-level scrub, strategy removal, revert-to-origin
+
+Amendment 2 deleted the C++-level credential store but left three leftovers, and the
+"failed mode change returns the device to the mode it started in" requirement was only
+honoured for a SoftAP origin. This amendment closes all of it.
+
+**E1 — the Arduino driver no longer remembers either.** `WiFi.persistent(false)` is now
+called at both radio entry points (`beginConnect`, `startSoftAP`) — without it the vendored
+core wrote every `WiFi.begin()` SSID/PSK into the `nvs.net80211` partition regardless of
+D1/D2, so the deletion had not actually achieved "nothing survives a power cycle".
+`WiFi.setAutoReconnect(false)` follows `WiFi.begin()`: a dropped link is reported and stays
+down until the app asks again. **Accepted residue:** the driver retries a failed FIRST
+association once, unconditionally (`first_connect` in the vendored `STA.cpp`); it lands
+inside our own `WIFI_CONNECT_TIMEOUT_MS` window, so the app still sees one piloted attempt
+with one terminal outcome. Every `WiFi.disconnect()` now passes `eraseap=true` —
+belt-and-braces that scrubs any record a pre-no-memory firmware left on a device flashed
+over the old build.
+
+**E2 — `provisioning_strategy` is removed end-to-end**, superseding D2's "the `prov_strat`
+functions stay": with no stored network there is nothing for a strategy to choose between.
+Gone: the `wifi_creds` NVS namespace and strategy keys (`Config.h`), the
+`ProvisioningStrategy` API (`WifiManager`), `GET_PREF`/`SET_PREF` parsing (now UNKNOWN) and
+`notifyPref`/`PREF:` (`BleConnectivity`), the `SET_PREF` deferral in `main.cpp`, the
+`/prefs` routes and the `/status` field (`HttpServer`). This IS a contract change (unlike
+D3): `openapi.yaml` loses `/prefs` + `DeviceStatus.provisioning_strategy`,
+`gatt-profile.yaml` loses the PREF vocabulary and documents both the `SWITCH:wifi` refusal
+and the revert ladder below. The app never read any of it (`DeviceStatusSchema` strips
+unknown keys).
+
+**E3 — revert-to-origin ladder** replaces D3's "raises SoftAP straight away". RAM-only
+session state (never persisted — the no-memory boundary is the power cycle):
+`s_sessionWifiSsid/Password/Mode` snapshot the last successful STA/HOTSPOT join (captured
+in `completeConnectSuccess` before the pending slot is wiped), and `s_switchOriginMode`
+records where a `SWITCH:ble` started. On the LINK_READY timeout the ladder runs, bounded
+by `RevertStage`: origin rejoin from the snapshot (STA/HOTSPOT origin, at most once) →
+SoftAP recovery (SoftAP origin, missing snapshot, or failed rejoin; at most once) →
+terminal `SWITCH_FAILED:ble` with BLE left advertising. The old arm's second failure ended
+silently; the terminal notify is new and deliberate. `PendingSwitch::Wifi` — unreachable
+since D3 — is deleted outright.
+
+**Verification.** `pio run -e realhw` SUCCESS after E1–E3. Unit: strategy tests deleted,
+`GET_PREF`/`SET_PREF` now pinned as UNKNOWN. E2E: see the two new §6 entries below.
+
+### Amendment 4 — every wake raises Bluetooth; a connected client never sleeps
+
+From the bench, two regressions reported by the requester: "the push button does not work
+any more" and "when the device is connected to a client, it must not go into deep sleep".
+
+**F1 — A3 carried a hard defect, found while diagnosing the dead button.** The short-press
+sleep path called `enterDeepSleep()` directly, but `configureExt1Wakeup()`'s only call site
+was inside `shutdownRadiosAndDeepSleep()` — and EXT1 wake config lives in ordinary RAM,
+wiped by every deep-sleep reset. The FIRST short press after any boot therefore slept the
+device with **no wake source armed**: the button was dead until a power cycle. No test
+could catch it — the path is compiled out under Wokwi, and A1–A4 were flagged as
+hardware-witness-only. Hardening: `configureExt1Wakeup()` now runs at the top of
+`enterDeepSleep()` itself (and the separate call in `shutdownRadiosAndDeepSleep()` is
+gone), so no future sleep path can forget the arm.
+
+**F2 — A2/A3 are reverted by requester decision; A1 stays.** The short press once again
+captures its photo AND falls through to the normal connectivity mode — BLE advertising
+(raised unconditionally on every wake, which also removes the F1 path outright),
+`PhotoWake` idle timeout, sleep later via the ordinary armed path. `shortPressWake` and the
+"Short-press wake: BLE advertising skipped / returning to deep sleep" logs are gone. The
+requester's rule: the device must always come up connectable — whatever woke it, Bluetooth
+is how the app reaches it. `BUTTON_LONG_PRESS_MS` **stays at 3000 ms** (clarified
+explicitly). A4/A5/A6 and everything in Amendments 2–3 are untouched.
+
+**F3 — a joined SoftAP station now blocks the AP idle teardown.** Reverses the deliberate
+"associated but silent must not keep the device awake" rule: `processSoftApLifetime()`'s
+Expired arm defers the deadline (`noteApActivity()`) while `softApStationCount() > 0`,
+polling the driver only at expiry. Rationale: the app's `/status` poll stops the moment it
+backgrounds, and the old rule then tore the AP down at 160 s and slept the device 120 s
+later — a connected client losing its device to a timer, exactly what feature.md §2
+forbids. An AP with zero stations still expires exactly as before, so the recovery path
+(`SoftAP down: BLE advertising restored`) and its serial witnesses are unchanged.
+
+**F4 — the long-press window now ends on ANY write, PING included.** The
+`LongPressWindow → PhotoWake` promotion moves from `handleBleCommand` (which PING never
+reaches — it short-circuits inside `onWrite`) into `noteBleActivity()`, which fires for
+every write. Closes the A6 gap where a heartbeat-only session kept the window's stale
+`s_modeStartMs` and slept INSTANTLY, notice-free, the moment its central dropped; such a
+session now gets the normal `IDLE_TIMEOUT_MS` reconnect grace and `GOING_TO_SLEEP` notice.
+The window itself still bounds the only case it was ever for: a long press that nobody
+connects to.
+
+**Battery consequence, restated.** With F3, a phone that joins the AP and is then pocketed
+keeps the device awake indefinitely — the same overruled trade-off recorded under A6, now
+extended to Wi-Fi clients. Carried in `feature.md` §5.
+
+**Tests.** `test_idle_timeout_emits_going_to_sleep.py` pinned the pre-A6 contract and is
+replaced by `02_nominal_capture/test_connected_central_never_idled_out.py` (connect →
+one PING → 150 s of silence stays up → `SLEEP` still sleeps promptly). The §6 entry
+`test_short_press_is_photo_only.py` is withdrawn (F2 reverts the behavior it describes);
+`test_softap_idle_restores_ble.py` is unaffected (the bleak host never joins the AP, so
+the zero-station expiry it exercises still fires).
+
 ## 5. Commit Plan
 
 1. `feat(http): add POST /sleep route` — `SleepHandler` seam in `HttpServer.h`,
@@ -181,8 +389,9 @@ After all commits run `./test.sh all` and record the result in `negotiation.log`
 ### 02_nominal_capture/test_http_sleep_request.py
 - **User Story**: A user connected over Wi-Fi puts the device to sleep without returning
   to Bluetooth first.
-- **Steps**: bring the device up on Wi-Fi (existing `START_AP` / `SWITCH:wifi` helpers) →
-  `POST http://<ip>/sleep` → read the response before the link drops.
+- **Steps**: bring the device up on Wi-Fi (existing `START_AP` helper — `SWITCH:wifi` no
+  longer raises anything) → `POST http://<ip>/sleep` → read the response before the link
+  drops.
 - **Assertions**: response is 200 with `{"status":"sleeping"}`; serial log contains
   "Sleep requested" then "Entering deep sleep"; the HTTP surface is unreachable afterwards.
 
@@ -197,6 +406,74 @@ After all commits run `./test.sh all` and record the result in `negotiation.log`
 - **Steps**: `USB_MSC=1` build with the volume mounted → `POST /sleep`.
 - **Assertions**: 500; device stays awake; no "Entering deep sleep" in the serial log.
 - **Note**: device-gated like the other USB-MSC e2e — skipped where the hardware is absent.
+
+### ~~02_nominal_capture/test_short_press_is_photo_only.py~~  *(withdrawn by Amendment 4)*
+- F2 reverts the behavior this plan described: a short press captures AND raises
+  Bluetooth. `test_short_press_still_captures.py` (Wokwi) remains the capture witness;
+  the connectable-after-press behavior is covered by the bench witness in Amendment 4's
+  verification and by `test_ble_discover_and_connect.py` after any wake.
+
+### 02_nominal_capture/test_long_press_three_seconds.py  *(amendment, real hardware)*
+- **User Story**: Holding the button brings Bluetooth back, and only Bluetooth.
+- **Steps**: from deep sleep, hold ~2.5 s (expect a capture), then hold ~3.5 s.
+- **Assertions**: the 2.5 s hold takes a photo and stays up advertising (Amendment 4:
+  every wake raises Bluetooth); the 3.5 s hold logs the advertising window, takes **no**
+  photo, and shows no Wi-Fi work of any kind.
+
+### 02_nominal_capture/test_connected_central_never_idled_out.py  *(amendment 4)*
+- **User Story**: A connected but quiet phone is never disconnected by a timer.
+- **Steps**: connect + subscribe → one PING → total silence for 150 s (past the 120 s
+  window) → then write `SLEEP`.
+- **Assertions**: no `GOING_TO_SLEEP` and the link still up through the silence; the
+  explicit `SLEEP` then produces the notice and the link drop within seconds — the app is
+  still the way out. Replaces `test_idle_timeout_emits_going_to_sleep.py`, which pinned
+  the pre-A6 contract.
+
+### 01_system_ready/test_cold_boot_is_bluetooth_only.py  *(amendment 2)*
+- **User Story**: The camera always comes up on Bluetooth and never reaches for Wi-Fi.
+- **Steps**: provision a network with `CONNECT:` and let it join, then power-cycle.
+- **Assertions**: the boot log contains `BLE advertising started` and **none** of "boot
+  rejoin", "Connecting to STA", "SCAN_WIFI starting", `WIFI_READY`. Then write `SCAN_WIFI`
+  over BLE and assert the scan DOES run and `NETWORKS:` arrives — on-request still works.
+- **Note**: replaces the planned `test_no_scan_without_request.py`, which assumed a
+  cold-boot rejoin still happened.
+
+### 02_nominal_capture/test_switch_wifi_no_creds_fails.py  *(amendment 2, rewritten)*
+- **User Story**: Asking to "rejoin" is refused cleanly rather than half-attempted.
+- **Steps**: from a Bluetooth link, write `SWITCH:wifi`.
+- **Assertions**: exactly one `SWITCH_FAILED:wifi`, **no** `SWITCHING:wifi` before it, and
+  a follow-up STATUS re-reports a non-wifi transport over the still-live BLE link.
+- **Note**: rewritten in place — the old state-conditional branches are gone because
+  there is no credential state for the bench to be in any more.
+
+### 02_nominal_capture/test_sta_join_capture.py  *(amendment 3)*
+- **User Story**: A user joins their household network fresh and takes a photo over it.
+- **Steps**: BLE pair → `CONNECT:<NETWORK_ID>:<NETWORK_PASS>` (credentials from the
+  repo-root `.env`; skips when unset) → observe the exclusivity teardown of BLE →
+  `GET /status`, `POST /capture`, `GET /photos/<id>` over the LAN. Sibling tests drive
+  `POST /transport {"transport":"ble"}` (wifi-join → Bluetooth) and `POST /sleep`
+  (wifi-join → no connection) from the same established STA link.
+- **Assertions**: `current_transport` is `wifi_sta`; the capture returns an id and the
+  JPEG bytes stream back; LINK_READY completes the switch back; the surface goes dark
+  after the accepted sleep. Host must sit on the same LAN.
+
+### 03_robustness_and_limits/test_switch_ble_reverts_to_origin.py  *(amendment 3)*
+- **User Story**: A mode change that nobody completes puts the link back where it was.
+- **Steps**: join the household network → `POST /transport {"transport":"ble"}` →
+  connect NO central → wait out the bounded LINK_READY window.
+- **Assertions**: the device answers `GET /status` on its previous STA lease again with
+  `current_transport` `wifi_sta` and the origin SSID — the revert happened in the link
+  itself, from the RAM session snapshot, not just in reporting. The SoftAP-origin revert
+  is not host-drivable (the host cannot take the AP's single client slot) and stays with
+  the Android wifi-ap fallback phase.
+
+### 03_robustness_and_limits/test_connected_device_is_never_idled_out.py  *(amendment, real hardware)*
+- **User Story**: A connected phone is not disconnected by a timer.
+- **Steps**: long-press → connect a central → send nothing but heartbeats past both the
+  120 s advertising window and `IDLE_TIMEOUT_MS`.
+- **Assertions**: no "Idle timeout reached" and no "BLE advertising window elapsed"; the
+  link is still up. Then write `SLEEP` and assert it sleeps promptly — the app is still the
+  way out.
 
 Run `./test.sh e2e` to validate.
 

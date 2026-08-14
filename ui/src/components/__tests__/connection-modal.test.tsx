@@ -281,8 +281,10 @@ describe('ConnectionModal — step list', () => {
 
     expect(screen.getByText('icon:alert-circle')).toBeTruthy();
     // Everything before it still reads as complete — the failure is located,
-    // not smeared across the whole attempt.
-    expect(screen.getAllByText('icon:check-circle')).toHaveLength(3);
+    // not smeared across the whole attempt. Four rows precede `verifying` on the
+    // wifi_network list (scanning · selecting · requesting · bringUp), which is
+    // the provisioning run every household-network join now walks.
+    expect(screen.getAllByText('icon:check-circle')).toHaveLength(4);
   });
 });
 
@@ -303,7 +305,8 @@ describe('ConnectionModal — success', () => {
         );
       });
       expect(screen.getByText('connectSteps.doneWifi')).toBeTruthy();
-      expect(screen.getAllByText('icon:check-circle')).toHaveLength(4);
+      // All five rows of the provisioning list complete.
+      expect(screen.getAllByText('icon:check-circle')).toHaveLength(5);
 
       await act(async () => {
         jest.advanceTimersByTime(1000);
@@ -406,17 +409,40 @@ describe('ConnectionModal — SoftAP manual join', () => {
 });
 
 describe('ConnectionModal — manual Wi-Fi fallback', () => {
-  it('scans for networks once the automatic attempt has failed — and not before', async () => {
-    renderModal(switchingHigh('bringUp'));
+  it('never scans without a switch asking for one', async () => {
+    // THE regression the old standalone Settings section caused: merely being
+    // connected over BLE must never write SCAN_WIFI. Still the invariant — what
+    // changed is what DOES ask for one (below).
+    renderModal(makeDevice({ connectionSwitch: undefined }));
     await settle();
-    // THE regression the old standalone section caused: merely being connected
-    // over BLE must never write SCAN_WIFI.
-    expect(mockScanWifi).not.toHaveBeenCalled();
 
-    await renderScannedFallback();
+    expect(mockScanWifi).not.toHaveBeenCalled();
+    expect(screen.queryByText('wifi.setUp')).toBeNull();
+  });
+
+  it('scans as soon as a household-network switch starts — it IS the first step', async () => {
+    // The device stores no credentials, so joining a network is always scan,
+    // pick, password. This used to be reachable only by letting an automatic
+    // SWITCH:wifi fail first, which meant the ordinary way to join a network was
+    // to watch the app report an error.
+    await renderScannedFallback(switchingHigh('scanning'));
+
     expect(mockScanWifi).toHaveBeenCalledWith('device-1');
     expect(screen.getByText('wifi.setUp')).toBeTruthy();
     expect(screen.getByLabelText('wifi.selectNetwork')).toBeTruthy();
+  });
+
+  it('still offers the form after a failed hotspot attempt', async () => {
+    // The wifi_direct route keeps its post-failure fallback onto the household
+    // network — that path is unchanged.
+    await renderScannedFallback(
+      makeDevice({
+        connectionSwitch: { target: 'wifi_direct', state: 'failed', step: 'joining' },
+      }),
+    );
+
+    expect(mockScanWifi).toHaveBeenCalledWith('device-1');
+    expect(screen.getByText('wifi.setUp')).toBeTruthy();
   });
 
   it('stays hidden when there is no BLE link left to write it over', async () => {

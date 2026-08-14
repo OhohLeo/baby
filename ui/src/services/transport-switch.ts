@@ -1,21 +1,13 @@
 import {
   ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS,
-  ENERGY_SWITCH_STA_CONFIRM_RETRY_DELAYS_MS,
-  ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS,
   SOFTAP_BLE_RECONNECT_DELAY_MS,
   WIFI_CONNECT_TIMEOUT_MS,
 } from '@/constants/ble';
 import * as ble from '@/services/ble';
-import {
-  fetchStatus,
-  postSleep,
-  postTransport,
-  type TransportSwitchOutcome,
-} from '@/services/http';
+import { postSleep, postTransport, type TransportSwitchOutcome } from '@/services/http';
 import type { Device, DevicePatch, ConnectionMode, ConnectionSwitchStep } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
-  adoptedAsWifiUpdate,
   connectedDeviceUpdate,
   connectionSwitchFailedUpdate,
   softApLostUpdate,
@@ -169,46 +161,34 @@ async function runWifiDirectSwitch(device: Device, updateDevice: UpdateDevice): 
 }
 
 /**
- * Bluetooth → Wi-Fi (household network). `SWITCH:wifi` over BLE using the
- * device's stored credentials, then a bounded confirm against the default
- * `baby.local` base via `GET /status`. Available on every platform — nothing
- * here asks this phone to join anything.
+ * Bluetooth → Wi-Fi (household network) — a full provisioning run.
+ *
+ * NO `SWITCH:wifi` WRITE. That opcode meant "rejoin the network you already
+ * know", and the device no longer knows one: credentials are never stored, so
+ * every join needs an SSID and a password supplied at the time. The firmware
+ * refuses `SWITCH:wifi` outright for the same reason.
+ *
+ * So this opens the switch and hands straight over to the scan-and-pick flow —
+ * `ConnectionModal` renders `WifiManualForm` for a `wifi_network` target, which
+ * scans on mount, lets the user choose a network, and writes
+ * `CONNECT:<ssid>:<password>`. That form already owns the rest: `WIFI_READY:`,
+ * the health check, and the final `connectionModeWifiUpdate('wifi_network')`.
+ *
+ * This used to be a one-write, one-confirm operation, and the scan-and-pick form
+ * was only reachable by letting it FAIL first — which meant the ordinary way to
+ * join a network was to watch the app report an error. The steps it now walks
+ * (`scanning` → `selecting` → `requesting` → `bringUp` → `verifying`) are the
+ * `MANUAL_STEPS` list that already existed for exactly this path.
  */
 export async function switchToWifiNetwork(device: Device, options: SwitchOptions): Promise<void> {
   const { updateDevice } = options;
   if (!beginWifiSwitch(device, updateDevice, 'wifi_network')) {
     return;
   }
-  await runWifiNetworkSwitch(device, updateDevice);
-}
-
-async function runWifiNetworkSwitch(device: Device, updateDevice: UpdateDevice): Promise<void> {
-  try {
-    await ble.switchTransport(device.id, 'wifi');
-  } catch {
-    markFailed(updateDevice, device.id, 'wifi_network', 'requesting');
-    return;
-  }
-  // The device now emits SWITCHING:wifi (mirrored by the session into
-  // connectionSwitch), joins the stored home network, tears BLE down, and
-  // registers mDNS. Bounded confirm over the default host (`baby.local`,
-  // EXPO_PUBLIC_API_URL in e2e). A device-side SWITCH_FAILED:wifi (e.g. no
-  // stored credentials) surfaces over BLE well before this budget expires;
-  // marking failed again on exhaustion is idempotent.
-  //
-  // The device's own `SWITCHING:wifi` moves the list to `bringUp`; this confirm
-  // is the verify leg. There is no separate wait to show between them — the
-  // confirm IS how the app learns the bring-up finished.
-  markStep(updateDevice, device.id, 'wifi_network', 'verifying');
-  try {
-    const status = await fetchStatus(undefined, {
-      timeoutsMs: ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS,
-      retryDelaysMs: ENERGY_SWITCH_STA_CONFIRM_RETRY_DELAYS_MS,
-    });
-    updateDevice(device.id, adoptedAsWifiUpdate(status));
-  } catch {
-    markFailed(updateDevice, device.id, 'wifi_network', 'verifying');
-  }
+  // Straight to `scanning`: the form's mount effect is what writes SCAN_WIFI, so
+  // there is no request of our own to narrate first.
+  markStep(updateDevice, device.id, 'wifi_network', 'scanning');
+  return Promise.resolve();
 }
 
 /**
@@ -225,6 +205,17 @@ export async function switchToBluetooth(
   options: { updateDevice: UpdateDevice },
 ): Promise<void> {
   const { updateDevice } = options;
+
+  // BLE is already the live link — there is nothing to switch, only a mode to
+  // record. Falling through would POST to `device.ip`, which is undefined for a
+  // device that never had Wi-Fi (and is cleared when one sleeps), so the
+  // request fails and the picker reports a switch failure for a link that is
+  // working. Mirrors switchToOff's "BLE first when it is live" ordering.
+  if (device.btState === 'connected') {
+    updateDevice(device.id, { connectionMode: 'bluetooth', connectionSwitch: undefined });
+    return;
+  }
+
   markSwitching(updateDevice, device.id, 'bluetooth');
 
   const baseUrl = device.ip ? `http://${device.ip}` : undefined;

@@ -26,9 +26,9 @@ const DeviceTransportSchema = z.enum([
   'ethernet_reserved',
 ]);
 
-// `provisioning_strategy` is still on the wire (the firmware keeps its boot
-// policy) but the app has no say in it any more, so it is not modelled here —
-// zod strips unknown keys, which is exactly the tolerance we want.
+// zod strips unknown keys, so a firmware reporting fields this app does not
+// model (older builds still emitted `provisioning_strategy` here) parses fine
+// — exactly the tolerance we want across firmware versions.
 const DeviceStatusSchema = z.object({
   mode: z.enum(['STA', 'AP', 'HOTSPOT', 'IDLE']),
   current_transport: DeviceTransportSchema,

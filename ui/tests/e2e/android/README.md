@@ -183,11 +183,12 @@ This requires **Android 13+ (API 33)**. When running Maestro directly (not via
 | `device-connectivity.yaml` | Devices sheet, Wi-Fi tab, manual HTTP entry |
 | `bluetooth-permission.yaml` | Permission banner asks for Bluetooth + location |
 | `i18n-locale-switching.yaml` | Language switching en → fr → en |
-| `settings-wifi-provisioning.yaml` | Settings offers no Wi-Fi surface of its own — provisioning lives in the connection modal, behind a failed High switch |
+| `settings-wifi-provisioning.yaml` | Settings offers no Wi-Fi surface of its own — provisioning lives in the connection modal |
+| `connection-mode-toggle.yaml` | Connection-mode picker renders its segments (state-conditional; drives no switch) |
 | `wifi-ap-journey.yaml` | *(tag `wifi-ap`)* the whole SoftAP journey; composes establish + photo via `runFlow` |
 | `wifi-ap-establish.yaml` | *(tag `wifi-ap`)* BLE connect → SoftAP → consent dialog → device IP |
 | `wifi-ap-dialog.yaml` | *(tag `wifi-ap`)* conditional taps on the platform local-network consent dialog; `runFlow`-ed from *inside* establish, because the dialog pops while establish is still polling for the IP |
-| `wifi-ap-photo.yaml` | *(tag `wifi-ap`)* capture over BLE → preview over the AP |
+| `wifi-ap-photo.yaml` | *(tag `wifi-ap`)* capture + preview over the AP (`POST /capture` — BLE is already torn down by the exclusivity invariant) |
 
 `bluetooth-permission.yaml` expects the runtime permissions to still be
 ungranted (i.e. a fresh install). Re-running it on a device that already

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, StyleSheet, FlatList } from 'react-native';
 import { Text } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
@@ -12,33 +12,45 @@ import {
   type ParsedLogLine,
 } from '@/utils/log-parse';
 import { exportLogs } from '@/utils/export-logs';
-import RailPopover from './RailPopover';
+import { groupByMinute } from '@/utils/log-grouping';
+import FeedPage from '@/components/FeedPage';
 
 const ROW_HEIGHT = 44;
 
-type LogCenterProps = {
-  visible: boolean;
-  onClose: () => void;
-};
-
 /**
- * The device log feed, anchored off the log button in the nav rail.
+ * The device log feed, as a routed page (`/logs`).
  *
  * A `FlatList` rather than a `ScrollView` because the window holds up to 999
- * rows — the notification panel's handful can afford to all exist at once, this
+ * rows — the notification page's handful can afford to all exist at once, this
  * cannot. `getItemLayout` is supplied for the same reason, so scrolling does not
- * have to measure.
+ * have to measure. Now that this is a full page rather than a 260px popover
+ * body, the list is worth virtualising for real.
  *
- * Export sits in the header where notifications keep "Clear all". It writes
- * NDJSON of exactly what came off the wire, so an exported file is comparable
- * with the device's own serial output rather than a re-rendering of it.
+ * Export writes NDJSON of exactly what came off the wire, so an exported file is
+ * comparable with the device's own serial output rather than a re-rendering of
+ * it.
+ *
+ * Streaming is NOT controlled here — it is enabled from Settings alone. This
+ * page reads.
  */
-const LogCenter: React.FC<LogCenterProps> = ({ visible, onClose }) => {
+const LogsScreen = () => {
   const t = useThemeTokens();
-  const { t: translate } = useLocale();
+  const { t: translate, locale } = useLocale();
   const lines = useLogsStore((state) => state.lines);
   const capped = useLogsStore((state) => state.capped);
+  const markRead = useLogsStore((state) => state.markRead);
   const [exportError, setExportError] = useState(false);
+
+  const rows = useMemo(() => groupByMinute(lines, locale), [lines, locale]);
+
+  // The badge counts lines that arrived WHILE THE USER WAS NOT LOOKING, so it
+  // has to stay clear for as long as this page is on screen — not just at the
+  // moment it opened. Re-running on every batch is what keeps it at zero while
+  // a live stream is being read; marking read only on mount left the rail
+  // counting up the very lines visible on the page.
+  useEffect(() => {
+    markRead();
+  }, [markRead, lines.length]);
 
   const handleExport = async () => {
     setExportError(false);
@@ -51,25 +63,33 @@ const LogCenter: React.FC<LogCenterProps> = ({ visible, onClose }) => {
   };
 
   return (
-    <RailPopover
-      visible={visible}
+    <FeedPage
       title={translate('logs.sectionTitle')}
-      onClose={onClose}
-      closeLabel={translate('logs.closeLabel')}
       action={
         lines.length > 0
           ? { label: translate('logs.export'), onPress: () => void handleExport() }
           : null
+      }
+      footer={
+        <>
+          {capped ? (
+            <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
+              {translate('logs.bufferTruncated')}
+            </Text>
+          ) : null}
+          {exportError ? (
+            <Text style={[styles.hint, { color: t.error }]}>{translate('logs.exportFailed')}</Text>
+          ) : null}
+        </>
       }
     >
       {lines.length === 0 ? (
         <Text style={[styles.empty, { color: t.onSurfaceVar }]}>{translate('logs.empty')}</Text>
       ) : (
         <FlatList
-          style={styles.list}
-          data={lines}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => <LogRow line={item} />}
+          data={rows}
+          keyExtractor={(item) => item.line.id}
+          renderItem={({ item }) => <LogRow line={item.line} minute={item.minute} />}
           getItemLayout={(_, index) => ({
             length: ROW_HEIGHT,
             offset: ROW_HEIGHT * index,
@@ -78,19 +98,11 @@ const LogCenter: React.FC<LogCenterProps> = ({ visible, onClose }) => {
           initialNumToRender={20}
         />
       )}
-      {capped ? (
-        <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
-          {translate('logs.bufferTruncated')}
-        </Text>
-      ) : null}
-      {exportError ? (
-        <Text style={[styles.hint, { color: t.error }]}>{translate('logs.exportFailed')}</Text>
-      ) : null}
-    </RailPopover>
+    </FeedPage>
   );
 };
 
-const LogRow: React.FC<{ line: ParsedLogLine }> = ({ line }) => {
+const LogRow: React.FC<{ line: ParsedLogLine; minute: string | null }> = ({ line, minute }) => {
   const t = useThemeTokens();
   // Only the levels that mean something went wrong get the error colour; the
   // rest stay muted so a busy stream does not read as a wall of alarm.
@@ -102,11 +114,16 @@ const LogRow: React.FC<{ line: ParsedLogLine }> = ({ line }) => {
         <Text style={[styles.level, { color: levelColor }]}>{levelName(line.level)}</Text>
         {line.tag ? <Text style={[styles.tag, { color: t.onSurfaceVar }]}>{line.tag}</Text> : null}
         {line.uptimeMs !== undefined ? (
-          // Device UPTIME, not a wall clock — see `log-parse`. Rendering it as a
-          // date would put every line in January 1970.
+          // Device UPTIME, not a wall clock — see `log-parse`. Kept beside the
+          // date because it is the device's own clock, and the only thing that
+          // survives an export.
           <Text style={[styles.uptime, { color: t.onSurfaceVar }]}>
             {formatUptime(line.uptimeMs)}
           </Text>
+        ) : null}
+        {/* Pushed right, and present only on the first line of each minute. */}
+        {minute !== null ? (
+          <Text style={[styles.minute, { color: t.onSurfaceVar }]}>{minute}</Text>
         ) : null}
       </View>
       <Text
@@ -125,9 +142,6 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     fontSize: 14,
     lineHeight: 20,
-  },
-  list: {
-    maxHeight: 260,
   },
   row: {
     height: ROW_HEIGHT,
@@ -153,15 +167,22 @@ const styles = StyleSheet.create({
   uptime: {
     fontSize: 10,
   },
+  minute: {
+    // `marginLeft: auto` rather than a spacer view: the row is a flex row, so
+    // this pins the stamp to the right edge whatever precedes it.
+    marginLeft: 'auto',
+    fontSize: 10,
+    fontWeight: '600',
+  },
   msg: {
     fontSize: 12,
     fontFamily: 'monospace',
   },
   hint: {
-    paddingHorizontal: 18,
-    paddingBottom: 12,
+    paddingTop: 10,
+    paddingHorizontal: 4,
     fontSize: 12,
   },
 });
 
-export default LogCenter;
+export default LogsScreen;

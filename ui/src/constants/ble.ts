@@ -296,28 +296,6 @@ export const SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES = 2;
 export const SOFTAP_BLE_RECONNECT_DELAY_MS = 2_000;
 
 /**
- * Per-attempt budgets for the Bluetooth→Wi-Fi (STA) confirm loop — after a
- * `SWITCH:wifi` write the device joins the stored home network with a bounded
- * association window, registers mDNS, and only then answers
- * `GET http://baby.local/status`. ~60 s wall clock total: generous enough for
- * a slow association, short enough that a `SWITCH_FAILED:wifi` (surfaced over
- * BLE well before this expires) does not leave the user staring at a blink.
- */
-export const ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS = [
-  5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000,
-] as const;
-
-/**
- * Back-off between STA confirm attempts. Length = TIMEOUTS.length - 1.
- * Sized so the chain still spans ~35 s of wall clock even when every attempt
- * fails INSTANTLY (no route yet → immediate TypeError, not a timeout — the
- * exact collapse documented on `SOFTAP_HEALTH_TIMEOUTS_MS`).
- */
-export const ENERGY_SWITCH_STA_CONFIRM_RETRY_DELAYS_MS = [
-  3_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000,
-] as const;
-
-/**
  * BLE reconnect attempts after a Wi-Fi→Bluetooth `POST /transport` was accepted. The
  * firmware re-advertises and waits ≤30 s for a central before reverting to
  * Wi-Fi; 3 attempts spaced `SOFTAP_BLE_RECONNECT_DELAY_MS` apart (plus the

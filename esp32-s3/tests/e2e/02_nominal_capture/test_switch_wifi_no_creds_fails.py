@@ -1,27 +1,19 @@
 """
-E2E witness — SWITCH:wifi without stored STA credentials fails loudly and
-reverts (exclusive-energy-modes: a failed switch is surfaced, never silent).
+E2E witness — SWITCH:wifi is refused outright (no-connection-memory).
 
-Wire contract (gatt-profile.yaml Command block / feature.md AC #7): the device
-acks an accepted switch with `SWITCHING:wifi`, then — with no NVS credentials
-to rejoin — answers `SWITCH_FAILED:wifi` (the 503-parity failure) and stays on
-its prior transport. A follow-up STATUS must re-report a non-wifi transport:
-the device never half-switches.
+Wire contract (gatt-profile.yaml Command block): `SWITCH:wifi` meant "rejoin
+the stored network", and the device stores no credentials — nothing about a
+connection survives a power cycle. The refusal is IMMEDIATE and unconditional:
+`SWITCH_FAILED:wifi` with NO preceding `SWITCHING:` ack and no state change
+(same shape as the unknown-<kind> branch). Joining a network is always a fresh
+`CONNECT:<ssid>:<password>` after a `SCAN_WIFI`.
 
-State-conditional witness — the bench's credential state selects which
-contract branch is asserted, and BOTH are strict (no skip):
-  - unprovisioned device → SWITCHING:wifi, then SWITCH_FAILED:wifi and a
-    non-wifi transport re-report (the failure path this file is named for);
-  - provisioned device → the switch legitimately SUCCEEDS: after the accept
-    ack the firmware brings Wi-Fi up and fully tears BLE down
-    (exclusive-energy-modes), so the BLE link must drop — the expected end
-    of the BLE session, exactly what the app treats as a completed switch.
+This replaces the old state-conditional test: there is no provisioned branch
+any more, because there is no credential state for the bench to be in.
 
-Requires a real ESP32-S3 (not Wokwi). Tagged `bleak`. ~30 s wall-clock (the
-failure includes the firmware's bounded STA association attempt).
+Requires a real ESP32-S3 (not Wokwi). Tagged `bleak`. A few seconds wall-clock
+(the refusal involves no radio work at all).
 """
-
-import asyncio
 
 import pytest
 
@@ -43,16 +35,14 @@ try:
 except ImportError:  # pragma: no cover
     BleakClient = None  # type: ignore[assignment]
 
-# The failure path spans the firmware's bounded STA join attempt
-# (WIFI_CONNECT_TIMEOUT_MS ladder) before SWITCH_FAILED:wifi is emitted.
-_SWITCH_VERDICT_TIMEOUT_S = 90.0
-# Success branch: notify flush window + NimBLE deinit after TRANSPORT:wifi_*.
-_BLE_TEARDOWN_TIMEOUT_S = 30.0
+# The refusal is synchronous in the command handler — the only latency is the
+# notify round-trip.
+_REFUSAL_TIMEOUT_S = 15.0
 
 
 @pytest.mark.asyncio
-async def test_switch_wifi_no_creds_fails(real_ble_device, status_collector):
-    """SWITCH:wifi with no stored creds → SWITCHING → SWITCH_FAILED → non-wifi."""
+async def test_switch_wifi_refused_outright(real_ble_device, status_collector):
+    """SWITCH:wifi → SWITCH_FAILED:wifi, no SWITCHING ack, transport unchanged."""
     if not _bleak_available():
         pytest.skip("bleak not installed")
 
@@ -66,47 +56,28 @@ async def test_switch_wifi_no_creds_fails(real_ble_device, status_collector):
 
         await client.write_gatt_char(CHAR_COMMAND, b"SWITCH:wifi", response=True)
 
-        # Accepted: the in-flight ack must come first (the app mirrors it into
-        # its blinking `energySwitch` state — silence here would strand the UI).
-        switching = await await_token(status_collector, (PAYLOAD_SWITCHING,), 15.0)
-        assert switching == "SWITCHING:wifi", (
-            f"No SWITCHING:wifi ack after SWITCH:wifi; saw "
-            f"{status_collector.notifications!r}"
-        )
-
-        # Verdict: SWITCH_FAILED:wifi (no creds) or the success tokens (the
-        # bench device is provisioned — assert THAT contract branch instead).
         verdict = await await_token(
-            status_collector,
-            (PAYLOAD_SWITCH_FAILED, "TRANSPORT:wifi_sta", "CONNECTED:"),
-            _SWITCH_VERDICT_TIMEOUT_S,
+            status_collector, (PAYLOAD_SWITCH_FAILED,), _REFUSAL_TIMEOUT_S
         )
-        if verdict is not None and not verdict.startswith(PAYLOAD_SWITCH_FAILED):
-            # Provisioned branch: the switch completes and the exclusivity
-            # invariant demands a full BLE teardown — observable here as the
-            # central being disconnected. That drop is the EXPECTED end of
-            # the BLE session (the app's `expectingBleTeardown`), and it is
-            # the strongest on-hardware proof of `wifi active ⇒ BLE down`.
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + _BLE_TEARDOWN_TIMEOUT_S
-            while client.is_connected and loop.time() < deadline:
-                await asyncio.sleep(0.5)
-            assert not client.is_connected, (
-                f"Switch succeeded ({verdict!r}) but the BLE central is still "
-                f"connected after {_BLE_TEARDOWN_TIMEOUT_S}s — the inactive "
-                "radio must be fully torn down (exclusivity invariant)."
-            )
-            return
         assert verdict == "SWITCH_FAILED:wifi", (
-            f"No SWITCH_FAILED:wifi within {_SWITCH_VERDICT_TIMEOUT_S}s; saw "
+            f"No SWITCH_FAILED:wifi within {_REFUSAL_TIMEOUT_S}s; saw "
+            f"{status_collector.notifications!r}"
+        )
+        # The refusal must not have been dressed up as an accepted switch: a
+        # SWITCHING: ack followed by a failure is the OLD (attempt-then-fail)
+        # contract, and the app renders it as an in-flight switch.
+        assert not any(
+            n.startswith(PAYLOAD_SWITCHING) for n in status_collector.notifications
+        ), (
+            f"SWITCHING: emitted before the refusal; saw "
             f"{status_collector.notifications!r}"
         )
 
-        # Revert contract: the device re-reports a non-wifi transport — the BLE
+        # No state change: the device re-reports a non-wifi transport — the BLE
         # link this query travels over is itself proof BLE was never torn down.
         status_collector.reset()
         transport = await query_transport(client, status_collector)
         assert not transport.startswith("TRANSPORT:wifi"), (
-            f"Device reports {transport!r} after a failed switch — it must have "
-            "reverted to its prior (non-wifi) transport."
+            f"Device reports {transport!r} after a refused switch — the refusal "
+            "must leave the active transport untouched."
         )

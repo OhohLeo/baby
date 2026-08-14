@@ -337,6 +337,181 @@ New:
 There is no existing test for `use-log-streaming.ts`, `LogsSection`, `NotificationCenter`,
 `NavRail` or `AppShell`, so the rail work starts from an empty baseline.
 
+### Amendment — feeds become pages, icon-only modes, and two correctness fixes
+
+Added after the original scope shipped, from using it on a phone. §4.4's rail-popover
+design and §4.5's mark-read rules are superseded by B1 below.
+
+**B1 — `/logs` and `/notifications` are routes.** `RailPopover`, `LogCenter` and
+`NotificationCenter` are deleted; `screens/LogsScreen.tsx` and
+`screens/NotificationsScreen.tsx` carry the same row renderers verbatim, behind
+`app/logs.tsx` / `app/notifications.tsx` (3-line re-exports, matching `index`/`photos`).
+The shared shell is `components/FeedPage.tsx` — `AppBar` + optional action + `M3Card` —
+which exists for the same reason `RailPopover` did: `yarn dup` is a hard gate. It is
+deliberately **not** a `ScrollView`, unlike `SettingsScreen`: the log page scrolls a
+`FlatList`, and a virtualised list nested in a scroll view loses its virtualisation.
+
+Rail entries keep their position, conditional mount and badge, and gain `active` (from
+`pathname`) in place of `open`; pressing them `router.replace`s, matching the no-op-when-
+active rule the nav items already use. `AppShell` sheds `logsOpen`/`centerOpen` and both
+adjust-during-render guards; each page calls `markRead` in a mount-only effect.
+**`hasNotifications` stays a conditional mount** — three specs use the bell's appearance
+as proof a notification landed.
+
+`expo customize tsconfig.json` regenerates `.expo/types/router.d.ts`; without it
+`typedRoutes` rejects the new hrefs.
+
+**B2 — the log session moves above the router** (`contexts/LogStreamingContext.tsx`, mounted
+by `AppShell`). This is the trap B1 sprang: `useLogStreaming` tears its session down on
+unmount — unsubscribe, STOP opcode, **clear the buffer** — which was right when the panel
+floated over a still-mounted `SettingsScreen`, and is catastrophic when the logs are a page.
+Walking from Settings to Logs stopped the stream and wiped exactly what the user had
+navigated over to read. Caught by the web E2E, not by unit tests. `LogsSection` now consumes
+the context; it still owns the switch, and remains the only place streaming can be toggled.
+
+**B3 — Settings shows the switch and nothing else about the logs.** The `logs.collected`
+readout and the `bufferTruncated` hint are removed from `LogsSection` (the latter lives on
+the page); `logs.collected` is deleted from `en.ts`, its interface and `fr.ts`. There was
+never a buffer-size *setting* to remove — `MAX_LINES = 999` is a module constant.
+
+**B4 — the mode picker is icon-only.** `label` is dropped from every segment;
+`accessibilityLabel` stays, so every `getByLabel` selector survives. Verified against the
+installed react-native-paper 5.15.3 typings: buttons accept `icon: IconSource`,
+`checkedColor`, `uncheckedColor`, and `IconSource` accepts a render function receiving
+`{size, color}` — which is what makes the composites possible with no new dependency.
+`off` → `sleep` (grey), `bluetooth` → `bluetooth` (blue, existing token), and the two Wi-Fi
+modes → `components/ConnectionFlowIcon.tsx`, one parameterised component used twice with
+the ends swapped (`wifi → photo_camera` for direct, the reverse for network) so jscpd sees
+no duplicate. New `arrow_forward` in `constants/icons.ts` and a new green `wifi` token in
+`constants/theme.ts` — `TOKENS` had no green. The accent is the same checked or unchecked:
+the mode's identity must not read as "selected".
+
+A caption under the picker names the active mode. **It is not decoration**: Paper reports
+selection through `accessibilityState.checked`, which react-native-web drops for its
+`role="button"` segments — so without it, removing the labels leaves screen-reader users
+(and Playwright) with no way to tell which mode is live.
+
+**B5 — a proven BLE link decides the mode.** Reported from the device: after a sleep and a
+reconnect, the picker still read *No connection* while the tile painted Bluetooth and pings
+flowed. `connectionMode` had exactly one writer of `'bluetooth'` (`softApLostUpdate`),
+reachable only from a Wi-Fi-originated transition, and `connectionModeOf` returns a stored
+mode before anything else — so a persisted `'off'` won forever, across relaunches. Three
+changes:
+- `connect-device.ts` — the BLE-pair success patch states `connectionMode: 'bluetooth'`.
+  It deliberately does not touch `connectionSwitch`; `switchToBluetooth` owns that marker
+  through its bounded reconnect loop.
+- `wifi-provisioning.ts` `applyBleV2StatusToken` — `TRANSPORT:ble` claims the mode too, so a
+  device that comes back on its own (long-press wake, firmware revert) also corrects it.
+  `'idle'` is excluded: it is also the pre-connection state, and would overwrite `'off'` for
+  a device that is merely advertising. `applyDeviceTransport` stays purely transport-shaped.
+- `switchToBluetooth` — short-circuits when `btState === 'connected'`. The manual recovery
+  was broken too: it POSTed to `device.ip`, which is cleared when a device sleeps.
+
+`connectionModeOf` must NOT fall through on `'off'` — a sleeping device has to keep reading
+*No connection*.
+
+**B6 — a failed switch returns to the previous connection.** `useSoftApJoin`'s health-verify
+failure marked the switch failed and stopped, leaving the device painted as joined to an AP
+that would not answer, with `connectionMode` still Bluetooth and no live link anywhere. It
+now delegates to the existing `fallBackToBle`, which drops the Wi-Fi paint, surfaces the
+failure on the `verifying` row and nudges BLE back up. Outside a switch the behaviour is
+unchanged — steady-state Wi-Fi losing reachability has no previous mode to return to.
+
+**B7 — language moves into Settings** (`components/LanguageSection.tsx`, `SegmentedButtons`).
+`LocaleToggle` is deleted from the rail: it cycled locales on tap, which never showed which
+languages existed. Labels are autonyms and stay untranslated — which is why the i18n E2E can
+no longer use the control's own label as proof of a switch, and asserts translated screen
+content instead.
+
+**B8 — the log page reads newest-first, grouped by minute** (`utils/log-grouping.ts`,
+`utils/datetime.ts`). Oldest-first buried the line that matters at the bottom of a live
+999-row window. The wall-clock stamp cannot come from the device — its `time` is uptime
+since boot — so `parseLogLine` now stamps `receivedAt` (arrival), which is the only real
+date a line has and is never exported (the NDJSON still carries `raw`). `formatDateTime`
+is shared with the notification rows so two feeds one rail entry apart cannot print times
+in two shapes; it stops at minutes, which is what makes the formatted string usable
+directly as the grouping key. Only the first row of each run carries the stamp.
+`groupByMinute` lives in a util, not the screen, so it is testable without dragging Paper
+into the test env — and it `slice()`s before reversing, because `lines` is the store array.
+
+**B9 — the always-on mode hint is deleted** (`settings.connectionModeHint`, removed from
+`en.ts`, its interface and `fr.ts`). Six lines explaining four modes, above a control the
+user had already understood, pushing About and Language off the screen. The conditional
+hints stay: they explain an option that is *absent*, which is the one thing icons cannot
+say, and two of them are asserted verbatim by `connection-mode-availability.spec.ts`.
+`nav.switchLanguage` went with `LocaleToggle` in the same pass.
+
+**B10 — the language choice persists** (`LocaleContext`). Found on the phone: picking
+English held until the app was backgrounded, then reverted. The provider derived the locale
+from the device on every launch, stored nothing, and its foreground listener *assigned* the
+device locale outright. Now two-level like `ThemePreferenceContext` — an explicit choice is
+written to AsyncStorage and wins; with none on record the app follows the device, and the
+listener only records what the device says. Pre-existing, but a rail button that cycled
+languages could get away with it and a *setting* cannot.
+
+**B11 — the unread badges stay clear while their page is open.** Mark-read on mount alone
+left the rail counting up the very lines visible on screen during a live stream. Both pages
+now re-mark on every batch: the badge means "arrived while you were not looking".
+
+**Android flows.** `i18n-locale-switching.yaml` drives the Settings picker and proves the
+switch against translated content, since the autonym labels do not change. `app.yaml` and
+`device-connectivity.yaml` hard-asserted the device-less empty state and failed on any bench
+that had ever added a device; `app.yaml` is now state-conditional like
+`connection-mode-toggle.yaml`, and `device-connectivity.yaml` — the add-a-device journey —
+**deletes every remembered device first** so it always tests the same route. `clearState` is
+not an option there: it wipes the per-app locale pin `tests.sh` sets.
+
+**B12 — the app follows the camera back to Bluetooth.** The device now forgets its network
+on every power cycle and always returns advertising, so "remembered as Wi-Fi, unreachable
+over HTTP" became the ordinary state after a power cut rather than a fault —
+`connectDevice`'s HTTP branch would fail with no way forward but the mode picker (which
+POSTs to an `ip` that sleep already cleared). It now runs the MIRROR of the U8 boot probe
+that already existed in the other direction: on a failed health check, chase the device onto
+BLE and, on a proven pair, apply `softApLostUpdate()` — which already encodes "back on BLE
+IS Bluetooth mode". Guarded exactly like U8: a Wi-Fi-added device has no BLE identity, a
+switch in flight owns its own outcome, and `skipBootProbe` callers are driving a mode change
+this would fight. Covered by a new `utils/__tests__/connect-device.test.ts`.
+
+**B13 — "Rejoin network" is a provisioning run, not a switch.** With no stored credentials
+there is nothing to rejoin, and the firmware refuses `SWITCH:wifi` outright, so
+`switchToWifiNetwork` stops writing it: it opens the switch and marks `scanning`, and the
+scan-and-pick form takes over. This supersedes §4.2's `SWITCH:wifi` entry point for
+`wifi_network`.
+
+The pieces were all already there — `MANUAL_STEPS`, `connectSteps.scanning` and
+`connectSteps.selecting` existed for exactly this path, and `selecting` had no writer at
+all. What changed is that the form was reachable ONLY by letting the automatic route fail
+first, which meant the ordinary way to join a network was to watch the app report an error.
+Three edits made it primary:
+- `ConnectionModal` — a new `pathFor()` derives the route from the TARGET (`wifi_network` is
+  always `'manual'`) instead of the stateful `path`, so the form is on screen from the first
+  render and the success latch holds the right list.
+- `WifiManualForm` — hides itself on the STEP rather than on `state === 'switching'`. A
+  household switch is `switching` from its first moment now, so the old guard hid the form
+  for the whole flow it exists to drive. It also writes `selecting` when `NETWORKS:` lands.
+- The modal grows a **Cancel** while the user is choosing. It is deliberately
+  un-dismissable mid-switch (nothing can abort a switch cleanly), but that reasoning does
+  not hold before anything has been asked of the device — without it, picking the mode
+  trapped the user.
+
+`ENERGY_SWITCH_STA_CONFIRM_*` went with the removed confirm loop.
+
+**B14 — capture is covered per transport, and the dead wire vocabulary is gone from the
+test surfaces.** The web suite gains `capture.spec.ts`: the Bluetooth path (the `CAPTURE`
+opcode, result as a `PHOTO:<id>` Status token, no preview card by design) and the
+Rejoin-network path (`POST /capture` with the id in the body, then the preview `<img>`
+fetching `GET /photos/<id>` — served with `page.route()`, because an `<img>` load never
+passes through the stub's `window.fetch` patch). SoftAP capture stays hardware territory
+(`wifi-ap-photo.yaml`). The provisioning stub drops its `GET_PREF`/`PREF:` arm and the
+`provisioning_strategy` status field — the firmware removed the vocabulary
+(esp32_spec Amendment 3), and the app never read it (`DeviceStatusSchema` strips unknown
+keys; the jest fixtures that still carried the field are cleaned). Jest is now wired as
+`yarn test` and runs in CI as `ui:test` — 335+ tests were previously run only by hand. 345 jest tests, `typecheck`, `lint`, `dup`, `knip:files` and prettier all
+clean; Playwright 41 passed; Maestro 7/7 on a Pixel 6 Pro. On real hardware: the reconnect
+bug is gone (paired at −47 dBm, picker reads Bluetooth), the icon row fits in both
+languages, both pages render, the stream survives navigation and keeps arriving, and the
+language choice survives a restart.
+
 ## 5. Commit Plan
 
 1. `refactor(ui): rename energy mode to connection mode` — mechanical type/field/function/

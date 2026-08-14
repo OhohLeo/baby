@@ -80,31 +80,6 @@ void testTransportKindIdleByDefault() {
     TEST_ASSERT_EQUAL_STRING("idle", wifiManager::transportKind());
 }
 
-void testProvisioningStrategyDefaultsToRejoinFirst() {
-    // Fresh NVS (or unset key) → rejoin_first. Unit env has no prior write.
-    TEST_ASSERT_EQUAL(wifiManager::ProvisioningStrategy::REJOIN_FIRST,
-                      wifiManager::getProvisioningStrategy());
-    TEST_ASSERT_EQUAL_STRING("rejoin_first", wifiManager::provisioningStrategyString());
-}
-
-void testProvisioningStrategyRoundTrip() {
-    TEST_ASSERT_TRUE(wifiManager::setProvisioningStrategy("scan_first"));
-    TEST_ASSERT_EQUAL(wifiManager::ProvisioningStrategy::SCAN_FIRST,
-                      wifiManager::getProvisioningStrategy());
-    TEST_ASSERT_EQUAL_STRING("scan_first", wifiManager::provisioningStrategyString());
-
-    TEST_ASSERT_TRUE(wifiManager::setProvisioningStrategy("rejoin_first"));
-    TEST_ASSERT_EQUAL(wifiManager::ProvisioningStrategy::REJOIN_FIRST,
-                      wifiManager::getProvisioningStrategy());
-}
-
-void testProvisioningStrategyRejectsUnknown() {
-    // Seed a known value, then reject — mode must stay unchanged.
-    TEST_ASSERT_TRUE(wifiManager::setProvisioningStrategy("rejoin_first"));
-    TEST_ASSERT_FALSE(wifiManager::setProvisioningStrategy("bogus"));
-    TEST_ASSERT_EQUAL_STRING("rejoin_first", wifiManager::provisioningStrategyString());
-}
-
 // ---------------------------------------------------------------------------
 // SoftAP lifecycle. `deadlineReached` is pure and is the ONLY deadline
 // comparison in the AP idle / teardown-grace / sleep-stagger chain, so its
@@ -181,9 +156,6 @@ void setup() {
     RUN_TEST(testBuildNetworksCsvSsidExactlyFitsBudget);
     // v2 transport + provisioning_strategy
     RUN_TEST(testTransportKindIdleByDefault);
-    RUN_TEST(testProvisioningStrategyDefaultsToRejoinFirst);
-    RUN_TEST(testProvisioningStrategyRoundTrip);
-    RUN_TEST(testProvisioningStrategyRejectsUnknown);
     // SoftAP lifecycle (deadlineReached is pure; the rest pin the idle contract)
     RUN_TEST(testDeadlineNotReachedBefore);
     RUN_TEST(testDeadlineReachedExactlyOnDeadline);

@@ -31,6 +31,10 @@ export const ICON_MAP: Record<string, string> = {
   wifi_tethering: 'wifi-strength-4',
   translate: 'translate',
   arrow_back: 'arrow-left',
+  // Direction of travel inside the composite connection-mode icons
+  // (ConnectionFlowIcon): thin so it reads as a connector between the two end
+  // glyphs rather than as a third symbol competing with them.
+  arrow_forward: 'arrow-right-thin',
   notifications: 'bell',
   notifications_none: 'bell-outline',
   // Nav-rail log feed — filled while its panel is open, outline while closed,

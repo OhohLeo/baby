@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { View, StyleSheet, Pressable, ScrollView } from 'react-native';
 import { Text, Icon } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
@@ -6,12 +6,8 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import type { AppNotification, NotificationKind } from '@/types/notification';
-import RailPopover from './RailPopover';
-
-type NotificationCenterProps = {
-  visible: boolean;
-  onClose: () => void;
-};
+import { formatDateTime } from '@/utils/datetime';
+import FeedPage from '@/components/FeedPage';
 
 function kindIcon(kind: NotificationKind): string {
   switch (kind) {
@@ -39,43 +35,40 @@ function kindColor(kind: NotificationKind, t: ReturnType<typeof useThemeTokens>)
       return t.error;
     case 'sleeping':
       // Sleep is a passive end-of-session state — the same muted surface colour
-      // as 'disconnected' keeps the panel visually calm.
+      // as 'disconnected' keeps the page visually calm.
       return t.onSurfaceVar;
     case 'photo':
       return t.primary;
   }
 }
 
-function formatTime(createdAt: number): string {
-  return new Date(createdAt).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
 /**
- * Connection-event feed, anchored off the notification bell in the nav rail.
+ * Connection-event feed, as a routed page (`/notifications`).
  *
  * A flat, newest-first list: the store already caps and orders it, and grouping
  * by kind would bury the thing the user opened it for (what just happened).
- * All the panel chrome — position, header, card — belongs to `RailPopover`,
- * which the log feed shares.
+ * A `ScrollView` is enough here — the store keeps at most 50 items, unlike the
+ * log feed's 999.
  */
-const NotificationCenter: React.FC<NotificationCenterProps> = ({ visible, onClose }) => {
+const NotificationsScreen = () => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const items = useNotificationsStore((state) => state.items);
   const clear = useNotificationsStore((state) => state.clear);
   const remove = useNotificationsStore((state) => state.remove);
+  const markAllRead = useNotificationsStore((state) => state.markAllRead);
+
+  // Same rule as the log page: the badge means "arrived while you were not
+  // looking", so it stays clear while this page is on screen. A notification
+  // landing here is already in front of the user; counting it as unread on the
+  // rail beside it would be counting something they can see.
+  useEffect(() => {
+    markAllRead();
+  }, [markAllRead, items.length]);
 
   return (
-    <RailPopover
-      visible={visible}
+    <FeedPage
       title={translate('notifications.title')}
-      onClose={onClose}
-      closeLabel={translate('notifications.closeLabel')}
       action={
         items.length > 0 ? { label: translate('notifications.clearAll'), onPress: clear } : null
       }
@@ -85,13 +78,13 @@ const NotificationCenter: React.FC<NotificationCenterProps> = ({ visible, onClos
           {translate('notifications.empty')}
         </Text>
       ) : (
-        <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
+        <ScrollView keyboardShouldPersistTaps="handled">
           {items.map((item) => (
             <NotificationRow key={item.id} item={item} onRemove={() => remove(item.id)} />
           ))}
         </ScrollView>
       )}
-    </RailPopover>
+    </FeedPage>
   );
 };
 
@@ -102,7 +95,7 @@ type RowProps = {
 
 const NotificationRow: React.FC<RowProps> = ({ item, onRemove }) => {
   const t = useThemeTokens();
-  const { t: translate } = useLocale();
+  const { t: translate, locale } = useLocale();
   const color = kindColor(item.kind, t);
 
   return (
@@ -117,7 +110,7 @@ const NotificationRow: React.FC<RowProps> = ({ item, onRemove }) => {
           {item.title}
         </Text>
         <Text style={[styles.rowTime, { color: t.onSurfaceVar }]}>
-          {formatTime(item.createdAt)}
+          {formatDateTime(item.createdAt, locale)}
         </Text>
       </View>
       <Pressable
@@ -138,9 +131,6 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     fontSize: 14,
     lineHeight: 20,
-  },
-  list: {
-    maxHeight: 260,
   },
   // The `InfoRow` rhythm, so a notification row and a Settings row read as the
   // same kind of thing.
@@ -174,4 +164,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default NotificationCenter;
+export default NotificationsScreen;

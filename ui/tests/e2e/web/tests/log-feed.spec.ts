@@ -5,13 +5,16 @@ import {
 } from './helpers/provisioning-stub';
 
 /**
- * The device log feed: enabled from Settings, read from the nav rail.
+ * The device log feed: enabled from Settings, read on its own `/logs` page.
  *
  * The stub pushes three lines on START — a full bunyan record, the Logger's
  * short internal variant (no name/hostname/pid), and a truncated one. All three
- * must reach the panel: the BLE framing contract is explicitly
+ * must reach the page: the BLE framing contract is explicitly
  * lossy-but-never-corrupt, so dropping the unparseable line would hide exactly
  * the incident someone turned streaming on to see.
+ *
+ * The rail entry is a LINK now, not a popover trigger — there is no close
+ * button, and leaving means navigating somewhere else.
  */
 test.describe('Log feed', () => {
   test('appears in the rail only once streaming is on, and reads every line shape', async ({
@@ -44,11 +47,19 @@ test.describe('Log feed', () => {
     await expect(page.getByText('ERROR', { exact: true })).toBeVisible();
     await expect(page.getByText('INFO', { exact: true })).toBeVisible();
 
-    // Export is offered from the top of the panel once there is anything to
+    // Export is offered from the top of the page once there is anything to
     // export, per the feature's "exported from the top of this menu".
     await expect(page.getByLabel('Export')).toBeVisible();
 
-    await page.getByLabel('Close logs').click();
+    // Leaving is navigation, not dismissal: the rail's Settings destination
+    // takes over the content column and the lines are no longer on screen.
+    await page.getByLabel('Settings').click();
+    await expect(page.getByText('Selected device')).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('connected to HomeWiFi')).toHaveCount(0);
+
+    // ...and the feed is still there when we come back — the buffer outlives
+    // the page, which is the whole reason it lives in a store.
+    await logsButton.click();
+    await expect(page.getByText('connected to HomeWiFi')).toBeVisible({ timeout: 10000 });
   });
 });

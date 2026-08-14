@@ -1,7 +1,7 @@
 ---
 id: 2026-08-13-2207-424a7160-connection-mode-notifications
 title: Connection modes (none / Bluetooth / direct / network) + rail notification & log surfaces
-status: validated   # under_review | objection_raised | agreed | validated | blocked
+status: under_review   # under_review | objection_raised | agreed | validated | blocked
 created: 2026-08-13
 ---
 
@@ -41,9 +41,29 @@ export what has been collected.
 
 ### Hardware
 - Existing ESP32-S3 Bluetooth and Wi-Fi radios; no new hardware.
-- The physical long-press escape hatch that forces the device back to Bluetooth is
-  unchanged.
 - The wake source that brings the device back out of deep sleep is unchanged.
+- **The two button gestures mean two different things.**
+  - A **single press** takes a photo — and, like every wake, brings the camera up on
+    Bluetooth so the app can reach it. If nobody connects, it goes back to sleep on its
+    own after the usual quiet period.
+  - A **long press — three seconds or more** — is the request for Bluetooth alone, and
+    remains the escape hatch that forces the device back to it. It takes no photo.
+- **The camera always starts on Bluetooth**, whatever woke it — a power-on, a button, a
+  timer. Every wake leaves it connectable; it raises no Wi-Fi of its own at boot, ever.
+- **The camera remembers nothing about a connection.** No network, no password, no
+  Bluetooth pairing survives a power cycle, so every session establishes a connection for
+  real rather than replaying a cached one. That is deliberate for now: a wrong password
+  re-tried on every boot reads as a flaky radio rather than as bad credentials, and this
+  is the period where we want the establishment path itself proven.
+- **The device never goes looking for Wi-Fi networks on its own.** Scanning happens only
+  when the app asks for it over Bluetooth.
+- **Reaching a network is therefore always a scan and a choice**: the app asks the camera
+  what it can see, the user picks one and supplies its password, and the camera joins with
+  what it was just given. There is no "rejoin what you had".
+- **Once a connection is established, only the app decides when it ends.** An inactivity
+  timer must not drop a live link; the app asks for sleep when it is done. The bounded
+  window that follows a long press is unaffected — it bounds *waiting for someone to
+  connect*, and ends when they do.
 
 ### Transport
 - **No new wire concept for the four modes.** Each mode is an app-side name for a state
@@ -89,14 +109,36 @@ export what has been collected.
 - A failed mode change is never silent: the app surfaces it and offers the way forward,
   and the device reverts per the existing switch contract.
 - Devices added over Wi-Fi still cannot move to Bluetooth, and the control explains why.
-- The notification bell lives in the navigation rail. Its panel uses the Settings visual
-  language and stays a popover.
-- Log streaming is enabled and disabled **only** from Settings. While it is enabled, a
-  log entry appears in the rail below the bell, showing a count of lines received since
-  it was last opened. Opening it clears the count.
+- The notification bell lives in the navigation rail. **Both global feeds — notifications
+  and the device log — are ordinary pages, reached from the rail like any other
+  destination**, not floating panels. A panel anchored to the rail could never be more
+  than a fraction of the window, which is the wrong shape for reading a long log; and the
+  feeds were already asked to look like Settings, so they should simply *be* pages that do.
+- Log streaming is enabled and disabled **only** from Settings, and Settings says nothing
+  else about the logs — not how many lines have arrived, not whether the window has
+  turned over. Those belong on the log page, which is where they can be acted on.
+- While streaming is enabled, a log entry appears in the rail below the bell, showing a
+  count of lines received since it was last opened. Opening it clears the count.
+- **The collected lines survive navigation.** Walking from Settings to the log page must
+  not stop the stream or discard what it has gathered — the user is navigating *towards*
+  the thing they collected.
 - The app retains a bounded, most-recent window of log lines — older lines are discarded
   as new ones arrive — and the collected lines can be exported from the top of the log
-  panel. Collected lines are not expected to survive an app restart.
+  page. Collected lines are not expected to survive an app restart.
+- **The connection-mode control is icons, not words.** Four named modes do not fit a
+  phone. Each mode gets a glyph that says what it does — asleep, Bluetooth, the phone
+  joining the camera, the camera joining the network — with the active mode's name written
+  out beneath. Bluetooth and Wi-Fi keep distinct, consistent colours so the mode's identity
+  is readable at a glance and does not change with selection.
+- **Choosing a language is a setting, not a destination.** It moves out of the navigation
+  rail into Settings, and states every language it offers rather than cycling blindly
+  through them.
+- **A link the app can prove is live decides the mode.** Whenever the app establishes or
+  observes a connection, the mode follows it. A device that was put to sleep and has since
+  been reconnected is not "no connection", and must never be presented as one.
+- **A failed mode change returns the device to the mode it started in** — not just in what
+  the app says, but in the link itself. Half-applied state (presented as one mode, painted
+  as another, reachable on neither) is never an acceptable resting place.
 
 ## 3. Verdict
 - **ESP32**: Feasible — one new HTTP route reusing the existing sleep sequence and the
@@ -123,16 +165,57 @@ export what has been collected.
       states that reaching it means going through Bluetooth first.
 - [ ] A failed or interrupted mode change is surfaced, with a way forward, and the device
       reverts per the existing switch contract.
-- [ ] The notification bell is in the navigation rail directly above the language
-      control, and its panel opens beside the rail using the Settings visual language.
+- [ ] The notification bell is in the navigation rail, and opening it navigates to a
+      notifications page laid out in the Settings visual language.
 - [ ] Log streaming is enabled only from Settings; while enabled, the rail shows a log
       entry below the bell with a count of lines received since it was last opened, which
-      clears on open.
+      clears on open and leads to a log page.
+- [ ] Settings shows the streaming switch and nothing else about the logs.
+- [ ] Navigating from Settings to the log page neither stops the stream nor loses a line.
 - [ ] The log window is bounded to the most recent lines, discarding oldest first, and
-      the collected lines can be exported from the log panel on web and on Android.
+      the collected lines can be exported from the log page on web and on Android.
+- [ ] The connection-mode control shows only icons, with the active mode named beneath it,
+      and fits a phone screen in both languages.
+- [ ] Language is chosen from Settings, lists every language offered, and is absent from
+      the navigation rail.
+- [ ] Reconnecting over Bluetooth to a device that was put to sleep shows **Bluetooth**,
+      not **No connection**.
+- [ ] A single press captures one photo and leaves the device connectable over Bluetooth,
+      with no Wi-Fi activity of any kind; it sleeps on its own if nobody connects.
+- [ ] A press held three seconds or longer brings Bluetooth back and takes no photo.
+- [ ] After any sleep, a button press wakes the device again — going to sleep never
+      strands it beyond the reach of the button.
+- [ ] No Wi-Fi scan happens unless the app asked for one over Bluetooth.
+- [ ] A power-on boot starts on Bluetooth and shows no Wi-Fi activity of any kind.
+- [ ] Choosing the network mode asks for a network and a password every time, and never
+      reports a failure on the way there.
+- [ ] After a power cycle, a camera the app remembers as being on Wi-Fi is picked back up
+      over Bluetooth instead of leaving the user at a dead end.
+- [ ] A connected device is not put to sleep by inactivity — only by an explicit request
+      from the app.
+- [ ] A failed mode change leaves the device back on its previous connection.
 - [ ] Contracts lint clean: `yarn workspace iot-contracts run validate-all`.
 
 ## 5. Open Questions
+- **A connected device now has no automatic power backstop.** "Only the app ends a
+  connection" is what was asked for, and it is implemented, but it means a phone that
+  connects and is then pocketed keeps the camera awake until the battery is flat. This now
+  extends to Wi-Fi: a phone that joined the camera's hotspot and goes quiet also keeps it
+  awake — its network is no longer taken away by a timer. The bounded wait after a long
+  press still protects the case where nobody connects at all. A follow-up could add a much
+  longer safety timeout, or have the app release the link when it goes to the background.
+- **Automatic boot Wi-Fi is withdrawn entirely.** `smart-wifi-provisioning` had the device
+  scan on boot under one strategy, rejoin a stored network under the other, and scan again
+  by itself whenever a rejoin failed. All three are gone, along with the stored credentials
+  they depended on. That earlier feature is validated and stays as it was written; this one
+  supersedes that part of it. The strategy setting is gone with them — with nothing stored
+  there is nothing for a strategy to choose between, so the device no longer accepts or
+  reports it on any surface.
+- **Forgetting credentials is a "for now" decision, not a destination.** It buys certainty
+  that the connection path works, at the cost of re-entering a password after every power
+  cut. Once establishment is trusted, remembering a network again is a contained change on
+  both sides — the provisioning vocabulary (scan, then join with what you were just given)
+  is unchanged; only the "rejoin what you had" vocabulary was removed.
 - **No log path over Wi-Fi.** The pull-style HTTP log endpoint is specified in
   `/contracts/http/openapi.yaml` but implemented nowhere, and the Settings log section is
   gated on a Bluetooth pairing. The log feed is therefore Bluetooth-only in this feature.

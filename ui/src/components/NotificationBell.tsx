@@ -8,7 +8,8 @@ import { iconButtonStyles } from '@/constants/icon-button';
 import { selectUnreadCount, useNotificationsStore } from '@/stores/notifications-store';
 
 type NotificationBellProps = {
-  open: boolean;
+  /** True while `/notifications` is the current route. */
+  active: boolean;
   onPress: () => void;
   style?: StyleProp<ViewStyle>;
 };
@@ -20,11 +21,13 @@ type NotificationBellProps = {
  * it. It used to float over the content area at 36x36 with a `surface2` fill,
  * which reads undersized and out of place in that row.
  *
- * Open state is signalled by the filled-vs-outline glyph swap, not by a
- * background — same as the theme toggle's sun/moon.
+ * It navigates to the `/notifications` page rather than opening a panel, so
+ * `active` means "that page is showing" and is reported as `selected` — the
+ * state a destination has, where a popover had `expanded`. The filled-vs-outline
+ * glyph swap carries it visually, same as the theme toggle's sun/moon.
  */
 
-const NotificationBell: React.FC<NotificationBellProps> = ({ open, onPress, style }) => {
+const NotificationBell: React.FC<NotificationBellProps> = ({ active, onPress, style }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const unread = useNotificationsStore((state) => selectUnreadCount(state.items));
@@ -33,13 +36,13 @@ const NotificationBell: React.FC<NotificationBellProps> = ({ open, onPress, styl
     <Pressable
       onPress={onPress}
       accessibilityLabel={translate('notifications.openLabel')}
-      accessibilityState={{ expanded: open }}
+      accessibilityState={{ selected: active }}
       style={[iconButtonStyles.button, style]}
     >
       <Icon
-        source={mapIcon(open || unread > 0 ? 'notifications' : 'notifications_none')}
+        source={mapIcon(active || unread > 0 ? 'notifications' : 'notifications_none')}
         size={22}
-        color={t.onSurfaceVar}
+        color={active ? t.primary : t.onSurfaceVar}
       />
       {unread > 0 && (
         <View style={styles.badgeWrap} pointerEvents="none">

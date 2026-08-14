@@ -5,7 +5,11 @@ import { BOOT_STATUS_PROBE_TIMEOUT_MS } from '@/constants/ble';
 import type { Key } from '@/i18n/translations';
 import type { NotifyPayload } from '@/types/notification';
 import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
-import { adoptedAsWifiUpdate, httpRetryDeviceHooks } from '@/utils/wifi-provisioning';
+import {
+  adoptedAsWifiUpdate,
+  httpRetryDeviceHooks,
+  softApLostUpdate,
+} from '@/utils/wifi-provisioning';
 
 type Translate = (key: Key, options?: Record<string, string | number>) => string;
 
@@ -49,6 +53,33 @@ export async function connectDevice(
     const target = device.ip ? `http://${device.ip}` : undefined;
     const ok = await fetchHealth(target, httpRetryDeviceHooks(device.id, updateDevice));
     if (!ok) {
+      // U8 IN REVERSE. The device forgets its network on every power cycle and
+      // always comes back advertising on Bluetooth, so "remembered as Wi-Fi,
+      // unreachable over HTTP" is now the ordinary state after a power cut — not
+      // a fault. Chase it onto BLE before giving up, exactly as the BLE branch
+      // below probes HTTP when a pair fails.
+      //
+      // Guarded like U8: a Wi-Fi-ADDED device has no BLE identity to pair with;
+      // a switch in flight owns its own outcome; and `skipBootProbe` callers are
+      // driving a mode change that this would fight.
+      if (!skipBootProbe && device.connectionSwitch === undefined && device.transport !== 'wifi') {
+        const paired = await ble.pairDevice(device.id).then(
+          () => true,
+          () => false,
+        );
+        if (paired) {
+          // `softApLostUpdate` already encodes "back on BLE IS Bluetooth mode":
+          // it clears the Wi-Fi paint and sets the mode, so the picker follows
+          // the device instead of insisting on the link it used to have.
+          updateDevice(device.id, {
+            ...softApLostUpdate(),
+            paired: true,
+            connected: true,
+            btState: 'connected',
+          });
+          return;
+        }
+      }
       // Mirror the BLE failure path: a device whose health check just failed
       // must not keep reporting `connected`, or DevicesList goes on offering
       // Disconnect for a link that is gone.
@@ -67,10 +98,18 @@ export async function connectDevice(
 
   try {
     await ble.pairDevice(device.id);
+    // A proven pair IS Bluetooth mode — under the exclusivity invariant BLE
+    // being up means no Wi-Fi stack is. Stating it here is what stops a device
+    // left at `'off'` by switchToOff from reading "No connection" forever:
+    // `connectionMode` is persisted and `connectionModeOf` returns the stored
+    // value first, so nothing else would ever clear it. Deliberately does NOT
+    // touch `connectionSwitch` — switchToBluetooth owns that marker while its
+    // bounded reconnect loop is still running.
     updateDevice(device.id, {
       paired: true,
       connected: true,
       btState: 'connected',
+      connectionMode: 'bluetooth',
     });
   } catch (err) {
     // U8 — skipped while a connection switch is in flight: during a Wi-Fi→Bluetooth

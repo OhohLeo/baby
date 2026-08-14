@@ -7,9 +7,6 @@ namespace wifiManager {
 
 enum class WifiMode : uint8_t { IDLE, STA, AP, HOTSPOT };
 
-// Boot Wi-Fi provisioning policy (NVS-backed). Default is REJOIN_FIRST.
-enum class ProvisioningStrategy : uint8_t { REJOIN_FIRST, SCAN_FIRST };
-
 // Non-blocking connect / scan poll results. Call from loop() each tick.
 enum class AsyncPoll : uint8_t {
     Idle,        // no async op in flight
@@ -102,15 +99,9 @@ const char* transportKind();
 // does not fit the `maxBytes` body budget (no trailing comma).
 String buildNetworksCsv(const String* ssids, size_t count, size_t maxBytes);
 
-bool saveCredentials(const String& ssid, const String& password);
-bool loadCredentials(String& ssid, String& password);
-bool hasStoredCredentials();
-
-ProvisioningStrategy getProvisioningStrategy();
-// Persists strategy to NVS. Returns false for an unknown string (no write).
-bool setProvisioningStrategy(const String& value);
-// Canonical string for the current strategy (rejoin_first | scan_first).
-const char* provisioningStrategyString();
+// NO credential accessors: Wi-Fi credentials are never stored. Every bring-up
+// takes them from the request that asked for it (`CONNECT:` / `HOTSPOT:`), so
+// nothing about a connection survives a power cycle. See the note in the .cpp.
 
 }  // namespace wifiManager
 

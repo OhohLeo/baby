@@ -36,7 +36,6 @@ jest.mock('@/services/http', () => ({
   fetchStatus: jest.fn(async () => ({
     mode: 'AP',
     current_transport: 'wifi_ap',
-    provisioning_strategy: 'rejoin_first',
     storage_free: 1024,
   })),
 }));
@@ -71,7 +70,6 @@ const REJOIN_MAX = 3;
 const AP_STATUS = {
   mode: 'AP',
   current_transport: 'wifi_ap',
-  provisioning_strategy: 'rejoin_first',
   storage_free: 1024,
 };
 
@@ -653,7 +651,7 @@ describe('useSoftApJoin — connection switch interplay (exclusive-energy-modes)
     connectionSwitch: { target: 'bluetooth', state: 'switching', step: 'requesting' } as const,
   };
 
-  it('health failure marks an in-flight Wi-Fi switch failed — never a silent stall', async () => {
+  it('health failure reverts an in-flight Wi-Fi switch all the way back to Bluetooth', async () => {
     healthMock.mockResolvedValue(false);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
@@ -661,11 +659,13 @@ describe('useSoftApJoin — connection switch interplay (exclusive-energy-modes)
       connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'joining' },
     });
 
-    // The health probe IS the verify leg, so that is the row the modal paints
-    // the failure on.
+    // A failed switch returns the device to the mode it started in. Marking the
+    // switch failed and stopping there used to leave `connectionMode` on
+    // Bluetooth while every field around it still said Wi-Fi — and no live link
+    // at all, because the device tore BLE down to raise the AP. The verify leg
+    // is the row that broke, so that is what the modal paints.
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      wifiState: 'error',
-      httpRetrying: false,
+      ...FALLBACK_TO_BLE_UPDATE,
       connectionSwitch: { target: 'wifi_direct', state: 'failed', step: 'verifying' },
     });
     warn.mockRestore();

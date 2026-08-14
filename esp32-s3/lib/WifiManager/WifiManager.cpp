@@ -1,6 +1,5 @@
 #include "WifiManager.h"
 
-#include <Preferences.h>
 #include <WiFi.h>
 #include <esp_coexist.h>
 
@@ -94,7 +93,11 @@ void cancelAsync() {
         WiFi.scanDelete();
     }
     if (s_asyncKind == AsyncKind::Connect) {
-        WiFi.disconnect(false, false);
+        // eraseap=true everywhere we disconnect: with WiFi.persistent(false)
+        // the driver no longer writes credentials, so the erase is
+        // belt-and-braces to scrub any record a pre-no-memory firmware left in
+        // nvs.net80211 on a device flashed over the old build.
+        WiFi.disconnect(false, true);
     }
     s_asyncKind = AsyncKind::None;
 }
@@ -114,8 +117,18 @@ bool beginConnect(const String& ssid, const String& password, WifiMode resultMod
     // IP, then our timeout tears the link down with ASSOC_LEAVE).
     preferWifiCoex();
 
+    // Never let the driver copy these credentials into nvs.net80211: nothing
+    // about a connection survives a power cycle, and every bring-up carries
+    // its own SSID/password from the request that asked for it.
+    WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid.c_str(), password.c_str());
+    // No driver-initiated reconnects: a dropped link is reported and stays
+    // down until the app asks again. (The driver still retries ONCE on the
+    // first failed association regardless of this flag — that single retry
+    // lands inside our own WIFI_CONNECT_TIMEOUT_MS window, so the UI still
+    // sees one piloted attempt with one terminal outcome.)
+    WiFi.setAutoReconnect(false);
     s_connectResultMode = resultMode;
     s_connectStartMs = millis();
     s_asyncKind = AsyncKind::Connect;
@@ -139,7 +152,7 @@ AsyncPoll pollConnect() {
         // (STA_CONNECTED event with status still != WL_CONNECTED).
         LOG_ERROR(TAG_WIFI, "Wi-Fi connection failed (timeout) status=%d ip=%s",
                   static_cast<int>(WiFi.status()), WiFi.localIP().toString().c_str());
-        WiFi.disconnect(false, false);
+        WiFi.disconnect(false, true);
         s_asyncKind = AsyncKind::None;
         return AsyncPoll::Failed;
     }
@@ -248,6 +261,7 @@ bool startSoftAP() {
     }
     LOG_INFO(TAG_WIFI, "Starting SoftAP: %s", cfg::SOFTAP_SSID);
 
+    WiFi.persistent(false);  // same no-memory guard as beginConnect()
     WiFi.mode(WIFI_AP);
     // 4th arg is ssid_hidden (0 = broadcast). WPA2 is applied automatically once a
     // passphrase is set; passing an auth-mode enum here would hide the SSID.
@@ -273,7 +287,7 @@ void disconnect() {
     // two teardown entry points cannot drift apart. It returns false when no AP
     // was up, which is the STA/HOTSPOT branch below.
     if (!stopSoftAp()) {
-        WiFi.disconnect(true);
+        WiFi.disconnect(true, true);
         currentMode = WifiMode::IDLE;
         preferBalanceCoex();
     }
@@ -317,106 +331,21 @@ String getSSID() {
     return "";
 }
 
-bool saveCredentials(const String& ssid, const String& password) {
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, false)) {
-        LOG_ERROR(TAG_WIFI, "Failed to open NVS namespace");
-        return false;
-    }
-
-    bool ok = prefs.putString(cfg::NVS_WIFI_SSID_KEY, ssid) > 0;
-    ok = ok && prefs.putString(cfg::NVS_WIFI_PASS_KEY, password) > 0;
-    prefs.end();
-
-    if (ok) {
-        LOG_INFO(TAG_WIFI, "Wi-Fi credentials saved to NVS");
-    }
-    return ok;
-}
-
-bool loadCredentials(String& ssid, String& password) {
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, true)) {
-        LOG_ERROR(TAG_WIFI, "Failed to open NVS namespace (read-only)");
-        return false;
-    }
-
-    ssid = prefs.getString(cfg::NVS_WIFI_SSID_KEY, "");
-    password = prefs.getString(cfg::NVS_WIFI_PASS_KEY, "");
-    prefs.end();
-
-    if (ssid.length() > 0) {
-        LOG_INFO(TAG_WIFI, "Wi-Fi credentials loaded from NVS");
-        return true;
-    }
-
-    return false;
-}
-
-bool hasStoredCredentials() {
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, true)) {
-        return false;
-    }
-
-    String ssid = prefs.getString(cfg::NVS_WIFI_SSID_KEY, "");
-    prefs.end();
-
-    return ssid.length() > 0;
-}
-
-// RAM cache for GET_PREF / GET /status — avoids opening NVS on every poll.
-static bool s_strategyLoaded = false;
-static ProvisioningStrategy s_strategy = ProvisioningStrategy::REJOIN_FIRST;
-
-static void ensureStrategyLoaded() {
-    if (s_strategyLoaded) {
-        return;
-    }
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, true)) {
-        s_strategy = ProvisioningStrategy::REJOIN_FIRST;
-        s_strategyLoaded = true;
-        return;
-    }
-    String raw = prefs.getString(cfg::NVS_WIFI_STRATEGY_KEY, cfg::WIFI_STRATEGY_REJOIN_FIRST);
-    prefs.end();
-    s_strategy = (raw == cfg::WIFI_STRATEGY_SCAN_FIRST) ? ProvisioningStrategy::SCAN_FIRST
-                                                        : ProvisioningStrategy::REJOIN_FIRST;
-    s_strategyLoaded = true;
-}
-
-ProvisioningStrategy getProvisioningStrategy() {
-    ensureStrategyLoaded();
-    return s_strategy;
-}
-
-bool setProvisioningStrategy(const String& value) {
-    if (value != cfg::WIFI_STRATEGY_REJOIN_FIRST && value != cfg::WIFI_STRATEGY_SCAN_FIRST) {
-        LOG_WARNING(TAG_WIFI, "Rejected unknown provisioning_strategy: %s", value.c_str());
-        return false;
-    }
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, false)) {
-        LOG_ERROR(TAG_WIFI, "Failed to open NVS namespace for strategy write");
-        return false;
-    }
-    bool ok = prefs.putString(cfg::NVS_WIFI_STRATEGY_KEY, value) > 0;
-    prefs.end();
-    if (ok) {
-        s_strategy = (value == cfg::WIFI_STRATEGY_SCAN_FIRST) ? ProvisioningStrategy::SCAN_FIRST
-                                                              : ProvisioningStrategy::REJOIN_FIRST;
-        s_strategyLoaded = true;
-        LOG_INFO(TAG_WIFI, "provisioning_strategy saved: %s", value.c_str());
-    }
-    return ok;
-}
-
-const char* provisioningStrategyString() {
-    return getProvisioningStrategy() == ProvisioningStrategy::SCAN_FIRST
-               ? cfg::WIFI_STRATEGY_SCAN_FIRST
-               : cfg::WIFI_STRATEGY_REJOIN_FIRST;
-}
+// NO CREDENTIAL STORAGE, DELIBERATELY.
+//
+// `saveCredentials` / `loadCredentials` / `hasStoredCredentials` used to live
+// here, backed by the `ssid` / `password` keys of the `wifi_creds` namespace.
+// They are gone: nothing about a connection survives a power cycle, so every
+// session has to establish one for real rather than replay a cached one — which
+// is what stale credentials were quietly doing (a wrong password re-tried on
+// every boot reads as a flaky radio, not as bad credentials).
+//
+// Every Wi-Fi bring-up therefore takes its SSID and password from the request
+// that asked for it — `CONNECT:` and `HOTSPOT:` carry them, and both already
+// passed them straight to `beginConnect()`; NVS was only ever written
+// afterwards. `START_AP` needs none. The `provisioning_strategy` preference
+// that shared the namespace is gone with them: with no stored network there is
+// nothing for a strategy to choose between.
 
 bool beginScan() {
     if (isAsyncBusy()) {
@@ -453,9 +382,7 @@ bool beginScan() {
         return true;
     }
 
-    // 2nd arg `false` keeps NVS credentials so a subsequent reconnect can
-    // still see the stored SSID/pass.
-    WiFi.disconnect(false, false);
+    WiFi.disconnect(false, true);
     if (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) {
         currentMode = WifiMode::IDLE;
     }

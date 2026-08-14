@@ -35,7 +35,6 @@ const fr: TranslationDictionary = {
     openDevices: 'Ouvrir les appareils',
     closeDevices: 'Fermer les appareils',
     toggleTheme: 'Changer le thème',
-    switchLanguage: 'Changer de langue',
     disconnectDevice: 'Déconnecter {{name}}',
     connectDevice: 'Connecter {{name}}',
     deleteDevice: 'Supprimer {{name}}',
@@ -51,9 +50,11 @@ const fr: TranslationDictionary = {
     openDevicesHint:
       'Ouvrez Appareils depuis la barre latérale pour ajouter ou sélectionner un équipement.',
     appVersion: "Version de l'application",
+    language: 'Langue',
+    // Autonymes, volontairement non traduits.
+    languageEnglish: 'English',
+    languageFrench: 'Français',
     connectionMode: 'Mode de connexion',
-    connectionModeHint:
-      'Aucune connexion met la caméra en sommeil profond. Le Bluetooth capture les photos mais ne peut pas les afficher. Connexion directe rejoint le Wi-Fi de la caméra ; Rejoindre le réseau remet la caméra sur votre Wi-Fi domestique. Les deux affichent les photos.',
     modeOff: 'Aucune connexion',
     modeBluetooth: 'Bluetooth',
     modeWifiDirect: 'Connexion directe',
@@ -89,11 +90,6 @@ const fr: TranslationDictionary = {
     empty: 'Aucun journal.',
     stopped: 'Flux arrêté',
     bufferTruncated: 'Tampon plein — lignes les plus anciennes supprimées',
-    collected: {
-      zero: 'Aucun journal.',
-      one: '{{count}} ligne collectée — ouvrez Journaux dans la barre latérale',
-      other: '{{count}} lignes collectées — ouvrez Journaux dans la barre latérale',
-    },
     closeLabel: 'Fermer les journaux',
     export: 'Exporter',
     exportFailed: 'Impossible d’exporter le fichier de journaux.',

@@ -50,6 +50,29 @@ type ConnectionModalProps = {
   onNotify: (payload: NotifyPayload) => void;
 };
 
+/**
+ * Which route a target implies, given what the attempt has reported so far.
+ *
+ * `wifi_network` is ALWAYS the provisioning run now — the device stores no
+ * credentials, so joining a network is always scan, pick, password — which makes
+ * it independent of the stateful `path` below. A `joining` report can only come
+ * from the hotspot route, so it corrects the list even if the attempt started
+ * elsewhere (or the app restarted mid-flow).
+ */
+function pathFor(
+  target: ConnectionMode,
+  step: ConnectionSwitchStep | undefined,
+  fallback: SwitchPath,
+): SwitchPath {
+  if (step === 'joining') {
+    return 'hotspot';
+  }
+  if (target === 'wifi_network') {
+    return 'manual';
+  }
+  return fallback;
+}
+
 function stepsFor(target: ConnectionMode, path: SwitchPath): ConnectionSwitchStep[] {
   if (target === 'off') {
     return OFF_STEPS;
@@ -71,9 +94,13 @@ function stepsFor(target: ConnectionMode, path: SwitchPath): ConnectionSwitchSte
  * the user without a second wiring path.
  *
  * Blocking while the switch runs — there is no clean way to abort one
- * mid-flight, so offering a close button would only produce a lie. It closes
- * itself once the target mode is reached (after a short hold on the completed
- * list); the failure state is the only one with buttons.
+ * mid-flight, so offering a close button would only produce a lie. Two states
+ * do carry buttons: a failure, and the network-choosing steps of a provisioning
+ * run, where nothing has been asked of the device beyond a scan and the user
+ * must be able to back out.
+ *
+ * It closes itself once the target mode is reached (after a short hold on the
+ * completed list).
  *
  * On failure it owns EVERY remaining route: retry the hotspot, fall back to
  * home Wi-Fi, or provision by hand — the last of which is why the standalone
@@ -98,9 +125,7 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
   } | null>(null);
 
   const sw = device.connectionSwitch;
-  // A `joining` report can only come from the hotspot path, so it corrects the
-  // list even if the attempt started elsewhere (or the app restarted mid-flow).
-  const effectivePath: SwitchPath = sw?.step === 'joining' ? 'hotspot' : path;
+  const effectivePath: SwitchPath = sw ? pathFor(sw.target, sw.step, path) : path;
   const steps = sw ? stepsFor(sw.target, effectivePath) : (succeeded?.steps ?? BLUETOOTH_STEPS);
   const target: ConnectionMode = sw?.target ?? succeeded?.target ?? 'wifi_network';
   const failed = sw?.state === 'failed';
@@ -134,7 +159,13 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
       // A cancelled failure clears the same field and must not qualify.
       const prevTarget = prevKey.split(':')[0] as ConnectionMode;
       if (mode === prevTarget) {
-        setSucceeded({ target: prevTarget, steps: stepsFor(prevTarget, effectivePath) });
+        setSucceeded({
+          target: prevTarget,
+          // `sw` is already gone, so ask what the TARGET implies rather than
+          // what the last render happened to be showing — otherwise a finished
+          // provisioning run holds up the three-step automatic list.
+          steps: stepsFor(prevTarget, pathFor(prevTarget, undefined, effectivePath)),
+        });
       }
     }
   }
@@ -182,7 +213,21 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
    * Connect and the device's answer was never heard: the modal sat on
    * "Asking the device to switch" forever.
    */
-  const manualInFlight = path === 'manual' && switchingToWifi;
+  // `effectivePath`, not `path`: a `wifi_network` attempt IS the provisioning
+  // run from its first render, so the form has to be on screen straight away
+  // rather than after a failure. A failed `wifi_direct` attempt still reaches it
+  // through the second clause, which is how the hotspot route falls back to
+  // provisioning the household network.
+  const manualInFlight = effectivePath === 'manual' && switchingToWifi;
+  /**
+   * The user is still choosing a network — nothing has been asked of the device
+   * beyond a scan. The modal is otherwise deliberately un-dismissable while a
+   * switch runs (there is no clean way to abort one mid-flight, so a close
+   * button would only lie), but that reasoning does not hold here: with the
+   * provisioning run now STARTING in this state, having no way out would trap
+   * the user the moment they picked the mode.
+   */
+  const userIsChoosing = sw?.step === 'scanning' || sw?.step === 'selecting';
   const showManualForm =
     switchingToWifi && (manualInFlight || (failed && canProvisionWifi(device)));
   const title = succeeded ? translate(doneKey(succeeded.target)) : translate(switchingKey(target));
@@ -261,12 +306,12 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
               </View>
             ) : null}
           </ScrollView>
-          {failed ? (
+          {failed || userIsChoosing ? (
             <View style={styles.actions}>
               <Button onPress={dismiss} accessibilityLabel={translate('common.cancel')}>
                 {translate('common.cancel')}
               </Button>
-              {switchingToWifi ? (
+              {failed && switchingToWifi ? (
                 <Button
                   onPress={() => retry(false)}
                   accessibilityLabel={translate('settings.useHomeWifi')}
@@ -274,7 +319,7 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
                   {translate('settings.useHomeWifi')}
                 </Button>
               ) : null}
-              {switchingToWifi && hotspotCapable ? (
+              {failed && switchingToWifi && hotspotCapable ? (
                 <Button
                   onPress={() => retry(true)}
                   accessibilityLabel={translate('settings.retryHotspot')}

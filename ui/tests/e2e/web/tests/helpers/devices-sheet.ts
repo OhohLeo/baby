@@ -63,11 +63,12 @@ export async function closeSheet(page: Page, locale: Locale = 'en') {
 }
 
 /**
- * Reveal the notification center, where connect/disconnect results now land.
+ * Navigate to the notifications page, where connect/disconnect results land.
  *
- * The bell only mounts once there is at least one notification, and the panel
- * stays collapsed until it is tapped (AppShell). The sheet is a Modal painted
- * over the bell, so it has to go first.
+ * The bell only mounts once there is at least one notification — that
+ * conditional mount is itself an assertion several specs rely on. It is a rail
+ * link to `/notifications` rather than a popover trigger, so this is a
+ * navigation. The sheet is a Modal painted over the bell, so it has to go first.
  */
 export async function openNotifications(page: Page) {
   await closeSheet(page);

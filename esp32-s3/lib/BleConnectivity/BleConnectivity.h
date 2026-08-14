@@ -42,8 +42,6 @@ void notifySwitching(const String& kind);
 // device reverts to the prior active transport and re-emits TRANSPORT:<old>.
 // feature.md §2.3 step 5 / §2.3.1.
 void notifySwitchFailed(const String& kind);
-// PREF:<value> — reply to GET_PREF / echo for SET_PREF.
-void notifyPref(const String& value);
 // PHOTO:<id> — unpadded decimal identifier after a durable capture.
 void notifyPhoto(uint32_t id);
 // PHOTO_FAILED — capture attempt failed; no identifier exists.

@@ -58,7 +58,6 @@ void handleStatus() {
                   : wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ? "HOTSPOT"
                                                                              : "IDLE";
     doc["current_transport"] = currentTransportKind();
-    doc["provisioning_strategy"] = wifiManager::provisioningStrategyString();
     doc["ip"] = wifiManager::getIPAddress();
     doc["ssid"] = wifiManager::getSSID();
     doc["rssi"] = wifiManager::getRSSI();
@@ -71,30 +70,6 @@ void handleStatus() {
 
     String response;
     serializeJson(doc, response);
-    pServer->send(200, "application/json", response);
-}
-
-void handlePutPrefs() {
-    noteActivity();
-    if (!pServer->hasArg("plain")) {
-        pServer->send(400, "application/json", "{\"error\":\"missing body\"}");
-        return;
-    }
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, pServer->arg("plain"));
-    if (err) {
-        pServer->send(400, "application/json", "{\"error\":\"invalid json\"}");
-        return;
-    }
-    const char* strategy = doc["provisioning_strategy"] | "";
-    if (!wifiManager::setProvisioningStrategy(String(strategy))) {
-        pServer->send(400, "application/json", "{\"error\":\"unknown provisioning_strategy\"}");
-        return;
-    }
-    JsonDocument out;
-    out["provisioning_strategy"] = wifiManager::provisioningStrategyString();
-    String response;
-    serializeJson(out, response);
     pServer->send(200, "application/json", response);
 }
 
@@ -441,7 +416,6 @@ void start() {
 
     pServer->on("/health", HTTP_GET, handleHealth);
     pServer->on("/status", HTTP_GET, handleStatus);
-    pServer->on("/prefs", HTTP_PUT, handlePutPrefs);
     pServer->on("/upload", HTTP_POST, []() {}, handleUpload);
     pServer->on("/transport", HTTP_POST, handlePostTransport);
     pServer->on("/capture", HTTP_POST, handlePostCapture);

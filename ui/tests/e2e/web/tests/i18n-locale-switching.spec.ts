@@ -2,13 +2,19 @@ import { test, expect, Page } from '@playwright/test';
 import { bluetoothTab, closeSheet, openAddView, wifiTab } from './helpers/devices-sheet';
 
 /**
- * E2E tests for i18n language switching (LocaleToggle).
+ * E2E tests for i18n language switching.
  *
- * The LocaleToggle cycles between `en` → `fr` → `en`. Its own accessibilityLabel
- * is translated (`nav.switchLanguage`), so after switching to French the button
- * must be found by its French label "Changer de langue".
+ * The language control is a segmented picker in Settings, NOT a nav-rail icon.
+ * It used to be a rail button that cycled `en` → `fr` → `en` on every tap; a
+ * rail is a list of destinations and a language is not one, and a cycling
+ * button never showed which languages existed.
  *
- * All UI components now use `useLocale().t()` for user-facing text, so switching
+ * Its segments are labelled with AUTONYMS ("English" / "Français") which are
+ * deliberately identical in both locales — so unlike the old toggle, the
+ * control's own labels are not proof that a switch happened. Every switch is
+ * confirmed against translated screen content instead.
+ *
+ * All UI components use `useLocale().t()` for user-facing text, so switching
  * the locale re-renders the entire Settings screen with translated strings.
  *
  * Selectors follow the project rules:
@@ -18,26 +24,26 @@ import { bluetoothTab, closeSheet, openAddView, wifiTab } from './helpers/device
  *   - Click hydration: wrapped in `toPass` to survive pre-hydration lost clicks.
  */
 
-/**
- * Returns the LocaleToggle locator for the given locale.
- * The button's accessibilityLabel is translated, so the selector changes.
- */
-function localeToggle(page: Page, locale: 'en' | 'fr') {
-  return page.getByLabel(locale === 'en' ? 'Switch language' : 'Changer de langue');
+/** The Settings language segment for the given locale (labels are autonyms). */
+function languageSegment(page: Page, locale: 'en' | 'fr') {
+  return page.getByLabel(locale === 'en' ? 'English' : 'Français', { exact: true });
+}
+
+/** The Settings screen title, which IS translated — the proof a switch landed. */
+function settingsTitle(page: Page, locale: 'en' | 'fr') {
+  return page.getByText(locale === 'en' ? 'Settings' : 'Paramètres', { exact: true }).first();
 }
 
 /**
- * Clicks the LocaleToggle with pre-hydration retry. Under parallel workers the
- * Expo dev bundle can paint the button before onPress is wired, dropping the
- * first click. `toPass` retries until the expected post-click state appears.
+ * Picks the other language, with pre-hydration retry. Under parallel workers the
+ * Expo dev bundle can paint the control before onPress is wired, dropping the
+ * first click. `toPass` retries until the translated title appears.
  */
 async function switchLocale(page: Page, from: 'en' | 'fr') {
   const to = from === 'en' ? 'fr' : 'en';
   await expect(async () => {
-    await localeToggle(page, from).click();
-    // After switching, the toggle's own accessibilityLabel changes.
-    // Wait for the new label to appear as proof the re-render happened.
-    await expect(localeToggle(page, to)).toBeVisible({ timeout: 2000 });
+    await languageSegment(page, to).click();
+    await expect(settingsTitle(page, to)).toBeVisible({ timeout: 2000 });
   }).toPass({ timeout: 15000 });
 }
 
@@ -52,18 +58,23 @@ test.describe('i18n Locale Switching E2E', () => {
     });
   });
 
-  // ─── 1. LocaleToggle visibility & accessibility ───────────────────────────
+  // ─── 1. Language control visibility & accessibility ───────────────────────
 
-  test('LocaleToggle button is visible in NavRail', async ({ page }) => {
-    await expect(page.getByLabel('Switch language')).toBeVisible();
+  test('language picker lives in Settings and names every language', async ({ page }) => {
+    // Both options are stated up front — the old cycling rail button showed one
+    // glyph and no indication of what pressing it would produce.
+    await expect(page.getByText('Language', { exact: true })).toBeVisible();
+    await expect(languageSegment(page, 'en')).toBeVisible();
+    await expect(languageSegment(page, 'fr')).toBeVisible();
   });
 
-  test('LocaleToggle sits between Settings nav and ThemeToggle', async ({ page }) => {
-    // All four NavRail elements should be visible simultaneously.
+  test('the nav rail no longer carries a language control', async ({ page }) => {
     await expect(page.getByLabel('Settings', { exact: true })).toBeVisible();
-    await expect(page.getByLabel('Switch language')).toBeVisible();
     await expect(page.getByLabel('Toggle theme')).toBeVisible();
     await expect(page.getByLabel('Devices', { exact: true })).toBeVisible();
+    // Moved into Settings — neither the English nor the French rail label exists.
+    await expect(page.getByLabel('Switch language')).toHaveCount(0);
+    await expect(page.getByLabel('Changer de langue')).toHaveCount(0);
   });
 
   // ─── 2. Language switching end-to-end ──────────────────────────────────────
@@ -104,7 +115,7 @@ test.describe('i18n Locale Switching E2E', () => {
     await expect(page.getByText('App version', { exact: true })).toBeVisible();
   });
 
-  test('LocaleToggle survives rapid cycling without crash', async ({ page }) => {
+  test('the language picker survives rapid switching without crash', async ({ page }) => {
     // en → fr → en → fr → en (4 switches = back to English)
     await switchLocale(page, 'en');
     await switchLocale(page, 'fr');
@@ -120,7 +131,7 @@ test.describe('i18n Locale Switching E2E', () => {
     await expect(page.getByText('Settings', { exact: true }).first()).toBeVisible({
       timeout: 5000,
     });
-    await expect(page.getByLabel('Switch language')).toBeVisible();
+    await expect(languageSegment(page, 'en')).toBeVisible();
   });
 
   // ─── 3. Single translation display (no duplication / no mixing) ────────────
@@ -230,7 +241,7 @@ test.describe('i18n Locale Switching E2E', () => {
   test('translation: strings identical in both locales remain stable', async ({ page }) => {
     // "Wi-Fi" and "Bluetooth" are spelled the same in en and fr, so the segment
     // tabs must survive the switch untouched. They live in the Devices sheet,
-    // and the LocaleToggle sits behind that modal — so close it before toggling.
+    // and the Settings language picker sits behind that modal — close it first.
     await openAddView(page, 'en');
     await expect(wifiTab(page)).toBeVisible();
     await expect(bluetoothTab(page)).toBeVisible();
@@ -251,7 +262,6 @@ test.describe('i18n Locale Switching E2E', () => {
   test('NavRail accessibility labels switch to French', async ({ page }) => {
     // English labels
     await expect(page.getByLabel('Settings', { exact: true })).toBeVisible();
-    await expect(page.getByLabel('Switch language')).toBeVisible();
     await expect(page.getByLabel('Toggle theme')).toBeVisible();
     await expect(page.getByLabel('Devices', { exact: true })).toBeVisible();
 
@@ -259,12 +269,15 @@ test.describe('i18n Locale Switching E2E', () => {
 
     // French labels
     await expect(page.getByLabel('Paramètres', { exact: true })).toBeVisible({ timeout: 5000 });
-    await expect(page.getByLabel('Changer de langue')).toBeVisible();
     await expect(page.getByLabel('Changer le thème')).toBeVisible();
     await expect(page.getByLabel('Appareils', { exact: true })).toBeVisible();
 
     // English labels should be gone.
-    await expect(page.getByLabel('Switch language')).not.toBeVisible();
+    await expect(page.getByLabel('Settings', { exact: true })).not.toBeVisible();
     await expect(page.getByLabel('Toggle theme')).not.toBeVisible();
+
+    // The picker's own labels are autonyms and deliberately do NOT translate.
+    await expect(languageSegment(page, 'en')).toBeVisible();
+    await expect(languageSegment(page, 'fr')).toBeVisible();
   });
 });

@@ -24,7 +24,7 @@ import {
   joinedSsid,
   releaseLocalNetwork,
 } from '@/services/network-binding';
-import type { ApJoinState, Device, ConnectionSwitch } from '@/types/device';
+import type { ApJoinState, Device, ConnectionSwitch, ConnectionSwitchStep } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
   connectedDeviceUpdate,
@@ -183,7 +183,7 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
      * HTTP to before unbinding), then nudge a BLE reconnect so
      * `useDeviceBleSession` picks the session back up on its own.
      */
-    const fallBackToBle = (trigger: string): void => {
+    const fallBackToBle = (trigger: string, failStep?: ConnectionSwitchStep): void => {
       if (cancelled) {
         return;
       }
@@ -205,8 +205,12 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       updateDevice(deviceId, {
         ...softApLostUpdate(),
         // Fail on whichever row the modal is showing — the AP can vanish while
-        // we are still joining it or after, once the poll gives up.
-        ...connectionSwitchFailedUpdate('wifi_direct', connectionSwitchNow()?.step ?? 'joining'),
+        // we are still joining it or after, once the poll gives up. Callers
+        // that know better than the marker (the health verify) name their row.
+        ...connectionSwitchFailedUpdate(
+          'wifi_direct',
+          failStep ?? connectionSwitchNow()?.step ?? 'joining',
+        ),
       });
 
       const current = deviceRef.current;
@@ -341,15 +345,22 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       if (!ok) {
         console.warn('useSoftApJoin: GET /health failed', { deviceIp, joined });
         const sw = connectionSwitchNow();
-        // A Wi-Fi switch in flight must not fail silently: mark it so the
-        // connection modal can offer the choices. The health probe IS the
-        // verify leg, so that is the row that broke.
-        updateDevice(deviceId, {
-          ...wifiReachabilityErrorUpdate(),
-          ...(sw?.state === 'switching' && sw.target === 'wifi_direct'
-            ? connectionSwitchFailedUpdate('wifi_direct', 'verifying')
-            : {}),
-        });
+        if (sw?.state === 'switching' && sw.target === 'wifi_direct') {
+          // A FAILED SWITCH GOES ALL THE WAY BACK. The health probe is the
+          // verify leg, so reaching here means the new link could not be
+          // proven — and leaving the device painted as joined to an AP that
+          // will not answer strands it: `connectionMode` still says Bluetooth
+          // while every field around it says Wi-Fi, and no link is live at all.
+          // `fallBackToBle` is the same revert the AP-lost path takes: drop the
+          // Wi-Fi paint, surface the failure, and nudge BLE back up so the
+          // device ends in the mode it started in.
+          fallBackToBle('health-verify-failed', 'verifying');
+          return;
+        }
+        // Outside a switch this is steady-state Wi-Fi mode losing reachability.
+        // There is no previous mode to return to, so it stays a reachability
+        // error and the AP lifetime machinery owns what happens next.
+        updateDevice(deviceId, wifiReachabilityErrorUpdate());
         return;
       }
       // Proven reachable over the AP ⇒ the device IS in Wi-Fi mode: flip the

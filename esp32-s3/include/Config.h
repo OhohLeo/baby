@@ -135,7 +135,13 @@ constexpr bool SLEEP_DISABLED = (BABY_NO_SLEEP != 0);
 
 // Long-press threshold: hold >= this many ms to enter the BLE advertising
 // window instead of capturing a photo. Coarse timing; polled, no ISR.
-constexpr uint32_t BUTTON_LONG_PRESS_MS = 2000;
+//
+// 3 s rather than the original 2 s: the short press is now radio-silent and
+// sleeps immediately after the capture, so the two gestures have genuinely
+// different outcomes and the long one has to be hard to trigger by accident.
+// `classifyWakePress()` busy-polls up to this budget at the top of setup(), so
+// raising it also lengthens a long-press boot by the same amount.
+constexpr uint32_t BUTTON_LONG_PRESS_MS = 3000;
 
 // Button debounce sample period used by ButtonPress::poll() to qualify a
 // release (sustained !held for this many ms flips Pressing -> Short).
@@ -150,18 +156,14 @@ constexpr size_t HTTP_CHUNK_SIZE = 1460;
 
 constexpr char BLE_DEVICE_NAME[] = "baby";
 
-constexpr char NVS_WIFI_NAMESPACE[] = "wifi_creds";
-constexpr char NVS_WIFI_SSID_KEY[] = "ssid";
-constexpr char NVS_WIFI_PASS_KEY[] = "password";
-// Boot Wi-Fi provisioning policy (feature v2). Values: "rejoin_first" (default)
-// or "scan_first". Stored in the same NVS namespace as the credentials.
-constexpr char NVS_WIFI_STRATEGY_KEY[] = "prov_strat";
-constexpr char WIFI_STRATEGY_REJOIN_FIRST[] = "rejoin_first";
-constexpr char WIFI_STRATEGY_SCAN_FIRST[] = "scan_first";
+// NO Wi-Fi NVS namespace any more. The `wifi_creds` namespace (credentials,
+// then the `provisioning_strategy` preference) is gone: nothing about a
+// connection survives a power cycle, and there is no stored network for a
+// strategy to choose between (see WifiManager.cpp).
 
 // Durable per-photo identifier counter (feature.md §2 Uniqueness/Durability).
-// Its own NVS namespace so an erase of the Wi-Fi credentials never resets the
-// photo counter (and vice versa). Key length is within the 15-char NVS limit.
+// Its own NVS namespace so nothing else in NVS can reset the photo counter
+// (and vice versa). Key length is within the 15-char NVS limit.
 constexpr char NVS_PHOTO_NAMESPACE[] = "photos";
 constexpr char NVS_PHOTO_NEXT_ID_KEY[] = "next_id";
 
@@ -289,9 +291,8 @@ constexpr char BLE_PAYLOAD_PONG[] = "PONG";
 constexpr char BLE_PAYLOAD_WIFI_READY[] = "WIFI_READY";
 constexpr char BLE_PAYLOAD_WIFI_FAILED[] = "WIFI_FAILED";
 constexpr char BLE_PAYLOAD_NETWORKS[] = "NETWORKS";
-// v2 transport / preference tokens (colon concatenated by notify helpers).
+// v2 transport token (colon concatenated by notify helpers).
 constexpr char BLE_PAYLOAD_TRANSPORT[] = "TRANSPORT";
-constexpr char BLE_PAYLOAD_PREF[] = "PREF";
 // New heartbeat / sleep-vocabulary tokens (feature.md §2). Carried by the
 // existing Command (write) and Status (notify) characteristics — no new
 // characteristics. `SLEEP` is the app→device manual sleep request; the device
@@ -307,7 +308,7 @@ constexpr char BLE_PAYLOAD_GOING_TO_SLEEP[] = "GOING_TO_SLEEP";
 // started.
 constexpr char BLE_PAYLOAD_LOG_REFUSED_MTU[] = "LOG_REFUSED_MTU";
 // Status tokens (colon concatenated by the notify helpers, matching the
-// NETWORKS / TRANSPORT / PREF style). PHOTO:<id> / PHOTO_FAILED — remote
+// NETWORKS / TRANSPORT style). PHOTO:<id> / PHOTO_FAILED — remote
 // photo capture (feature.md §2). Command-side CAPTURE is matched by string
 // literal in the parser (only Status-side tokens live in cfg::).
 constexpr char BLE_PAYLOAD_PHOTO[] = "PHOTO";
@@ -316,7 +317,7 @@ constexpr char BLE_PAYLOAD_PHOTO_FAILED[] = "PHOTO_FAILED";
 // gatt-profile.yaml). SWITCHING:<kind> is emitted mid-switch (the target
 // kind); SWITCH_FAILED:<kind> is emitted on a switch that fails and reverts
 // (the requested kind). Colon concatenated by bleConnectivity::notifySwitch{,
-// Failed}, matching the NETWORKS / TRANSPORT / PREF style.
+// Failed}, matching the NETWORKS / TRANSPORT style.
 constexpr char BLE_PAYLOAD_SWITCHING[] = "SWITCHING";
 constexpr char BLE_PAYLOAD_SWITCH_FAILED[] = "SWITCH_FAILED";
 // SWITCH:ble bounded wait for a BLE central to (re-)subscribe after the

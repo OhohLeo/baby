@@ -228,7 +228,18 @@ function connectionTargetOf(kind: string): ConnectionMode | null {
 export function applyBleV2StatusToken(token: string): Partial<Device> | null {
   const transportPrefix = `${BLE_PAYLOAD_TOKENS.TRANSPORT}:`;
   if (token.startsWith(transportPrefix)) {
-    return applyDeviceTransport(token.slice(transportPrefix.length));
+    const kind = token.slice(transportPrefix.length);
+    const update = applyDeviceTransport(kind);
+    // `TRANSPORT:ble` is the wire saying BLE is the active control channel, and
+    // under the exclusivity invariant that IS Bluetooth mode (the same rule
+    // `softApLostUpdate` encodes). Stated here rather than in
+    // `applyDeviceTransport`, which stays purely transport-shaped. This is the
+    // path that corrects a stale mode for a device that came back on its own —
+    // a long-press wake or a firmware switch revert, neither of which the app
+    // initiated. `idle` is deliberately excluded: it is also the pre-connection
+    // state, and claiming a mode from it would overwrite `'off'` for a device
+    // that is merely advertising.
+    return update !== null && kind === 'ble' ? { ...update, connectionMode: 'bluetooth' } : update;
   }
   // Connection-mode switch progress (exclusive-energy-modes). `SWITCHING:<kind>`
   // mirrors the in-flight state (blinking target glyph, disabled picker);

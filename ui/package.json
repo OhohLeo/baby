@@ -68,6 +68,7 @@
     "dup": "jscpd",
     "knip": "knip",
     "knip:files": "knip --include files",
+    "test": "jest",
     "check": "yarn run format:check && yarn run lint && yarn run typecheck && yarn run dup && yarn run knip:files",
     "update": "ncu -u"
   },

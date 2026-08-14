@@ -30,16 +30,18 @@ services:
       # Command — app→device well-known opcodes (UTF-8 strings):
       # SCAN_WIFI, CONNECT:<ssid>:<password>, START_AP,
       # HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP,
-      # STATUS, GET_PREF, SET_PREF:<value>, CAPTURE, and
+      # STATUS, CAPTURE, and
       # SWITCH:<kind> (NEW — switchable-transport feature; see below).
       #
       # Vocabulary vs. the prior feature:
       #  - RENAMED: PROV → CONNECT:<ssid>:<password>,
       #             START_SOFTAP → START_AP.
       #  - NEW (v1): SCAN_WIFI (one-shot Wi-Fi scan → NETWORKS: notify).
-      #  - NEW (v2): STATUS (non-mutating transport query → TRANSPORT: notify),
-      #              GET_PREF (read provisioning_strategy → PREF: notify),
-      #              SET_PREF:<value> (write strategy → PREF: echo).
+      #  - NEW (v2): STATUS (non-mutating transport query → TRANSPORT: notify).
+      #  - REMOVED (no-connection-memory): GET_PREF / SET_PREF:<value> carried
+      #              the NVS provisioning_strategy; with no stored network the
+      #              preference is meaningless, both opcodes are now UNKNOWN
+      #              (logged and ignored) and no PREF: token is ever emitted.
       #  - NEW (remote-photo): CAPTURE (trigger one JPEG capture → PHOTO:<id>
       #              or PHOTO_FAILED notify).
       #  - NEW (switchable-transport): SWITCH:<kind> (request active-transport
@@ -61,11 +63,6 @@ services:
       # STATUS (NORMATIVE, v2): non-mutating query. The device MUST NOT change
       # currentMode, tear down a link, or otherwise mutate state. Reply is a
       # single TRANSPORT:<kind> notify (see Status characteristic).
-      #
-      # GET_PREF / SET_PREF:<value> (NORMATIVE, v2): read/write the NVS-backed
-      # provisioning_strategy. Canonical values: rejoin_first | scan_first.
-      # GET_PREF → PREF:<value>. SET_PREF echoes PREF:<value> after persist;
-      # an unknown value is rejected silently (no PREF: echo).
       #
       # CAPTURE (NORMATIVE, remote-photo): bare UTF-8 string with no argument.
       # Triggers one JPEG capture on the device camera and stores it under
@@ -98,13 +95,21 @@ services:
       # SWITCH_FAILED:<kind> Status notify and the device STAYS on the
       # current active transport (no state change). Switching to the
       # already-active transport is a no-op that acks with TRANSPORT:<kind>
-      # directly (no SWITCHING). Otherwise the device emits SWITCHING:<kind>,
-      # brings the new link up (see §2.3 of feature.md), and on success emits
-      # the existing success tokens — for ble→wifi the CONNECTED:<mode> then
-      # WIFI_READY:<ip> double-notify plus finally TRANSPORT:wifi_*; for
-      # wifi→ble the existing LINK_READY (BLE central connected) plus
-      # TRANSPORT:ble. On failure emits SWITCH_FAILED:<kind> and reverts to
-      # the prior active transport, re-emitting TRANSPORT:<old_kind>.
+      # directly (no SWITCHING).
+      # SWITCH:wifi ALWAYS fails the same way — SWITCH_FAILED:wifi with no
+      # preceding SWITCHING and no state change. It meant "rejoin the stored
+      # network", and the device stores no credentials (nothing about a
+      # connection survives a power cycle); joining a network is always a
+      # fresh CONNECT:<ssid>:<password> after a SCAN_WIFI.
+      # SWITCH:ble emits SWITCHING:ble, brings the BLE link up (see §2.3 of
+      # feature.md), and on success emits the existing LINK_READY (BLE central
+      # connected) plus TRANSPORT:ble. On failure it emits SWITCH_FAILED:ble
+      # and returns the device to the mode the switch started from — in the
+      # link itself: a STA/hotspot origin is rejoined from credentials held in
+      # RAM for this power cycle, a SoftAP origin is re-raised, and a failed
+      # origin rejoin falls back to SoftAP (success re-emits the usual Wi-Fi
+      # bring-up tokens and TRANSPORT:wifi_*); if that too fails the ladder
+      # ends with a terminal SWITCH_FAILED:ble and BLE stays advertising.
       # SWITCH:<kind> is a valid command and resets the inactivity timer,
       # consistent with every other opcode.
       #
@@ -115,9 +120,10 @@ services:
       # stack is deinitialized (no central can connect, no advertising);
       # while ble is active the HTTP surface is down. A short overlap exists
       # only while a switch establishes the new link. Consequently a
-      # successful CONNECT:/START_AP/HOTSPOT:/boot-rejoin also ends the BLE
-      # session — the app MUST treat that disconnect as expected, exactly as
-      # for SWITCH:wifi.
+      # successful CONNECT:/START_AP/HOTSPOT: also ends the BLE session — the
+      # app MUST treat that disconnect as expected, exactly as for SWITCH:wifi.
+      # (A boot rejoin used to belong in that list; the device no longer stores
+      # credentials and raises no Wi-Fi of its own at boot.)
       - name: Command
         uuid: a1b2c3d4-1234-5678-9abc-def012345679
         properties: [write]
@@ -127,15 +133,16 @@ services:
       # `:`-separated argument: LINK_READY, PONG, NETWORKS:<csv>,
       # CONNECTED:<mode>, WIFI_READY:<ip>, WIFI_FAILED,
       # LOG_REFUSED_MTU:<negotiated_mtu>, GOING_TO_SLEEP,
-      # TRANSPORT:<kind>, PREF:<value>, PHOTO:<id>, PHOTO_FAILED,
+      # TRANSPORT:<kind>, PHOTO:<id>, PHOTO_FAILED,
       # and (switchable-transport) SWITCHING:<kind>, SWITCH_FAILED:<kind>.
       #
       # Vocabulary vs. the prior feature:
       #  - RENAMED: IP_READY:<ip> → WIFI_READY:<ip>,
       #             ERROR_WIFI    → WIFI_FAILED.
       #  - NEW (v1): NETWORKS:<csv> (one-shot Wi-Fi scan result).
-      #  - NEW (v2): TRANSPORT:<kind> (reply to STATUS),
-      #              PREF:<value> (reply/echo for GET_PREF / SET_PREF).
+      #  - NEW (v2): TRANSPORT:<kind> (reply to STATUS).
+      #  - REMOVED (no-connection-memory): PREF:<value> went with GET_PREF /
+      #              SET_PREF; the token is never emitted any more.
       #  - NEW (remote-photo): PHOTO:<id> (successful capture),
       #              PHOTO_FAILED (failed capture, no id).
       #  - NEW (switchable-transport): SWITCHING:<kind> (switch request ack,
@@ -169,9 +176,6 @@ services:
       # reported via TRANSPORT:<new_kind> (the same vocabulary), and after a
       # SWITCH_FAILED:<kind> the device re-emits TRANSPORT:<old_kind> to
       # signal it reverted to the prior active transport.
-      #
-      # PREF:<value> (NORMATIVE, v2): reply to GET_PREF / echo for SET_PREF.
-      # <value> ∈ rejoin_first | scan_first.
       #
       # NETWORKS:<csv> (NORMATIVE formatting):
       #  - The body is a single comma-joined list of SSIDs — no quoting,

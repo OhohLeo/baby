@@ -9,6 +9,7 @@ import M3Card from '@/components/M3Card';
 import InfoRow from '@/components/InfoRow';
 import PermissionBanner from '@/components/PermissionBanner';
 import LogsSection from '@/components/LogsSection';
+import LanguageSection from '@/components/LanguageSection';
 import ConnectionModePicker from '@/components/ConnectionModePicker';
 import ConnectionModal from '@/components/ConnectionModal';
 import ConnectionDetails from '@/components/ConnectionDetails';
@@ -120,6 +121,12 @@ const SettingsScreen = () => {
           <LogsSection device={device} />
         </>
       ) : null}
+
+      {/* App preferences, below everything device-specific: they apply whether
+          or not a device is selected, so they must not sit above the sections
+          that only exist when one is. */}
+      <SectionLabel>{translate('settings.language')}</SectionLabel>
+      <LanguageSection />
 
       <SectionLabel>{translate('common.about')}</SectionLabel>
       <M3Card style={styles.sectionCard}>

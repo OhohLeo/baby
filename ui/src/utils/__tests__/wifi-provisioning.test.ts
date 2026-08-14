@@ -179,6 +179,26 @@ describe('wifi-provisioning helpers', () => {
     expect(applyBleV2StatusToken('PONG')).toBeNull();
   });
 
+  it('applyBleV2StatusToken claims Bluetooth mode from TRANSPORT:ble', () => {
+    // The device coming back on BLE by itself (long-press wake, switch revert)
+    // has to clear a stale `'off'`, or the picker reads "No connection" for a
+    // link that is demonstrably alive.
+    expect(applyBleV2StatusToken('TRANSPORT:ble')).toEqual({
+      currentTransport: 'ble',
+      wifiState: 'disconnected',
+      connectionMode: 'bluetooth',
+    });
+  });
+
+  it('applyBleV2StatusToken does NOT claim a mode from TRANSPORT:idle', () => {
+    // `idle` is also the pre-connection state — claiming Bluetooth from it
+    // would overwrite `'off'` for a device that is merely advertising.
+    expect(applyBleV2StatusToken('TRANSPORT:idle')).toEqual({
+      currentTransport: 'idle',
+      wifiState: 'disconnected',
+    });
+  });
+
   it.each([
     // The device only reports SWITCHING: once it has accepted, so the write
     // step is behind us — both tokens land on `bringUp`.

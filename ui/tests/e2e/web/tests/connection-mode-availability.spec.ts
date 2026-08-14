@@ -2,6 +2,7 @@ import { test, expect, Page } from '@playwright/test';
 import {
   addBleDeviceAndOpenSettings,
   installProvisioningBluetoothStub,
+  joinHomeNetwork,
 } from './helpers/provisioning-stub';
 
 /**
@@ -63,7 +64,8 @@ test.describe('Connection mode — which options exist', () => {
       timeout: 10000,
     });
 
-    await networkSegment(page).click();
+    // Getting onto Wi-Fi is a provisioning run now — scan, pick, password.
+    await joinHomeNetwork(page);
     await expect(page.getByLabel('Wi-Fi Connected').first()).toBeVisible({ timeout: 30000 });
 
     // Rule 2 (and rule 1 again — on web they agree). The active Wi-Fi mode

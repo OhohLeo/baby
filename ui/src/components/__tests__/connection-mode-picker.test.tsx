@@ -128,7 +128,10 @@ describe('ConnectionModePicker — rendering', () => {
   it('offers every mode from Bluetooth — both Wi-Fi routes are reachable from there', () => {
     render(<ConnectionModePicker device={makeLowDevice()} />);
 
-    expect(screen.getByText('settings.connectionModeHint')).toBeTruthy();
+    // The caption naming the live mode is the ONLY standing text: the paragraph
+    // explaining all four modes is gone, and the hints below appear only when
+    // an option is missing.
+    expect(screen.getByText('settings.modeBluetooth')).toBeTruthy();
     expect(screen.getByLabelText('settings.modeOff')).toBeTruthy();
     expect(screen.getByLabelText('settings.modeBluetooth')).toBeTruthy();
     expect(screen.getByLabelText('settings.modeWifiDirect')).toBeTruthy();

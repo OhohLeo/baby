@@ -8,28 +8,14 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import { createShadow } from '@/utils/shadow';
 import ThemeToggle from './ThemeToggle';
-import LocaleToggle from './LocaleToggle';
 import NotificationBell from './NotificationBell';
-import NotificationCenter from './NotificationCenter';
 import LogFeedButton from './LogFeedButton';
-import LogCenter from './LogCenter';
 
 type NavRailProps = {
   devicesOpen: boolean;
   onDevicesPress: () => void;
-  /**
-   * Notification state stays owned by `AppShell` — it also owns the
-   * mark-all-read and empties-while-open rules, which have nothing to do with
-   * the rail. The rail only places the button and its panel.
-   */
-  notificationsOpen: boolean;
-  onNotificationsPress: () => void;
-  onNotificationsClose: () => void;
   /** The bell exists only once there is something to show. */
   hasNotifications: boolean;
-  logsOpen: boolean;
-  onLogsPress: () => void;
-  onLogsClose: () => void;
   /** The log entry exists only while streaming is on (enabled from Settings). */
   hasLogStream: boolean;
 };
@@ -49,13 +35,7 @@ const NAV_ITEMS: NavItem[] = [
 const NavRail: React.FC<NavRailProps> = ({
   devicesOpen,
   onDevicesPress,
-  notificationsOpen,
-  onNotificationsPress,
-  onNotificationsClose,
   hasNotifications,
-  logsOpen,
-  onLogsPress,
-  onLogsClose,
   hasLogStream,
 }) => {
   const t = useThemeTokens();
@@ -63,6 +43,17 @@ const NavRail: React.FC<NavRailProps> = ({
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
+
+  // Same rule the nav items use: replacing (not pushing) keeps these top-level
+  // destinations off the back stack, and an already-active entry no-ops.
+  const goTo = (href: '/logs' | '/notifications', active: boolean) => () => {
+    if (!active) {
+      router.replace(href);
+    }
+  };
+
+  const logsActive = pathname.startsWith('/logs');
+  const notificationsActive = pathname.startsWith('/notifications');
 
   return (
     <View
@@ -112,26 +103,21 @@ const NavRail: React.FC<NavRailProps> = ({
         })}
       </View>
 
-      {/* Log feed sits below the bell and above the language toggle, and only
-          exists while streaming is on — which is togglable from Settings alone
-          (`LogsSection`); this entry reads, it never starts or stops. */}
-      {hasLogStream && (
-        <View style={styles.popoverAnchor}>
-          <LogFeedButton open={logsOpen} onPress={onLogsPress} />
-          <LogCenter visible={logsOpen} onClose={onLogsClose} />
-        </View>
-      )}
+      {/* Log feed sits below the bell, and only exists while streaming is on —
+          which is togglable from Settings alone (`LogsSection`); this entry
+          reads, it never starts or stops. Both are links to their page now, not
+          panels, so neither needs a positioned anchor. */}
+      {hasLogStream && <LogFeedButton active={logsActive} onPress={goTo('/logs', logsActive)} />}
 
-      {/* Above the language toggle, and anchored `relative` so the panel can
-          open to the right of the rail rather than under an 84px column. */}
       {hasNotifications && (
-        <View style={styles.popoverAnchor}>
-          <NotificationBell open={notificationsOpen} onPress={onNotificationsPress} />
-          <NotificationCenter visible={notificationsOpen} onClose={onNotificationsClose} />
-        </View>
+        <NotificationBell
+          active={notificationsActive}
+          onPress={goTo('/notifications', notificationsActive)}
+        />
       )}
 
-      <LocaleToggle />
+      {/* No language toggle here: picking a language is a setting, and it now
+          lives in Settings beside the other preferences. */}
       <ThemeToggle />
 
       <Pressable
@@ -157,14 +143,9 @@ const styles = StyleSheet.create({
     width: 84,
     alignItems: 'center',
     gap: 4,
-    // The rail paints over the main content column, so a panel opening out of
-    // it is not clipped by (or hidden behind) the screen beside it.
+    // Kept above the content column: the devices sheet and its scrim are
+    // siblings, and the rail must stay reachable while they animate.
     zIndex: 40,
-  },
-  popoverAnchor: {
-    position: 'relative',
-    alignItems: 'center',
-    overflow: 'visible',
   },
   fab: {
     width: 48,

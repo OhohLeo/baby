@@ -2,6 +2,7 @@ import { test, expect, Page } from '@playwright/test';
 import {
   addBleDeviceAndOpenSettings,
   installProvisioningBluetoothStub,
+  joinHomeNetwork,
 } from './helpers/provisioning-stub';
 
 /**
@@ -15,7 +16,6 @@ import {
  * refusal creates one, and that is exactly what must not be dropped.
  */
 const offSegment = (page: Page) => page.getByLabel('No connection', { exact: true });
-const networkSegment = (page: Page) => page.getByLabel('Rejoin network', { exact: true });
 
 test.describe('Connection mode — failures', () => {
   test('a refused POST /sleep is surfaced and the device stays on Wi-Fi', async ({ page }) => {
@@ -27,7 +27,8 @@ test.describe('Connection mode — failures', () => {
       timeout: 10000,
     });
 
-    await networkSegment(page).click();
+    // Setup only: get the device onto Wi-Fi, which is a provisioning run now.
+    await joinHomeNetwork(page);
     await expect(page.getByLabel('Wi-Fi Connected').first()).toBeVisible({ timeout: 30000 });
 
     await offSegment(page).click();
@@ -44,6 +45,6 @@ test.describe('Connection mode — failures', () => {
     await expect(
       page.getByText('Could not switch connection mode. The device kept its current mode.'),
     ).toHaveCount(0);
-    await expect(networkSegment(page)).toBeVisible();
+    await expect(page.getByLabel('Rejoin network', { exact: true })).toBeVisible();
   });
 });

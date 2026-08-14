@@ -220,6 +220,22 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
         setScanning(false);
         setScanFailed(false);
         setSsids(list);
+        // The scan is done and the choice is now the user's — advance the
+        // modal's step list off `scanning`, which otherwise sits spinning on a
+        // row that has already finished. `selecting` had no writer before this;
+        // it was declared for exactly this moment.
+        updateDevice(device.id, (current) =>
+          current.connectionSwitch?.state === 'switching' &&
+          current.connectionSwitch.step === 'scanning'
+            ? {
+                connectionSwitch: {
+                  target: 'wifi_network',
+                  state: 'switching',
+                  step: 'selecting',
+                },
+              }
+            : {},
+        );
       },
       onReady: (ip) => {
         void handleReady(ip);
@@ -268,9 +284,18 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
     startScan();
   };
 
-  // While the switch this form started is running, the modal's step list is the
-  // progress surface — the inputs would only offer a second, conflicting one.
-  if (device.connectionSwitch?.state === 'switching') {
+  // Once the credentials are on their way to the device, the modal's step list
+  // is the progress surface — leaving the inputs up would offer a second,
+  // conflicting one.
+  //
+  // Gated on the STEP, not merely on `switching`: a household-network switch is
+  // now `switching` from its very first moment (scanning is its first step), so
+  // hiding on the state alone would hide the form for the whole flow it exists
+  // to drive. `scanning` and `selecting` are the two steps the user is inside
+  // this form for; everything after them belongs to the list.
+  const sw = device.connectionSwitch;
+  const userIsChoosing = sw?.step === 'scanning' || sw?.step === 'selecting';
+  if (sw?.state === 'switching' && !userIsChoosing) {
     return null;
   }
 

@@ -527,8 +527,6 @@ void notifySwitchFailed(const String& kind) {
     notifyStatus(String(cfg::BLE_PAYLOAD_SWITCH_FAILED) + ":" + kind);
 }
 
-void notifyPref(const String& value) { notifyStatus(String(cfg::BLE_PAYLOAD_PREF) + ":" + value); }
-
 void notifyPhoto(uint32_t id) {
     // String(uint32_t) renders unpadded decimal — the canonical wire form.
     notifyStatus(String(cfg::BLE_PAYLOAD_PHOTO) + ":" + String(id));

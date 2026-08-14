@@ -1,8 +1,6 @@
 import { makeDevice } from '@/__tests__/test-support';
 import {
   ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS,
-  ENERGY_SWITCH_STA_CONFIRM_RETRY_DELAYS_MS,
-  ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS,
   SOFTAP_BLE_RECONNECT_DELAY_MS,
   WIFI_CONNECT_TIMEOUT_MS,
 } from '@/constants/ble';
@@ -152,15 +150,16 @@ describe('the two Wi-Fi entry points — guards and routing', () => {
   it('each entry point takes its own route — no platform sniffing left', async () => {
     // This used to be one function choosing between the two on
     // `isLocalNetworkJoinSupported()`. The mode IS the choice now, so the
-    // predicate must not influence which wire call happens: the picker decides
-    // whether to OFFER the hotspot mode, and nothing re-decides here.
+    // predicate must not influence which route runs: the picker decides whether
+    // to OFFER the hotspot mode, and nothing re-decides here.
     joinSupportedMock.mockReturnValue(false);
     const updateDevice = jest.fn();
 
     await switchToWifiNetwork(makeLowDevice(), { updateDevice });
 
-    expect(bleMock.switchTransport).toHaveBeenCalledWith('device-1', 'wifi');
-    expect(bleMock.subscribeWifiProvisioning).not.toHaveBeenCalled();
+    // Neither wire call belongs to this route any more — see below.
+    expect(bleMock.startAccessPoint).not.toHaveBeenCalled();
+    expect(bleMock.switchTransport).not.toHaveBeenCalled();
   });
 });
 
@@ -237,50 +236,42 @@ describe('switchToWifiDirect — device hotspot', () => {
 });
 
 describe('switchToWifiNetwork — household network', () => {
-  it('writes SWITCH:wifi then confirms over HTTP and lands on Wi-Fi', async () => {
+  it('opens the switch on the scanning step and writes nothing on the wire', async () => {
+    // "Rejoin network" is a full provisioning run now: the device stores no
+    // credentials, so there is nothing to rejoin and SWITCH:wifi would be
+    // refused. This function only opens the switch — `WifiManualForm`, mounted
+    // by the modal for a wifi_network target, does the scanning and the
+    // CONNECT: write.
     const updateDevice = jest.fn();
 
     await switchToWifiNetwork(makeLowDevice(), { updateDevice });
 
-    expect(bleMock.switchTransport).toHaveBeenCalledWith('device-1', 'wifi');
-    // Confirm runs against the DEFAULT base (baby.local / EXPO_PUBLIC_API_URL)
-    // with the dedicated ~60 s budget — the device's IP on its new network is
-    // unknown until /status answers.
-    expect(statusMock).toHaveBeenCalledWith(undefined, {
-      timeoutsMs: ENERGY_SWITCH_STA_CONFIRM_TIMEOUTS_MS,
-      retryDelaysMs: ENERGY_SWITCH_STA_CONFIRM_RETRY_DELAYS_MS,
+    expect(bleMock.switchTransport).not.toHaveBeenCalled();
+    expect(statusMock).not.toHaveBeenCalled();
+    expect(updateDevice).toHaveBeenNthCalledWith(1, 'device-1', SWITCHING_NETWORK);
+    expect(updateDevice).toHaveBeenCalledTimes(2);
+  });
+
+  it('hands the modal the scanning step', async () => {
+    const patches: Partial<Device>[] = [];
+    const device = makeLowDevice();
+    const updateDevice = jest.fn((_id: string, patch: unknown) => {
+      patches.push(typeof patch === 'function' ? patch(device) : patch);
     });
-    // statusSyncUpdate + connectionModeWifiUpdate in one patch: mode flips, the
-    // in-flight switch clears, and the stale BLE paint drops (exclusivity).
-    expect(updateDevice).toHaveBeenLastCalledWith('device-1', {
-      connected: true,
-      ip: '192.168.1.50',
-      ssid: 'home-net',
-      currentTransport: 'wifi_sta',
-      wifiState: 'connected',
-      connectionMode: 'wifi_network',
-      connectionSwitch: undefined,
-      btState: 'disconnected',
-      paired: false,
+
+    await switchToWifiNetwork(device, { updateDevice });
+
+    expect(patches).toContainEqual({
+      connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'scanning' },
     });
   });
 
-  it('marks the switch failed when the confirm budget exhausts', async () => {
-    statusMock.mockRejectedValue(new Error('no route'));
-    const updateDevice = jest.fn();
-
-    await switchToWifiNetwork(makeLowDevice(), { updateDevice });
-
-    expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedNetwork('verifying'));
-  });
-
-  it('never revives a switch the device already failed (SWITCH_FAILED races the write)', async () => {
+  it('never revives a switch the device already failed', async () => {
     // The device's own SWITCH_FAILED: notify arrives on the Status
-    // characteristic and can land BEFORE the write that triggered it resolves.
-    // A plain patch would overwrite it with `state: 'switching'` and leave the
-    // modal spinning on a switch the device has already refused — hence the
-    // functional form, resolved here against the state that notify produced.
-    statusMock.mockRejectedValue(new Error('no route'));
+    // characteristic and can land BEFORE the step advance runs. A plain patch
+    // would overwrite it with `state: 'switching'` and leave the modal spinning
+    // on a switch the device has already refused — hence the functional form,
+    // resolved here against the state that notify produced.
     const alreadyFailed = makeLowDevice(connectionSwitchFailedUpdate('wifi_network', 'bringUp'));
     const patches: Partial<Device>[] = [];
     const updateDevice = jest.fn((_id: string, patch: unknown) => {
@@ -289,21 +280,10 @@ describe('switchToWifiNetwork — household network', () => {
 
     await switchToWifiNetwork(alreadyFailed, { updateDevice });
 
-    // The `verifying` step advance resolved to a no-op.
     expect(patches).not.toContainEqual({
-      connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'verifying' },
+      connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'scanning' },
     });
     expect(patches).toContainEqual({});
-  });
-
-  it('marks the switch failed when the SWITCH:wifi write rejects, without probing', async () => {
-    bleMock.switchTransport.mockRejectedValue(new Error('gatt write failed'));
-    const updateDevice = jest.fn();
-
-    await switchToWifiNetwork(makeLowDevice(), { updateDevice });
-
-    expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedNetwork('requesting'));
-    expect(statusMock).not.toHaveBeenCalled();
   });
 });
 
@@ -344,6 +324,25 @@ describe('switchToBluetooth', () => {
       currentTransport: 'ble',
       httpRetrying: false,
       apJoinState: undefined,
+      connectionMode: 'bluetooth',
+      connectionSwitch: undefined,
+    });
+  });
+
+  it('settles the mode without any HTTP when BLE is already the live link', async () => {
+    // The recovery path for a device left at `'off'`: it is paired over BLE
+    // again, so there is nothing to switch. Falling through would POST to an
+    // undefined IP and report a failure for a link that is working.
+    const updateDevice = jest.fn();
+
+    await switchToBluetooth(makeDevice({ connectionMode: 'off', btState: 'connected' }), {
+      updateDevice,
+    });
+
+    expect(postTransportMock).not.toHaveBeenCalled();
+    expect(connectDeviceMock).not.toHaveBeenCalled();
+    expect(updateDevice).toHaveBeenCalledTimes(1);
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
       connectionMode: 'bluetooth',
       connectionSwitch: undefined,
     });
