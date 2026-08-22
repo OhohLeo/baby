@@ -488,3 +488,49 @@ Run `./test.sh e2e` to validate.
 | Handler injection site | `esp32-s3/src/main.cpp:1671-1677` | Where `setSleepHandler(handleHttpSleepRequest)` goes. |
 | Prior sleep contract | `features/2026-07-26-0150-f27e6861-ble-heartbeat-deep-sleep-status/` | Defines `SLEEP` / `GOING_TO_SLEEP` and explicitly defers the user-facing control to this feature. |
 | Unity HTTP tests | `esp32-s3/tests/unit/test_ble_connectivity/test_ble_connectivity.cpp:243-296` | The assertion style for opcode/outcome mapping tests. |
+
+### Amendment 5 — SoftAP stability: station inactivity, split station events, PS_NONE after BLE teardown, bounded HTTP capture wait
+
+Companion to ui_spec B15 (the failing `./tests.sh e2e android wifi-ap` journey). Device-side
+contributors, none of which changes a contract surface:
+
+- **Ghost stations blocked the single client slot.** With `SOFTAP_MAX_CLIENTS = 1` and no
+  AP inactivity timer, a client that vanished without deauthing sat in the driver's table
+  for the IDF default 300 s — its slot refused the real re-join (surfacing app-side as
+  `unavailable`, indistinguishable from "AP absent") while Amendment 4 F3's "station is
+  presence" deferral kept the dead AP up indefinitely. `startSoftAP()` now calls
+  `esp_wifi_set_inactive_time(WIFI_IF_AP, cfg::SOFTAP_STA_INACTIVE_TIMEOUT_S)` (new
+  constant, 60 s). F3 stays — the inactivity timer is what makes it safe against ghosts.
+- **Station connect and disconnect were one indistinguishable flag**, so a departing
+  client refreshed the idle deadline exactly like an arriving one and a flapping
+  association left no trace. Split into separate pending flags capturing the `aid` (this
+  IDF's disconnect event has no reason code); `tickSoftAp()` now logs
+  `SoftAP station connected aid=N` / `SoftAP station left aid=N` and calls
+  `noteApActivity()` only on CONNECT. The E2E-asserted `SoftAP stations=N` line is
+  unchanged and still emitted on both edges.
+- **The AP ran under modem sleep for its whole life.** `preferWifiCoex()` sets
+  `WIFI_PS_MIN_MODEM` at bring-up (mandatory while BT is enabled — IDF aborts otherwise)
+  and nothing ever lifted it after the exclusivity teardown removed the mandate. New
+  `wifiManager::disablePowerSave()` (PS_NONE + log line) runs in `finalizeWifiBringUp()`
+  immediately after `bleConnectivity::teardown()`; `bleConnectivity::init()` defensively
+  re-enters MIN_MODEM before NimBLE init if any Wi-Fi mode is up, so no future path can
+  re-raise BLE into the abort.
+- **`POST /capture` blocked loopTask for up to 20 s** (`CAPTURE_WAIT_TIMEOUT_MS`) inside
+  `WebServer::handleClient()`, starving every other TCP request — including the app's 4 s
+  status poll, whose 2 misses then declared the AP lost — against an app capture budget of
+  8 s. `requestCapture()` takes a `maxWaitMs` (default unchanged for the wake/Wokwi
+  paths); the HTTP handler passes new `cfg::HTTP_CAPTURE_WAIT_TIMEOUT_MS = 6 000`: a
+  truthful 500 inside the app's window, the capture finishing on Core 1, and a blind
+  retry answered by the honest 409 in-flight gate. `/capture` stays synchronous — no
+  contract change.
+- **Heap witness**: while the AP is the active transport, `loop()` logs
+  `heap free=… min=…` every 30 s (heap exhaustion presents as refused associations and
+  dropped sockets, invisible without this in the serial capture the suite already greps).
+
+**Tests**: new `03_robustness_and_limits/test_softap_station_drop_rejoin.py` (bleak,
+opt-in via `SOFTAP_HOST_IFACE=<dedicated wifi iface>` + nmcli — the only test allowed to
+join the AP from the host): BLE → START_AP → host joins → `/health` → clean disconnect →
+re-join → `/health`; the second join is the freed-slot witness. The Android suite gains
+the `WIFI_AP_STABILITY=1` drop→re-join phase (tests.sh + `wifi-ap-reconnect.yaml`)
+asserting `SoftAP station left aid=` plus two `stations=1` epochs and the ABSENCE of the
+low-energy fallback line.

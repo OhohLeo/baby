@@ -1,6 +1,8 @@
 #include "BleConnectivity.h"
 
 #include <NimBLEDevice.h>
+#include <WiFi.h>
+#include <esp_wifi.h>
 
 #include <atomic>
 
@@ -275,6 +277,18 @@ void init() {
     if (s_initialized) {
         return;
     }
+    // Belt-and-braces against the ESP-IDF abort "Should enable WiFi modem
+    // sleep when both WiFi and Bluetooth are enabled": if any Wi-Fi radio is
+    // still up when BLE comes (back) to life, modem sleep must be re-enabled
+    // BEFORE NimBLE init. Today's callers tear Wi-Fi down first
+    // (shutdownSoftApSurface → stopSoftAp → init), but
+    // wifiManager::disablePowerSave() runs under the exclusivity invariant and
+    // any future path that re-raises BLE beside a live radio would otherwise
+    // hard-abort the firmware.
+    wifi_mode_t wifiMode = WIFI_MODE_NULL;
+    if (esp_wifi_get_mode(&wifiMode) == ESP_OK && wifiMode != WIFI_MODE_NULL) {
+        (void)WiFi.setSleep(WIFI_PS_MIN_MODEM);
+    }
     NimBLEDevice::init(cfg::BLE_DEVICE_NAME);
     // Bump the negotiated MTU to the contract-pinned target (512) before
     // createServer(). NimBLE supports up to 512; the device later REFUSES to
@@ -489,6 +503,8 @@ void stopAdvertising() {
 }
 
 bool isAdvertising() { return advertising; }
+
+bool isInitialized() { return s_initialized; }
 
 void notifyStatus(const String& payload) {
     NotifyGate gate;

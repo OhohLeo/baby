@@ -1,0 +1,61 @@
+# Wi-Fi SoftAP stability leg: drop the binding, re-join, prove the pipeline.
+#
+# Driven by tests.sh under WIFI_AP_STABILITY=1 (app-join mode only), AFTER a
+# green wifi-ap-journey.yaml. By the time this flow starts, tests.sh has:
+#   1. sent KEYCODE_HOME  — backgrounding is the documented teardown trigger
+#      for a specifier network, so Android releases it and the firmware logs
+#      `SoftAP station left aid=…` / `SoftAP stations=0`;
+#   2. waited for that serial witness;
+#   3. re-foregrounded the app with `monkey` (NOT launchApp — a force-stop
+#      would kill the process whose re-join this leg exists to prove).
+#
+# The app's AppState listener + attemptRejoin() must now re-acquire the AP
+# (the consent dialog is skipped for a previously approved AP), and a SECOND
+# capture+preview over the re-joined binding is the end-to-end witness that
+# the recovery actually works — not just that a spinner went away.
+#
+# Selector notes: see wifi-ap-photo.yaml. Do NOT use clearState (locale pin),
+# do NOT launchApp (binding + process identity).
+appId: com.anonymous.ui
+tags:
+  - wifi-ap
+---
+# The journey left the app on the Photos screen; the monkey intent restores
+# exactly that activity. Starting with an assertion, not a launch.
+- extendedWaitUntil:
+    visible: 'Take a photo'
+    timeout: 15000
+
+# The re-join in flight paints the transient reconnect copy — wait it out.
+# Budget: join (≤30 s requestNetwork) + health verify (≤44 s padded budget).
+- extendedWaitUntil:
+    notVisible: 'Reconnecting to the device hotspot…'
+    timeout: 90000
+- extendedWaitUntil:
+    notVisible: 'Waiting for the Wi-Fi connection…'
+    timeout: 60000
+
+# A second capture over the RE-JOINED binding. One bounded retry, same
+# conditional style as wifi-ap-photo.yaml — the first tap can race the tail
+# of the health verify.
+- tapOn: 'Take a photo'
+- extendedWaitUntil:
+    notVisible: 'Capturing…'
+    timeout: 30000
+- runFlow:
+    when:
+      visible: 'Capture failed. Try again.'
+    commands:
+      - tapOn: 'Take a photo'
+      - extendedWaitUntil:
+          notVisible: 'Capturing…'
+          timeout: 30000
+
+- extendedWaitUntil:
+    notVisible: 'Loading photo…'
+    timeout: 40000
+
+- assertNotVisible: 'Waiting for the Wi-Fi connection…'
+- assertNotVisible: 'Capture failed\. Try again\.'
+- assertNotVisible: 'Could not load the photo\.'
+- assertVisible: 'Latest photo from baby'

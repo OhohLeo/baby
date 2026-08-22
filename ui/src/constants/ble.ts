@@ -50,8 +50,9 @@ export const BLE_COMMANDS = {
    * `SWITCH:<kind>` — request the device designate <kind> (ble | wifi) as the
    * active control channel (gatt-profile.yaml Command block). Ack sequence:
    * `SWITCHING:<kind>` then `TRANSPORT:<kind>` on success, or
-   * `SWITCH_FAILED:<kind>` (device reverts) on failure. `SWITCH:wifi` reuses
-   * the stored NVS STA credentials (503-parity failure if none).
+   * `SWITCH_FAILED:<kind>` (device reverts) on failure. `SWITCH:wifi` is
+   * always refused since the no-connection-memory change (the device stores no
+   * credentials); reaching Wi-Fi is a provisioning run, not a switch.
    */
   SWITCH: (kind: 'ble' | 'wifi') => `SWITCH:${kind}`,
 };
@@ -168,20 +169,36 @@ export const SOFTAP_HEALTH_RETRY_DELAYS_MS = [
  * Health-probe budget for the PROGRAMMATIC join (`useSoftApJoin`), used once
  * `joinLocalNetwork` has resolved `'joined'`.
  *
- * Deliberately short — ~10 s of back-off against the ~55 s above. There is no
- * human in this loop: `onAvailable` already fired, so the only thing left to
- * wait for is the ESP32 finishing its HTTP bring-up and DHCP landing. Keeping it
- * short is what lets a join that nonetheless fails fall back to the manual
- * instructions while the device is still awake, instead of burning the whole
- * `SOFTAP_IDLE_TIMEOUT_MS` window on retries the user cannot influence.
+ * There is no human in this loop: `onAvailable` already fired, so what is left
+ * is the specifier network finishing L3 bring-up (DHCP against the ESP32's
+ * DHCP server) and the ESP32 finishing its HTTP bring-up. Until the route is
+ * live, each attempt fails INSTANTLY (ConnectException, no timeout consumed) —
+ * the same collapse documented on `SOFTAP_HEALTH_TIMEOUTS_MS` above — so the
+ * old 4-attempt budget really spanned only its ~10 s of back-off, and a
+ * slightly slow lease failed the verify every single time. The failed verify
+ * then reverts the whole switch (`fallBackToBle`), which is how "wifi always
+ * fails" presented on the bench.
+ *
+ * Six attempts, plus `SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS` padding instant
+ * rejects, give ~44 s of genuine wall clock — still under the manual path's
+ * ~55 s and well inside the firmware's `SOFTAP_IDLE_TIMEOUT_MS` (160 s; an
+ * associated station defers that deadline anyway).
  *
  * `/health` is still required after a clean `onAvailable`: the process binding
  * proves the ROUTE exists, not that anything is listening on it.
  */
-export const SOFTAP_JOINED_HEALTH_TIMEOUTS_MS = [5_000, 5_000, 5_000, 5_000] as const;
+export const SOFTAP_JOINED_HEALTH_TIMEOUTS_MS = [5_000, 5_000, 5_000, 5_000, 5_000, 5_000] as const;
 
 /** Back-off between joined-path health attempts. Length = TIMEOUTS.length - 1. */
-export const SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS = [2_000, 3_000, 5_000] as const;
+export const SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS = [2_000, 3_000, 5_000, 5_000, 5_000] as const;
+
+/**
+ * Minimum wall clock per joined-path health attempt (`attemptFloorMs`): pads
+ * the instant no-route rejects described above so the budget means time, not
+ * attempt count. Applied only on the joined path — the manual path already
+ * spans ~55 s through its longer delay table.
+ */
+export const SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS = 4_000;
 
 /**
  * Budget handed to `ConnectivityManager.requestNetwork`'s timeout overload for
@@ -294,6 +311,15 @@ export const SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES = 2;
  * wasting the whole attempt on a device that is not advertising yet.
  */
 export const SOFTAP_BLE_RECONNECT_DELAY_MS = 2_000;
+
+/**
+ * Single-attempt budget for the best-effort `POST /transport {"transport":
+ * "ble"}` a SoftAP fallback sends over the STILL-BOUND network before the
+ * unbind (the teardown-ordering rule in `useSoftApJoin`'s header). Short and
+ * retry-free: a link that answers does so quickly, and a dead one must not
+ * stall the fallback the user is already watching.
+ */
+export const SOFTAP_FALLBACK_TRANSPORT_POST_TIMEOUT_MS = 3_000;
 
 /**
  * BLE reconnect attempts after a Wi-Fi→Bluetooth `POST /transport` was accepted. The

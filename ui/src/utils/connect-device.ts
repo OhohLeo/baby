@@ -38,10 +38,12 @@ type ConnectDeviceDeps = {
  * connecting → connected | error so ConnectionIcons can reflect progress.
  *
  * Boot reconciliation (U8): when the BLE pair fails for a Bluetooth-mode device — and no
- * mode switch is in flight — the device may have woken into Wi-Fi mode via boot
- * rejoin (stored home-Wi-Fi credentials win over Bluetooth across a reboot). One
- * short `GET /status` probe against the default host answers that: on success
- * the device is adopted as Wi-Fi; on failure the original BLE error stands.
+ * mode switch is in flight — the device may still be on Wi-Fi from a session the
+ * app lost track of (there is no boot rejoin any more: the device stores no
+ * credentials and always wakes on Bluetooth, so this covers a live session, not
+ * a reboot). One short `GET /status` probe against the default host answers
+ * that: on success the device is adopted as Wi-Fi; on failure the original BLE
+ * error stands.
  */
 export async function connectDevice(
   device: Device,

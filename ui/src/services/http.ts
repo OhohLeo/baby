@@ -114,8 +114,12 @@ export async function fetchHealth(
       const data = await response.json();
       return data.status === 'ok';
     }, options);
-  } catch {
-    // Exhausted retries (timeout / network) or unexpected throw.
+  } catch (error) {
+    // Exhausted retries (timeout / network) or unexpected throw. The cause is
+    // deliberately kept visible: release builds retain console.warn, so a
+    // policy-level rejection (e.g. Android cleartext) shows up in logcat
+    // instead of dying as a bare "not reachable".
+    console.warn(`[http] health check failed for ${baseUrl}:`, error);
     return false;
   }
 }

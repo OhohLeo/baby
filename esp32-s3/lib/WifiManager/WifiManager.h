@@ -23,7 +23,9 @@ bool beginConnect(const String& ssid, const String& password, WifiMode resultMod
 AsyncPoll pollConnect();
 
 // SoftAP bring-up is short; kept synchronous (one loop iteration).
-bool startSoftAP();
+// channelOverride 0 → cfg::SOFTAP_CHANNEL; 1-13 → that channel (diagnostic
+// boot config only — lets a bench A/B channel congestion).
+bool startSoftAP(uint8_t channelOverride = 0);
 
 // ---------------------------------------------------------------------------
 // SoftAP lifecycle. The AP is NOT a slave of the BLE link: BLE is only the
@@ -87,6 +89,15 @@ String getSSID();
 // → WIFI if STA/AP/HOTSPOT is up, else BALANCE.
 void preferBleCoex();
 void restoreCoex();
+// WIFI_PS_NONE. Legal ONLY once Bluetooth is fully deinited (ESP-IDF aborts on
+// PS_NONE with BT enabled) — call it right after bleConnectivity::teardown().
+// Every bring-up path re-enters MIN_MODEM via preferWifiCoex(), so this never
+// leaks into a BLE+Wi-Fi window.
+void disablePowerSave();
+// Force a fresh PM=0 announcement to the AP (MIN_MODEM→NONE toggle) for a STA
+// that associated under modem sleep while BLE was up. Same legality rule as
+// disablePowerSave(); no-op unless associated.
+void reassertLinkPowerState();
 // True while our mode says associated/AP and the driver agrees (STA/HOTSPOT).
 bool isLinkUp();
 

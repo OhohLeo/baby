@@ -154,6 +154,22 @@ constexpr uint32_t BLE_ADVERTISING_WINDOW_MS = 120000;
 
 constexpr size_t HTTP_CHUNK_SIZE = 1460;
 
+// SD read granularity for GET /photos/{id}. Each chunk is one SdLock
+// acquisition + one file.read + one client.write, so 16 KB cuts the mutex
+// round-trips ~11x versus HTTP_CHUNK_SIZE and lets SD_MMC (1-bit on this
+// board) run long sequential reads. Backed by a static buffer in
+// handleGetPhoto — NOT the loopTask stack.
+constexpr size_t HTTP_PHOTO_TX_CHUNK_SIZE = 16384;
+
+// Hard ceiling on one bulk HTTP transfer (photo / perftest). The sync
+// WebServer serves ONE connection at a time on loopTask, so a wedged client
+// dribbling at kbit/s rates (hardware-observed: 34 KB in 45 s) starves every
+// other request — capture POSTs included — for as long as its writes keep
+// making token progress. Healthy transfers finish in a few seconds; anything
+// hitting this ceiling is a diagnosis (logged as a short send), not a
+// download worth saving.
+constexpr uint32_t HTTP_TRANSFER_DEADLINE_MS = 30000;
+
 constexpr char BLE_DEVICE_NAME[] = "baby";
 
 // NO Wi-Fi NVS namespace any more. The `wifi_creds` namespace (credentials,
@@ -211,6 +227,16 @@ constexpr uint8_t SOFTAP_MAX_CLIENTS = 1;
 #define SOFTAP_IDLE_TIMEOUT_MS_DEFAULT 160000
 #endif
 constexpr uint32_t SOFTAP_IDLE_TIMEOUT_MS = SOFTAP_IDLE_TIMEOUT_MS_DEFAULT;
+
+// AP-side station inactivity timeout. A client that vanishes without deauthing
+// (battery pull, out of range, Android releasing a specifier network
+// uncleanly) sits in the driver's station table for the IDF default of 300 s.
+// With SOFTAP_MAX_CLIENTS=1 that ghost BLOCKS the real re-join, and because an
+// associated station defers SOFTAP_IDLE_TIMEOUT_MS ("station is presence"), it
+// also pins the AP up indefinitely. 60 s frees the slot well before the idle
+// window closes, while a live-but-quiet phone keeps its slot (the driver
+// probes the peer before evicting it).
+constexpr uint16_t SOFTAP_STA_INACTIVE_TIMEOUT_S = 60;
 
 // Flush window between "the AP must go down" and actually dropping the radio.
 // httpServer::stop() DELETES the WebServer and with it the client socket, so an
@@ -371,6 +397,18 @@ constexpr uint32_t SD_LOCK_TIMEOUT_MS = 10000;
 // Covers camera::capture() + a full-resolution SD write with headroom; on
 // expiry the caller gives up rather than blocking loopTask forever.
 constexpr uint32_t CAPTURE_WAIT_TIMEOUT_MS = 20000;
+
+// Tighter wait for the HTTP `POST /capture` path specifically. The wait runs
+// INSIDE WebServer::handleClient() on loopTask, so for its whole duration no
+// other TCP request is served and processSoftApLifetime() does not run — a
+// wedged capture at the full 20 s budget also starves the app's 4 s status
+// poll into a false AP-lost verdict. The app's own per-attempt budget is
+// HTTP_CAPTURE_TIMEOUT_MS = 8 s: answering a truthful 500 inside that window
+// (the capture keeps finishing in the background; a blind retry then gets an
+// honest 409 CAPTURE_IN_PROGRESS) beats letting the app time out against a
+// still-blocked server. Typical captures are ~400 ms — this only bites when
+// the camera or SD genuinely wedges.
+constexpr uint32_t HTTP_CAPTURE_WAIT_TIMEOUT_MS = 6000;
 
 // Task-watchdog budget for loopTask while in connectivity mode. loopTask is
 // pinned to Core 0 with the WiFi/BLE stacks, so the IDLE0 subscription is

@@ -71,18 +71,53 @@ e2e_web() {
 e2e_android() {
     info "Running Android E2E flows: Maestro on physical device..."
 
+    # Only the known filters are accepted. Anything else used to fall through to
+    # "run the whole suite", which reads as a pass for a test that never ran.
+    case "$TEST_FILTER" in
+        ""|wifi-ap) ;;
+        *)
+            error "Unknown android test filter: '$TEST_FILTER' (expected nothing or 'wifi-ap')"
+            return 1
+            ;;
+    esac
+
     if [[ "${SKIP_HARDWARE_E2E:-}" == "1" || "${SKIP_HARDWARE_E2E:-}" == "true" ]]; then
+        # An explicit wifi-ap invocation is a request to run THE hardware
+        # journey; skipping it with a green [PASS] is exactly the silent
+        # non-run this suite exists to prevent.
+        if [[ "$TEST_FILTER" == "wifi-ap" ]]; then
+            error "SKIP_HARDWARE_E2E=1 conflicts with an explicit 'wifi-ap' run — unset one"
+            return 1
+        fi
         info "SKIP_HARDWARE_E2E=1 set — Android (real-hardware) E2E suite skipped"
         success "Android E2E suite skipped (SKIP_HARDWARE_E2E=1)"
         return 0
     fi
 
-    if ! adb devices | grep -q "device$"; then
+    # Every bare `adb` call below silently fails with "more than one device"
+    # when two are attached — and most are `|| true`, so the run would proceed
+    # on an unprepared phone. Resolve to exactly one serial up front and export
+    # ANDROID_SERIAL so every adb call in this script inherits it.
+    local adb_serials
+    adb_serials="$(adb devices | awk '$2 == "device" {print $1}')"
+    local device_count
+    device_count="$(grep -c . <<<"$adb_serials" || true)"
+    if [[ "$device_count" -eq 0 ]]; then
         error "No ADB device connected"
         error "Either connect the device, or skip hardware tests with:"
         error "    SKIP_HARDWARE_E2E=1 $0 e2e android"
         return 1
     fi
+    if [[ "$device_count" -gt 1 && -z "${ANDROID_SERIAL:-}" ]]; then
+        error "More than one ADB device attached and ANDROID_SERIAL is not set:"
+        printf '%s\n' "$adb_serials" >&2
+        error "Set ANDROID_SERIAL=<serial> to pick one"
+        return 1
+    fi
+    if [[ -z "${ANDROID_SERIAL:-}" ]]; then
+        export ANDROID_SERIAL="$adb_serials"
+    fi
+    info "Using ADB device: $ANDROID_SERIAL"
 
     local flows_dir="$SCRIPT_DIR/ui/tests/e2e/android/flows"
     if [[ ! -d "$flows_dir" ]]; then
@@ -379,9 +414,19 @@ _e2e_android_wifi_ap_run() {
         # WifiNetworkSpecifier; without it the join fails and the app falls back
         # to the manual instructions. Granted only in THIS runner —
         # bluetooth-permission.yaml deliberately exercises the ungranted state.
-        if adb shell pm grant com.anonymous.ui android.permission.NEARBY_WIFI_DEVICES 2>&1 \
-           | grep -q .; then
-            info "note: could not pre-grant NEARBY_WIFI_DEVICES (old APK? already granted?)"
+        #
+        # Verified, not assumed: an ungranted permission silently downgrades the
+        # journey to the manual path, which is not the code path this mode
+        # exists to exercise — that MUST fail loudly, not pass quietly.
+        adb shell pm grant com.anonymous.ui android.permission.NEARBY_WIFI_DEVICES \
+            >/dev/null 2>&1 || true
+        if ! adb shell dumpsys package com.anonymous.ui 2>/dev/null \
+             | grep 'android.permission.NEARBY_WIFI_DEVICES' \
+             | grep -q 'granted=true'; then
+            error "NEARBY_WIFI_DEVICES is not granted to com.anonymous.ui — the in-app"
+            error "  join would silently fall back to the manual instructions."
+            error "  Reinstall the APK (./build.sh ui --deploy) or grant it by hand."
+            return 1
         fi
     fi
     adb shell settings put global captive_portal_mode 0 >/dev/null 2>&1 || true
@@ -395,11 +440,23 @@ _e2e_android_wifi_ap_run() {
     # Capture the device's own audit trail for the whole run. Maestro sees only
     # the UI, so the BLE token order and the SoftAP bring-up are asserted here
     # instead (esp32-s3/AGENTS.md §7 "serial log assertions").
+    #
+    # In app-join mode the serial log is MANDATORY: adb has no route to
+    # 192.168.4.1 (it is not the process bound to the local-only network), so
+    # `SoftAP stations=1` in this log is the only evidence the join happened at
+    # all. Skipping capture there turns "the phone never associated" into a
+    # green run. ALLOW_NO_SERIAL=1 is the explicit, logged waiver.
     if [[ -x "$esp_dir/log.sh" ]] && command -v jq >/dev/null 2>&1; then
         # setsid so the reader gets its own process group — see the teardown.
         setsid "$esp_dir/log.sh" >"$serial_log" 2>/dev/null &
         WIFI_AP_LOG_PID=$!
         info "Capturing ESP32 serial to $serial_log"
+    elif [[ "$WIFI_AP_JOIN" != "adb" && "${ALLOW_NO_SERIAL:-0}" != "1" ]]; then
+        error "Serial capture unavailable (needs an executable esp32-s3/log.sh + jq),"
+        error "  and app-join mode has no other witness that the phone associated."
+        error "  Fix the capture, or run with ALLOW_NO_SERIAL=1 to waive it, or use"
+        error "  WIFI_AP_JOIN=adb (which probes HTTP from the phone instead)."
+        return 1
     else
         info "Skipping serial capture (needs esp32-s3/log.sh + jq)"
     fi
@@ -423,8 +480,18 @@ _e2e_android_wifi_ap_run() {
         # Deliberately asserted even when the flow FAILED: without a reachable
         # HTTP probe in this mode, the serial timeline is the only thing that says
         # which leg broke (AP never came up / phone never associated / capture
-        # never happened / the AP got torn down under us).
-        _assert_serial "$serial_log" || jcode=1
+        # never happened / the AP got torn down under us). 'required': an empty
+        # log in this mode is itself a failure — see _assert_serial.
+        if [[ "${ALLOW_NO_SERIAL:-0}" == "1" ]]; then
+            _assert_serial "$serial_log" || jcode=1
+        else
+            _assert_serial "$serial_log" required || jcode=1
+        fi
+        # Stability BEFORE fallback: the fallback phase deliberately lets the
+        # AP die, after which there is nothing left to re-join.
+        if [[ "${WIFI_AP_STABILITY:-0}" == "1" && $jcode -eq 0 ]]; then
+            _wifi_ap_stability_phase "$flows_dir" "$serial_log" || jcode=1
+        fi
         if [[ "${WIFI_AP_FALLBACK:-0}" == "1" && $jcode -eq 0 ]]; then
             _fallback_to_ble_phase "$serial_log" || jcode=1
         fi
@@ -588,9 +655,106 @@ _probe_device_http() {
         printf '%s\n' "$status" >&2
         return 1
     fi
-    grep -q '"mode":"AP"' <<<"$status" || info "note: /status mode is not \"AP\""
-    grep -q "\"ip\":\"$ip\"" <<<"$status" || info "note: /status ip does not echo $ip"
+    # Failures, not notes: a wrong mode or IP here means the device is not in
+    # the state the rest of the journey assumes, and letting the run continue
+    # just moves the failure somewhere less legible.
+    if ! grep -q '"mode":"AP"' <<<"$status"; then
+        error "GET http://$ip/status mode is not \"AP\":"
+        printf '%s\n' "$status" >&2
+        return 1
+    fi
+    if ! grep -q "\"ip\":\"$ip\"" <<<"$status"; then
+        error "GET http://$ip/status ip does not echo $ip:"
+        printf '%s\n' "$status" >&2
+        return 1
+    fi
     success "GET http://$ip/status → current_transport=wifi_ap"
+}
+
+# Opt-in stability phase (WIFI_AP_STABILITY=1, app-join mode only): prove the
+# drop→re-join loop on real hardware. Backgrounding the app makes Android
+# release the specifier network (the documented teardown), the firmware sees
+# the station leave, and re-foregrounding must re-join WITHOUT a consent
+# dialog (the AP was already approved) and capture again over the re-joined
+# binding. This pins:
+#   - app: attemptRejoin re-arming + the reset-on-verified-health budget
+#   - firmware: split station events (`SoftAP station left aid=…`) and the
+#     freed single client slot (SOFTAP_MAX_CLIENTS=1 + inactivity timer)
+#   - the AP SURVIVING the flap (no low-energy fallback in the serial log)
+_wifi_ap_stability_phase() {
+    local flows_dir="$1"
+    local log_file="$2"
+    if [[ ! -s "$log_file" ]]; then
+        error "Stability phase needs the serial log (its witnesses live there)"
+        return 1
+    fi
+
+    info "Stability phase: backgrounding the app to drop the specifier network"
+    adb shell input keyevent KEYCODE_HOME
+
+    # The station-left witness (split station events). Generous deadline: the
+    # OS can take a moment to release the network after HOME.
+    local left_line='SoftAP station left aid='
+    local deadline=$((SECONDS + 90))
+    while (( SECONDS < deadline )); do
+        grep -qE "$left_line" "$log_file" && break
+        sleep 3
+    done
+    if ! grep -qE "$left_line" "$log_file"; then
+        error "serial: MISSING 'SoftAP station left aid=…' within 90 s of HOME —"
+        error "  Android never released the specifier network, or the split"
+        error "  station events regressed (single-flag WifiManager handler)"
+        return 1
+    fi
+    success "serial: station left after backgrounding"
+
+    # Foreground WITHOUT restarting (monkey does not force-stop; launchApp
+    # would kill the process that owns the re-join this phase proves).
+    info "Re-foregrounding the app; expecting an automatic re-join"
+    adb shell monkey -p com.anonymous.ui -c android.intent.category.LAUNCHER 1 \
+        >/dev/null 2>&1 || true
+
+    local scode=0
+    maestro test "$flows_dir/wifi-ap-reconnect.yaml" || scode=$?
+    sleep 2
+    _assert_serial_stability "$log_file" || scode=1
+    return $scode
+}
+
+# Serial witnesses for the stability phase, on top of _assert_serial's.
+_assert_serial_stability() {
+    local log_file="$1"
+    local failed=0
+
+    # Two distinct associations: the journey's join and the re-join.
+    local stations_one
+    stations_one="$(grep -cE 'SoftAP stations=1' "$log_file" || true)"
+    if [[ "$stations_one" -ge 2 ]]; then
+        success "serial: SoftAP stations=1 seen ${stations_one}x (join + re-join)"
+    else
+        error "serial: expected 'SoftAP stations=1' at least twice (join + re-join), saw ${stations_one}"
+        failed=1
+    fi
+
+    if grep -qE 'SoftAP station left aid=' "$log_file"; then
+        success "serial: SoftAP station left aid=…"
+    else
+        error "serial: MISSING 'SoftAP station left aid=…'"
+        failed=1
+    fi
+
+    # The AP must have SURVIVED the flap — a low-energy fallback here means it
+    # died while the phone was merely backgrounded for a few seconds.
+    if grep -qE 'SoftAP down: BLE advertising restored' "$log_file"; then
+        error "serial: REGRESSION — the AP fell back to BLE during the flap;"
+        error "  either the idle deadline no longer defers correctly or the"
+        error "  disconnect handling tore the AP down"
+        failed=1
+    else
+        success "serial: absent (as intended): SoftAP down: BLE advertising restored"
+    fi
+
+    [[ $failed -eq 0 ]] || return 1
 }
 
 # Opt-in energy-fallback phase (WIFI_AP_FALLBACK=1, app-join mode only): prove
@@ -648,10 +812,20 @@ _fallback_to_ble_phase() {
 }
 
 # Grep the captured serial for the firmware lines that prove the device side of
-# the journey. Non-fatal if the capture was skipped (no jq / no board).
+# the journey. Second arg 'required' makes an EMPTY log a failure: in app-join
+# mode this log is the only join witness, so an empty one means the run proved
+# nothing. Without it (adb mode), the HTTP probe already vouched for the device
+# and a skipped capture stays advisory.
 _assert_serial() {
     local log_file="$1"
+    local required="${2:-}"
     if [[ ! -s "$log_file" ]]; then
+        if [[ "$required" == "required" ]]; then
+            error "Serial log is empty but required — no device-side evidence of the"
+            error "  journey exists. Check the reader (esp32-s3/log.sh), the port, and"
+            error "  that no stale reader held /dev/ttyACM0 exclusively."
+            return 1
+        fi
         info "No serial captured — skipping device-side log assertions"
         return 0
     fi
@@ -671,6 +845,35 @@ _assert_serial() {
             missing=1
         fi
     done
+
+    # Exclusivity ordering: the HTTP surface must never open while GATT is
+    # still up, so the teardown line has to precede the server-start line
+    # (finalizeWifiBringUp tears BLE down BEFORE httpServer::start()). Both
+    # patterns are already required above, so absence is reported there —
+    # this only checks the order of the first occurrences.
+    local ble_ln http_ln
+    ble_ln=$(grep -nE 'wifi active: BLE torn down \(exclusive\)' "$log_file" | head -1 | cut -d: -f1)
+    http_ln=$(grep -nE 'HTTP server started on port 80' "$log_file" | head -1 | cut -d: -f1)
+    if [[ -n "$ble_ln" && -n "$http_ln" ]]; then
+        if (( ble_ln < http_ln )); then
+            success "serial: BLE teardown precedes HTTP start (exclusive hand-off ordering)"
+        else
+            error "serial: HTTP started BEFORE BLE teardown — exclusivity ordering violated"
+            missing=1
+        fi
+    fi
+
+    # Name the failure instead of letting it surface two flows later as a vague
+    # preview assertion: an AP that came up but never saw a station means the
+    # join itself never happened on the phone side.
+    if grep -qE 'SoftAP started: 192.168.4.1' "$log_file" \
+       && ! grep -qE 'SoftAP stations=1' "$log_file"; then
+        error "diagnosis: the AP came up but NO station ever associated — either the"
+        error "  platform consent dialog was never matched (run 'maestro hierarchy'"
+        error "  while it is showing and compare with wifi-ap-dialog.yaml), or the"
+        error "  in-app join fell back to the manual instructions (permission,"
+        error "  Wi-Fi off, or the specifier request timed out)."
+    fi
 
     # `SoftAP stations=1` is the device's own proof that the phone associated. It
     # matters most in `app` mode, where the host cannot probe 192.168.4.1 at all
@@ -794,6 +997,14 @@ case "$MODE" in
         echo "                        testable without the consent dialog."
         echo "  HEALTH_SETTLE_S=15  - adb-join mode only: wait for the app's health"
         echo "                        probe to land before the photo flow."
+        echo "  WIFI_AP_STABILITY=1 - app-join mode only: after a green journey,"
+        echo "                        background the app (drops the specifier net),"
+        echo "                        re-foreground, and prove the automatic re-join"
+        echo "                        with a second capture (wifi-ap-reconnect.yaml)."
+        echo "  ANDROID_SERIAL=...  - pick the ADB device when several are attached"
+        echo "                        (required then; exported automatically when one)."
+        echo "  ALLOW_NO_SERIAL=1   - waive the mandatory ESP32 serial capture in"
+        echo "                        app-join mode (the run loses its only join witness)."
         exit 1
         ;;
 esac

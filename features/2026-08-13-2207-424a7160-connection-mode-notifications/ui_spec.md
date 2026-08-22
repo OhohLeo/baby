@@ -610,3 +610,63 @@ Run with `./tests.sh e2e web` (dockerized, reproduces in CI).
 | Stateful web e2e stub | `ui/tests/e2e/web/tests/helpers/provisioning-stub.ts` | One closure backing BLE + HTTP with a shared transport — extend for `SLEEP` / `/sleep` / `wifi_ap`. |
 | Existing switch journey | `ui/tests/e2e/web/tests/settings-transport-switch.spec.ts` | The spec being rewritten; its "assert outcomes, not transient progress" note explains why the happy path does not assert step rows. |
 | Custom native module | `ui/modules/local-network/` | The precedent had we needed a hand-rolled export module; recorded as the alternative not taken. |
+
+### Amendment B15 — SoftAP join survives slow bring-up; a fallback releases the device before the network
+
+Bench finding (`./tests.sh e2e android wifi-ap`, app-join mode): the Direct-connection journey
+failed on every run, and the Wi-Fi link was fragile even when established by hand. Three
+compounding app-side causes, all in the `useSoftApJoin` orbit:
+
+1. **The joined-path health budget collapsed to ~10 s.** `onAvailable` fires at L2
+   association; while the specifier network finishes DHCP, every `GET /health` rejects
+   INSTANTLY (`ConnectException`, retryable, zero timeout consumed) — so the 4-attempt
+   budget really spanned only its back-off table, and a slightly slow lease failed the
+   verify every time.
+2. **The failed verify then stranded the device.** `fallBackToBle` flipped the transport
+   (→ cleanup → `releaseLocalNetwork()`) and nudged ONE BLE connect 2 s later — but the
+   firmware was still in AP mode with BLE fully torn down (exclusivity invariant), and only
+   restores advertising after `SOFTAP_IDLE_TIMEOUT_MS` (160 s) or an explicit
+   `POST /transport {"transport":"ble"}` — which had just become unreachable because the
+   binding was released first, violating this file's own teardown-ordering rule. The nudge
+   was additionally dead code in production: it was gated on `cancelled`, which the
+   fallback's own transport flip sets before the 2 s delay elapses (only test mocks, which
+   do not re-render, ever ran it).
+3. **Benign backgrounding burned the lifetime re-join budget**, and an `onNetworkLost`
+   landing while a join/probe was in flight was silently discarded (no queue, no re-arm) —
+   the flap case ended the session with no retry at all.
+
+**Changes** (`ui/src/hooks/useSoftApJoin.ts`, `ui/src/services/http-retry.ts`,
+`ui/src/constants/ble.ts`, `ui/modules/local-network/`):
+
+- `withHttpRetries` gains opt-in `attemptFloorMs`: a RETRYABLE failure that lands sooner
+  is padded up to the floor before the normal retry delay. Successes, non-retryable
+  failures and the terminal attempt are never delayed.
+- Joined-path budget: `SOFTAP_JOINED_HEALTH_TIMEOUTS_MS` 4×5 s → 6×5 s, delays
+  `[2,3,5]` → `[2,3,5,5,5]` s, new `SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS = 4 000`.
+  Worst-case wall clock ≈ 44 s — above any plausible DHCP, below the manual path's ~55 s,
+  well inside the AP idle window (whose deadline an associated station defers anyway).
+- `fallBackToBle` now sends a best-effort `POST /transport {"transport":"ble"}` (3 s,
+  no retries — `SOFTAP_FALLBACK_TRANSPORT_POST_TIMEOUT_MS`) over the STILL-BOUND network
+  BEFORE the transport flip, for the triggers where the link may still route
+  (`health-verify-failed`, `status-poll-exhausted`); `rejoin-exhausted` skips it (the
+  network is provably unbound). A landed POST converts the 160 s strand into a ~2 s
+  recovery. The BLE nudge became a bounded loop (`ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS`
+  × `SOFTAP_BLE_RECONNECT_DELAY_MS`) that deliberately ignores `cancelled` and stops on
+  success or a vanished device row.
+- Re-join correctness: an `onNetworkLost` during an in-flight join defers exactly one
+  re-join (consumed in `runJoin`'s finally); a VERIFIED re-join resets the budget, making
+  `SOFTAP_REJOIN_MAX` a bound on consecutive failures, not lifetime flaps.
+- A user retry while joined-and-bound re-runs `probeHealth` instead of a full join
+  (`joinLocalNetwork` releases the working binding before re-requesting).
+- The status poll starts only after `/health` has verified (new `healthVerified` gate) —
+  it no longer races the verify on the same fragile just-bound route.
+- Dead `onNetworkUnavailable` event removed from the native module + TS types (zero
+  consumers); stale comments fixed (`SWITCH:wifi` NVS note, serve-one-request teardown
+  model, boot-rejoin header in `connect-device.ts`).
+
+**Tests**: 12 new jest regressions (flap-deferral, budget reset, POST-before-flip ordering
+incl. mock call order, POST skipped on exhausted budget, bounded nudge, verify-then-poll
+gate, retry-while-joined, attempt-floor timing ×3, budget arithmetic reworked for the
+floor). Web e2e is unaffected by design — Direct connection is unreachable in a browser
+(see connection-mode-transitions.spec.ts header); the hotspot regressions live in jest and
+on the bench (`wifi-ap-reconnect.yaml`, `WIFI_AP_STABILITY=1`).

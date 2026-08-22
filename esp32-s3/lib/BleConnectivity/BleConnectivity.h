@@ -23,6 +23,10 @@ void teardown();
 // isn't already" without re-entering startAdvertising(), whose payload setup is
 // additive (see the comment on startAdvertising's implementation).
 bool isAdvertising();
+// True between init() and teardown() — i.e. while the NimBLE controller is
+// alive. Guards operations that are only legal with BT down, such as
+// WiFi.setSleep(WIFI_PS_NONE) (see finalizeWifiBringUp in src/main.cpp).
+bool isInitialized();
 void notifyStatus(const String& payload);
 void notifyConnected(const String& mode);
 void notifyWifiFailed();

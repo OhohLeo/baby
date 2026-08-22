@@ -15,6 +15,7 @@ dist/
 web-build/
 *.tsbuildinfo
 ui/examples
+ui/modules/local-network
 
 # --- Yarn Berry ---
 .yarn/*

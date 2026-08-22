@@ -15,6 +15,17 @@ void handleClient();
 using ActivityCallback = void (*)();
 void setActivityCallback(ActivityCallback callback);
 
+// Invoked at the top of GET /photos/{id}, before the JPEG stream starts.
+// Lets main.cpp re-assert WIFI_PS_NONE for the bulk transfer: the SoftAP is
+// first raised under WIFI_PS_MIN_MODEM (preferWifiCoex) and one bring-up
+// path can reach a running server without ever lifting it — modem naps
+// throttle exactly this endpoint's throughput. Injected (not called direct)
+// because only main.cpp can apply the BLE-down guard: WiFi.setSleep with BT
+// enabled is illegal, and this library must not link BleConnectivity.
+// Unset → no-op.
+using TransferPowerHook = void (*)();
+void setTransferPowerHook(TransferPowerHook hook);
+
 // Reports the active transport for `GET /status`.`current_transport`,
 // including the `ble` kind that `wifiManager::transportKind()` cannot produce
 // (esp32_spec §4.1). Injected rather than resolved via an `extern` to

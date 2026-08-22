@@ -147,6 +147,17 @@ paths:
             type: string
             pattern: '^[0-9]{1,6}$'
             example: "42"
+        - name: If-None-Match
+          in: header
+          required: false
+          description: >-
+            Entity tag from a previous 200 response's `ETag` header. When it
+            matches the photo's current validator the device answers `304 Not
+            Modified` with no body, sparing a full JPEG stream over the
+            single-connection HTTP server.
+          schema:
+            type: string
+            example: '"p42-98303"'
       responses:
         '200':
           description: JPEG photo bytes
@@ -156,11 +167,35 @@ paths:
               schema:
                 type: integer
                 minimum: 0
+            ETag:
+              description: >-
+                Validator `"p<id>-<size>"`. A photo id's file is written once
+                per capture, so id+size identifies the stored bytes.
+              schema:
+                type: string
+                example: '"p42-98303"'
+            Cache-Control:
+              description: >-
+                `no-cache` — clients MUST revalidate with `If-None-Match`
+                before reusing a cached copy.
+              schema:
+                type: string
+                example: no-cache
           content:
             image/jpeg:
               schema:
                 type: string
                 format: binary
+        '304':
+          description: >-
+            The cached representation identified by `If-None-Match` is still
+            current. No body.
+          headers:
+            ETag:
+              description: Same validator as the 200 response.
+              schema:
+                type: string
+                example: '"p42-98303"'
         '400':
           description: Malformed identifier (non-numeric, empty, or more than 6 digits)
           content:

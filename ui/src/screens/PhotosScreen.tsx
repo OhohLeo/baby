@@ -47,7 +47,17 @@ const PhotosScreen = () => {
   const canCaptureHttp = isHigh && device?.ip != null && device.wifiState === 'connected';
   const canCaptureBle = !isHigh && device?.btState === 'connected';
   const canCapture = canCaptureHttp || canCaptureBle;
-  const canPreview = isHigh && device?.ip != null && device.wifiState === 'connected';
+  // Preview mounting tolerates wifiState 'error': one failed /health probe
+  // flips it (wifiReachabilityErrorUpdate) while the SoftAP route is usually
+  // still fine, and unmounting the <Image> on that blip aborts an in-flight
+  // download and throws away every byte it already had. Capture stays strict
+  // ('connected' only) — POSTing into a link that just failed a probe would
+  // only burn its retry budget. A loaded photo keeps showing through the
+  // blip; a still-loading one is bounded by PHOTO_PREVIEW_TIMEOUT_MS.
+  const previewReachable =
+    isHigh &&
+    device?.ip != null &&
+    (device.wifiState === 'connected' || device.wifiState === 'error');
 
   const [capturing, setCapturing] = useState(false);
   const [captureFailed, setCaptureFailed] = useState(false);
@@ -63,7 +73,7 @@ const PhotosScreen = () => {
   const photoSubRef = useRef<ble.StatusSubscription | null>(null);
   const readyRef = useRef<Promise<void>>(Promise.resolve());
 
-  const imageKey = latestId !== undefined && canPreview ? `${latestId}-${imageNonce}` : null;
+  const imageKey = latestId !== undefined && previewReachable ? `${latestId}-${imageNonce}` : null;
 
   const clearCaptureTimer = useCallback(() => {
     if (captureTimerRef.current !== null) {
@@ -146,6 +156,40 @@ const PhotosScreen = () => {
   // when the screen goes away.
   useEffect(() => clearPreviewTimer, [clearPreviewTimer]);
 
+  // These three MUST be identity-stable for a given mounted image:
+  // react-native-web's <Image> keeps onLoadStart/onLoad/onError in the deps
+  // of its internal load effect, and re-running that effect aborts the
+  // in-flight request and starts the download over. Inline arrows therefore
+  // looped — onLoadStart → setPreviewStatus → render → new identities →
+  // abort + reload → onLoadStart — flashing the picture, resetting the TCP
+  // stream mid-transfer and hammering the device with repeated GETs.
+  const handlePreviewLoadStart = useCallback(() => {
+    if (imageKey === null) {
+      return;
+    }
+    setPreviewStatus({ key: imageKey, status: 'loading' });
+    clearPreviewTimer();
+    previewTimerRef.current = setTimeout(() => {
+      setPreviewStatus({ key: imageKey, status: 'error' });
+    }, PHOTO_PREVIEW_TIMEOUT_MS);
+  }, [imageKey, clearPreviewTimer]);
+
+  const handlePreviewLoad = useCallback(() => {
+    if (imageKey === null) {
+      return;
+    }
+    clearPreviewTimer();
+    setPreviewStatus({ key: imageKey, status: 'ok' });
+  }, [imageKey, clearPreviewTimer]);
+
+  const handlePreviewError = useCallback(() => {
+    if (imageKey === null) {
+      return;
+    }
+    clearPreviewTimer();
+    setPreviewStatus({ key: imageKey, status: 'error' });
+  }, [imageKey, clearPreviewTimer]);
+
   const resolvedPreview =
     imageKey !== null && previewStatus?.key === imageKey ? previewStatus.status : null;
 
@@ -160,7 +204,7 @@ const PhotosScreen = () => {
     if (device?.apJoinState === 'rejoining') {
       return 'rejoining';
     }
-    if (!canPreview) {
+    if (!previewReachable) {
       return 'waitingForWifi';
     }
     if (resolvedPreview === 'error') {
@@ -226,7 +270,7 @@ const PhotosScreen = () => {
   };
 
   const imageUri =
-    device && latestId !== undefined && canPreview
+    device && latestId !== undefined && previewReachable
       ? photoUrl(`http://${device.ip}`, latestId)
       : null;
 
@@ -341,21 +385,9 @@ const PhotosScreen = () => {
                     style={[styles.image, previewState === 'loading' && styles.imageHidden]}
                     resizeMode="contain"
                     accessibilityLabel={translate('photos.previewLabel', { name: device.short })}
-                    onLoadStart={() => {
-                      setPreviewStatus({ key: imageKey, status: 'loading' });
-                      clearPreviewTimer();
-                      previewTimerRef.current = setTimeout(() => {
-                        setPreviewStatus({ key: imageKey, status: 'error' });
-                      }, PHOTO_PREVIEW_TIMEOUT_MS);
-                    }}
-                    onLoad={() => {
-                      clearPreviewTimer();
-                      setPreviewStatus({ key: imageKey, status: 'ok' });
-                    }}
-                    onError={() => {
-                      clearPreviewTimer();
-                      setPreviewStatus({ key: imageKey, status: 'error' });
-                    }}
+                    onLoadStart={handlePreviewLoadStart}
+                    onLoad={handlePreviewLoad}
+                    onError={handlePreviewError}
                   />
                 )}
             </M3Card>
