@@ -59,12 +59,12 @@ const en = {
     languageEnglish: 'English',
     languageFrench: 'Français',
     // Exclusive connection modes. Bluetooth = BLE-only; both Wi-Fi modes are
-    // HTTP-only and differ in WHOSE network is used — the device's own hotspot
-    // (Direct) or the household one (Rejoin).
+    // HTTP-only and differ in WHOSE network the camera joins — the hotspot this
+    // phone creates, or the household one.
     connectionMode: 'Connection mode',
     modeOff: 'No connection',
     modeBluetooth: 'Bluetooth',
-    modeWifiDirect: 'Direct connection',
+    modeWifiHotspot: 'Phone hotspot',
     modeWifiNetwork: 'Rejoin network',
     modeSwitchingOff: 'Putting the camera to sleep…',
     modeSwitchingBluetooth: 'Switching to Bluetooth…',
@@ -72,17 +72,26 @@ const en = {
     modeSwitchFailed: 'Could not switch connection mode. The device kept its current mode.',
     modeBluetoothUnavailable:
       'Bluetooth is unavailable for devices added over Wi-Fi — the app has no Bluetooth identity for them.',
+    modeBluetoothWebUnavailable:
+      'Switching back to Bluetooth isn’t available in the web app. Open the mobile app to return the camera to Bluetooth.',
     // Shown while a Wi-Fi mode is active, where the OTHER Wi-Fi mode is absent
     // from the picker: changing the camera's Wi-Fi arrangement is a Bluetooth
     // request, and Bluetooth is off while Wi-Fi is up.
     modeWifiSwapHint:
       'To use the other Wi-Fi option, switch to Bluetooth first — the camera only accepts a Wi-Fi change over Bluetooth.',
-    modeWifiDirectUnavailable:
-      'Direct connection is unavailable here — this app cannot join the camera’s Wi-Fi itself. Use Rejoin network instead.',
-    hotspotFailedTitle: 'Device hotspot failed',
-    hotspotFailedBody:
-      'The app could not reach the device over its hotspot. Retry the hotspot, or switch using your home Wi-Fi instead.',
-    retryHotspot: 'Retry hotspot',
+    // Web/iOS/older Android: this phone cannot create a hotspot for the camera.
+    modeWifiHotspotUnavailable:
+      'Phone hotspot is unavailable here — this app cannot create a Wi-Fi network on this device. Use Rejoin network instead.',
+    // One line per way raising the hotspot can be refused. Each names its own
+    // remedy: a single "it failed" would leave the user with nothing to do.
+    hotspotFailedPermission:
+      'The app needs the nearby-devices permission to create a Wi-Fi hotspot for the camera.',
+    hotspotFailedWifiOff: 'Turn Wi-Fi on — the phone needs it to host a hotspot, even offline.',
+    // NOT a failure: shown above the network list when the user's own hotspot is
+    // already running. The camera joins THAT one — it shares real internet, and
+    // Android would not let the app add a second alongside it anyway.
+    hotspotUseExisting:
+      'Your phone’s hotspot is already on, so the camera will join that one. Pick it from the list and enter its password.',
     useHomeWifi: 'Use home Wi-Fi',
   },
   ble: {
@@ -122,27 +131,13 @@ const en = {
     noNetworks: 'No networks found',
     connecting: 'Connecting…',
     failed: 'Wi-Fi connection failed',
-    startingHotspot: 'Starting device hotspot…',
-    useHotspot: 'Use device hotspot',
     // Automatic in-app join (WifiNetworkSpecifier). `joining` covers the first
     // attempt including the system consent dialog; `rejoining` is recovery after
     // the OS tore the network down (backgrounding), and is deliberately worded as
     // transient so it never reads like a misconfigured device.
-    joiningHotspot: 'Joining the device hotspot…',
-    rejoiningHotspot: 'Reconnecting to the device hotspot…',
-    joinAutomatically: 'Join automatically',
-    joinDeclinedHint:
-      'The app could not join the device hotspot automatically. Join it from your Wi-Fi settings instead, or try again.',
-    joinPermissionHint:
-      'Allow the nearby Wi-Fi devices permission to let the app join the device hotspot for you.',
-    joinWifiOffHint: 'Turn Wi-Fi on so the app can join the device hotspot.',
     // Kept: these are the manual-fallback UI, still load-bearing whenever the
     // automatic join is declined, unsupported (iOS / Android < 29) or out of
     // retries.
-    hotspotInstructions:
-      'Join the device hotspot on your phone, then return here. SSID and password shown below.',
-    hotspotReachabilityHint:
-      'The device IP (192.168.4.1) is only reachable after you join the baby hotspot — ping from another network will fail.',
   },
   devicesSheet: {
     title: 'Devices',
@@ -182,8 +177,6 @@ const en = {
     bringUpWifiSub: 'Bluetooth shuts down as Wi-Fi comes up',
     bringUpBluetooth: 'Restarting Bluetooth on the device',
     bringUpBluetoothSub: 'Waiting for the device to advertise again',
-    joining: 'Joining the device hotspot',
-    joiningSub: 'Connecting this phone to the device network',
     verifyingWifi: 'Checking the connection',
     verifyingWifiSub: 'Confirming the device answers over Wi-Fi',
     verifyingBluetooth: 'Reconnecting over Bluetooth',
@@ -235,15 +228,10 @@ const en = {
     empty: 'No photo yet. Capture one to preview it here.',
     // Exclusive energy modes: in Low the photo screen captures over BLE and
     // viewing needs a mode switch — this replaces the old `needsWifi` copy.
-    // High energy but the HTTP surface is not reachable yet (hotspot join /
-    // STA confirm still in flight).
+    // High energy but the HTTP surface is not reachable yet (the STA confirm
+    // is still in flight).
     waitingForWifi: 'Waiting for the Wi-Fi connection…',
     needsBle: 'Connect over Bluetooth to capture.',
-    // Manual SoftAP fallback banner — shown when `useSoftApJoin` gave up on the
-    // automatic join (declined/unsupported/out of retries) while this screen,
-    // unlike the connection modal, stays mounted after `TRANSPORT:wifi_ap` lands. Detail
-    // copy + credentials + retry re-use the `wifi.*` strings verbatim.
-    hotspotJoinTitle: 'Photo preview needs the device hotspot',
     previewLabel: 'Latest photo from {{name}}',
     notification: 'New photo on {{name}} (#{{id}})',
   },
@@ -306,18 +294,19 @@ export type TranslationDictionary = {
     connectionMode: string;
     modeOff: string;
     modeBluetooth: string;
-    modeWifiDirect: string;
+    modeWifiHotspot: string;
     modeWifiNetwork: string;
     modeSwitchingOff: string;
     modeSwitchingBluetooth: string;
     modeSwitchingWifi: string;
     modeSwitchFailed: string;
     modeBluetoothUnavailable: string;
+    modeBluetoothWebUnavailable: string;
     modeWifiSwapHint: string;
-    modeWifiDirectUnavailable: string;
-    hotspotFailedTitle: string;
-    hotspotFailedBody: string;
-    retryHotspot: string;
+    modeWifiHotspotUnavailable: string;
+    hotspotFailedPermission: string;
+    hotspotFailedWifiOff: string;
+    hotspotUseExisting: string;
     useHomeWifi: string;
   };
   ble: {
@@ -353,16 +342,6 @@ export type TranslationDictionary = {
     noNetworks: string;
     connecting: string;
     failed: string;
-    startingHotspot: string;
-    useHotspot: string;
-    joiningHotspot: string;
-    rejoiningHotspot: string;
-    joinAutomatically: string;
-    joinDeclinedHint: string;
-    joinPermissionHint: string;
-    joinWifiOffHint: string;
-    hotspotInstructions: string;
-    hotspotReachabilityHint: string;
     connectedWithIp: string;
     reachabilityFailed: string;
   };
@@ -397,8 +376,6 @@ export type TranslationDictionary = {
     bringUpWifiSub: string;
     bringUpBluetooth: string;
     bringUpBluetoothSub: string;
-    joining: string;
-    joiningSub: string;
     verifyingWifi: string;
     verifyingWifiSub: string;
     verifyingBluetooth: string;
@@ -449,7 +426,6 @@ export type TranslationDictionary = {
     empty: string;
     waitingForWifi: string;
     needsBle: string;
-    hotspotJoinTitle: string;
     previewLabel: string;
     notification: string;
   };

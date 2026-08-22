@@ -11,7 +11,7 @@
 // This module owns NO state, deliberately. Everything here is a pure mapping
 // from a wire-level request onto a domain call, which is what lets the BLE and
 // HTTP arms of the same operation be checked against each other by reading one
-// file — the rejection ORDER of SWITCH:<kind> and `POST /transport` must match
+// file — the rejection ORDER of SWITCH:<kind> and `POST /bluetooth` must match
 // exactly, or the two transports would disagree about what a request means.
 namespace commands {
 
@@ -41,7 +41,7 @@ void noteHttpActivity();
 // JPEG stream.
 void assertPhotoTransferPower();
 
-// `POST /transport` backend — HTTP parity for the BLE SWITCH:<kind> opcode.
+// `POST /bluetooth` backend — HTTP parity for the BLE SWITCH:<kind> opcode.
 // This is the only way back to BLE once Wi-Fi has torn the radio down: at that
 // point the BLE command surface is gone by design and HTTP is the sole
 // remaining channel. Also reachable from the physical long-press escape hatch.

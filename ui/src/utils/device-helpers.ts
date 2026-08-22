@@ -12,45 +12,48 @@ import { Device, ConnectionMode, Transport, ConnectionState } from '@/types/devi
  * here rather than in a one-shot migration step, because `normalizeDevice` is
  * the single choke point every load, add and update already passes through.
  *
- * A legacy Wi-Fi record splits on the transport the device last reported:
- * `wifi_ap` was the hotspot, anything else the household network. When there is
- * nothing to split on, `wifi_network` wins — it is the only Wi-Fi mode every
- * platform can actually reach.
+ * A legacy Wi-Fi record always resolves to `wifi_network` — the only Wi-Fi mode
+ * that still exists.
+ *
+ * `'wifi_direct'` records land on `'bluetooth'`, NOT on a Wi-Fi mode. Such a
+ * record describes a device serving its own access point, a capability the
+ * firmware no longer has; resolving it to a Wi-Fi mode would claim a capability
+ * that session never had. `'bluetooth'` is the always-reachable landing mode.
  */
 export function connectionModeOf(
-  device: Pick<Device, 'connectionMode' | 'transport' | 'currentTransport'>,
+  device: Pick<Device, 'connectionMode' | 'transport'>,
 ): ConnectionMode {
   const stored = device.connectionMode as ConnectionMode | LegacyConnectionMode | undefined;
   if (
     stored === 'off' ||
     stored === 'bluetooth' ||
-    stored === 'wifi_direct' ||
+    stored === 'wifi_hotspot' ||
     stored === 'wifi_network'
   ) {
     return stored;
   }
-  if (stored === 'low') {
+  if (stored === 'low' || stored === 'wifi_direct') {
     return 'bluetooth';
   }
   if (stored === 'high' || stored === 'wifi') {
-    return device.currentTransport === 'wifi_ap' ? 'wifi_direct' : 'wifi_network';
+    return 'wifi_network';
   }
   return device.transport === 'wifi' ? 'wifi_network' : 'bluetooth';
 }
 
 /** Values `connectionModeOf` still accepts off disk but never writes back. */
-type LegacyConnectionMode = 'low' | 'high' | 'wifi';
+type LegacyConnectionMode = 'low' | 'high' | 'wifi' | 'wifi_direct';
 
 /**
  * Is this mode one of the two Wi-Fi modes?
  *
- * Most consumers only care "Wi-Fi or Bluetooth" — the direct/network
+ * Most consumers only care "Wi-Fi or Bluetooth" — the hotspot/network
  * distinction matters to the switch orchestration, the connection-details
  * readout and the picker, and nowhere else. Spelling the union out at every
  * call site is how a third Wi-Fi shape would later get missed in half of them.
  */
 export function isWifiMode(mode: ConnectionMode): boolean {
-  return mode === 'wifi_direct' || mode === 'wifi_network';
+  return mode === 'wifi_hotspot' || mode === 'wifi_network';
 }
 
 /**
@@ -113,21 +116,17 @@ export function normalizeDevice(
     wifiState,
     paired: raw.paired ?? false,
     // v2 transport — must survive updateDevice → normalizeDevice or the
-    // connection-details section and the SoftAP join lose track of the link.
+    // connection-details section loses track of the link.
     currentTransport: raw.currentTransport,
     // Exclusive connection mode — the migration default lives HERE so it covers
     // storage load, addDevice and every updateDevice in one place: Wi-Fi-added
     // devices are on Wi-Fi from the start; BLE-added devices start on Bluetooth.
     connectionMode: connectionModeOf(raw),
-    // Same silent-drop rule as apJoinState below: an unlisted field vanishes
-    // on the first updateDevice, and a dropped connectionSwitch would freeze the
-    // switching blink / failure dialog logic with no error anywhere.
+    // SILENT-DROP RULE: this function rebuilds the Device field by field, so an
+    // unlisted field vanishes on the first updateDevice with no error anywhere.
+    // A dropped connectionSwitch would freeze the switching blink / failure
+    // dialog logic.
     connectionSwitch: raw.connectionSwitch,
-    // Same rule, and the reason it is called out again: this function rebuilds
-    // the Device field by field, so an unlisted field is silently DROPPED. Leave
-    // apJoinState out and the entire SoftAP-join UI (spinner, re-join notice,
-    // manual fallback) is invisible with no error anywhere.
-    apJoinState: raw.apJoinState,
     mac: raw.mac,
     btRssi: raw.btRssi ?? (raw.rssi !== undefined ? formatRssi(raw.rssi) : undefined),
     ip: raw.ip,

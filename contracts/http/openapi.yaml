@@ -286,31 +286,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
-  /wifi/ap:
-    post:
-      operationId: startSoftAp
-      summary: Start the Wi-Fi SoftAP
-      description: >-
-        HTTP parity for the BLE `START_AP` opcode. Brings up the SoftAP. On
-        success returns `{mode: "AP", ip}` (parity with the BLE
-        `CONNECTED:<AP>` then `WIFI_READY:<ip>` double-notify). On failure
-        returns 503 (parity with the BLE `WIFI_FAILED` token).
-      tags:
-        - Control
-      responses:
-        '200':
-          description: SoftAP started
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WifiConnectResult'
-        '503':
-          description: SoftAP failed to start (parity with BLE WIFI_FAILED)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
   /wifi/hotspot:
     post:
       operationId: startHotspot
@@ -417,59 +392,61 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
-  /transport:
+  /bluetooth:
     post:
-      operationId: switchTransport
-      summary: Request a switch of the active transport
+      operationId: switchToBluetooth
+      summary: Switch the active transport back to Bluetooth
       description: >-
-        HTTP parity for the BLE `SWITCH:<kind>` opcode (new). Requests the
-        device designate `<transport>` (`ble` or `wifi`) as the active control
-        channel. On accepted returns `TransportSwitchResult` with
-        `state: "switching"` (parity with the BLE `SWITCHING:<kind>` Status
-        token). Switching to `ble` tears down Wi-Fi (the HTTP server goes away)
-        — the client MUST treat the connection close after the 200 as the
-        expected teardown; the device then awaits a BLE central connect and
-        reports `TRANSPORT:ble` over BLE. On failure returns 503 (parity with
-        the BLE `SWITCH_FAILED:<kind>` Status token) and the device reverts to
-        the prior active transport (verifiable via `GET /status`). Switching to
-        the already-active transport is a no-op that returns
-        `state: "active"` (parity with the BLE direct `TRANSPORT:<kind>` ack).
-        An unknown transport value is rejected with 400.
+        HTTP parity for the BLE `SWITCH:ble` opcode — the Bluetooth counterpart
+        of the `/wifi/*` routes. Asks the device to designate BLE as the active
+        control channel again. On accepted returns `TransportSwitchResult` with
+        `transport: "ble"` and `state: "switching"` (parity with the BLE
+        `SWITCHING:ble` Status token). Switching tears down Wi-Fi (the HTTP
+        server goes away) — the client MUST treat the connection close after
+        the 200 as the expected teardown; the device then awaits a BLE central
+        connect and reports `TRANSPORT:ble` over BLE. On failure returns 503
+        (parity with the BLE `SWITCH_FAILED:ble` Status token) and the device
+        reverts to the prior active transport (verifiable via `GET /status`).
+        Requesting it while BLE is already active is a no-op that returns
+        `state: "active"` (parity with the BLE direct `TRANSPORT:ble` ack).
 
-        Switch semantics (resolved R1, see feature.md §2.3.1):
-        - `SWITCH:wifi` (`transport: "wifi"`) ALWAYS fails with 503 (parity
-          with the BLE `SWITCH_FAILED:wifi` token) and the device stays on its
-          current transport. The device stores no Wi-Fi credentials — nothing
-          about a connection survives a power cycle — and this surface has no
-          way to carry any, so there is never a network for it to return to.
-          Joining a network is always a fresh provisioning: the BLE
-          `CONNECT:<ssid>:<password>` opcode (after a `SCAN_WIFI`), which is
-          itself a switch to Wi-Fi once it succeeds.
-        - `SWITCH:ble` (`transport: "ble"`) re-advertises BLE and waits a bounded
-          time (≤ 30 s; the exact constant lives in `esp32_spec.md`) for a BLE
-          central to connect and report `LINK_READY`. On timeout the device
-          returns to the mode the switch started from — in the link itself, not
-          just in what is reported: a STA/hotspot origin is rejoined from the
-          credentials held in RAM for this power cycle, a SoftAP origin is
-          re-raised, and a failed origin rejoin falls back to SoftAP; only if
-          that too fails does the device end with a terminal
-          `SWITCH_FAILED:ble` and no Wi-Fi surface (BLE stays advertising).
-          The device does NOT tear Wi-Fi down until the new BLE link is
-          confirmed, so this request can still return. The app's client-side
-          switch timeout MUST be ≥ this bounded wait.
-        - A second `POST /transport` arriving while the device is mid-`SWITCHING:`
-          is REJECTED with 409 (the in-flight switch is NOT aborted); the 409
-          body is `{"error": "SWITCH_IN_PROGRESS"}`. The no-op case (target ==
-          currently active) is NOT a re-entrant case and is still answered with
-          200 `state: "active"`.
+        This request carries NO body on purpose: a bodiless POST has no
+        `Content-Type`, so a browser client sends it as a CORS-simple request
+        without an `OPTIONS` preflight. (The former `/transport` JSON request
+        forced a preflight, which is exactly what broke the web app's switch.)
+        There is no Wi-Fi target on this surface: the device stores no Wi-Fi
+        credentials, so joining a network is always a fresh provisioning via
+        the BLE `CONNECT:<ssid>:<password>` opcode (after `SCAN_WIFI`).
+
+        Switch semantics (resolved R1, see feature.md §2.3.1; coexistence
+        window since Amendment 7):
+        - The 200 opens a COEXISTENCE window: this Wi-Fi transport is KEPT —
+          `GET /status` keeps answering with the Wi-Fi `current_transport`,
+          `/capture` and `/photos` keep working — while the device brings
+          BLE up beside it and advertises for a bounded time (≤ 30 s; the
+          exact constant lives in `esp32_spec.md`). The client's BLE
+          connect + Status subscribe is the confirmation: the device emits
+          `LINK_READY` then `TRANSPORT:ble` over the new link and ONLY THEN
+          tears this transport down. The client sees its confirmation before
+          the HTTP surface goes away, and the connection close that follows
+          is the expected teardown. The app's client-side switch timeout
+          MUST be ≥ the bounded wait.
+        - If no central subscribes in time, the device drops BLE again and
+          stays exactly where it was: this transport was never touched, no
+          rejoin happens, `/status` never stops answering.
+          The device emits `SWITCH_FAILED:ble` then `TRANSPORT:<old>` over
+          BLE (fire-and-forget; nobody was listening by definition).
+        - A second `POST /bluetooth` arriving while the device is
+          mid-`SWITCHING:` is REJECTED with 409 (the in-flight switch is NOT
+          aborted); the 409 body is `{"error": "SWITCH_IN_PROGRESS"}`. The
+          no-op case (BLE already active) is NOT a re-entrant case and is
+          still answered with 200 `state: "active"`.
+
+        CORS: every path of this contract answers `OPTIONS` with `204` and
+        `Access-Control-Allow-Origin/Methods/Headers: *`, so a browser client
+        that does need a preflight (JSON body) is not refused either.
       tags:
         - Control
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TransportSwitchRequest'
       responses:
         '200':
           description: Switch request accepted
@@ -477,18 +454,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TransportSwitchResult'
-        '400':
-          description: Unknown transport value (must be `ble` or `wifi`)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '409':
           description: >-
             Busy / Lock — reject without changing state. Two cases (parity with
             the BLE `SWITCH_FAILED:<kind>` token, which the device emits in
             lieu of an HTTP status): (1) a switch is already in progress
-            (re-entrant `POST /transport`) — `{"error":"SWITCH_IN_PROGRESS"}`;
+            (re-entrant `POST /bluetooth`) — `{"error":"SWITCH_IN_PROGRESS"}`;
             (2) a capture or upload is in flight — `{"error":"CAPTURE_IN_PROGRESS"}`
             or `{"error":"UPLOAD_IN_PROGRESS"}`. The in-flight
             operation is NOT aborted and the active transport is unchanged;
@@ -500,7 +471,7 @@ paths:
         '503':
           description: >-
             Switch failed; the device reverted to the prior active transport
-            (parity with BLE SWITCH_FAILED:<kind>).
+            (parity with BLE SWITCH_FAILED:ble).
           content:
             application/json:
               schema:
@@ -617,12 +588,12 @@ components:
       properties:
         mode:
           type: string
-          enum: [STA, AP, HOTSPOT, IDLE]
+          enum: [STA, HOTSPOT, IDLE]
           description: Current Wi-Fi connection mode
           example: STA
         current_transport:
           type: string
-          enum: [wifi_sta, wifi_ap, wifi_hotspot, ble, idle, ethernet_reserved]
+          enum: [wifi_sta, wifi_hotspot, ble, idle, ethernet_reserved]
           description: >-
             Device transport mirroring the BLE TRANSPORT:<kind> token.
             `ble` is reported when the BLE Baby Control service is the active
@@ -697,7 +668,7 @@ components:
       properties:
         mode:
           type: string
-          enum: [STA, AP, HOTSPOT]
+          enum: [STA, HOTSPOT]
           description: Connection mode established
           example: STA
         ip:
@@ -738,22 +709,6 @@ components:
       required: [id]
       additionalProperties: false
 
-    TransportSwitchRequest:
-      type: object
-      description: >-
-        Request the device switch its active transport (parity for the BLE
-        `SWITCH:<kind>` opcode). `<transport>` is the user-facing target
-        transport (a narrower vocabulary than the reported
-        `current_transport` kinds — see feature.md §2.2).
-      properties:
-        transport:
-          type: string
-          enum: [ble, wifi]
-          description: Target active transport
-          example: wifi
-      required: [transport]
-      additionalProperties: false
-
     TransportSwitchResult:
       type: object
       description: >-
@@ -764,9 +719,9 @@ components:
       properties:
         transport:
           type: string
-          enum: [ble, wifi]
-          description: The requested target transport
-          example: wifi
+          enum: [ble]
+          description: The requested target transport (only `ble` is reachable over HTTP)
+          example: ble
         state:
           type: string
           enum: [switching, active]

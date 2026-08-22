@@ -16,14 +16,15 @@
 // Schema (strict; see config.example.json at the repo's esp32-s3/ root):
 //   {
 //     "version": 1,                                  // required, must be 1
-//     "mode": "wifi_sta" | "wifi_ap" | "ble",        // required
+//     "mode": "wifi_sta" | "hotspot" | "ble",        // required
 //     "wifi": { "ssid": "...", "password": "..." },  // required for wifi_sta
-//     "softap": { "channel": 6 }                     // optional, wifi_ap only
 //   }
 // - wifi_sta: join the given network directly from boot, BLE never started.
 //   On failure: ONE stock-timeout attempt, then fall back to the stock BLE
 //   advertising boot (the device is never radio-dead).
-// - wifi_ap: raise the stock SoftAP (SSID/password/max_clients from Config.h)
+// - hotspot: join a phone hotspot (same credentials shape as wifi_sta). Lets a
+//   bench exercise HOTSPOT mode without a phone in the loop — point it at any
+//   AP you like.
 //   on the given channel (1-13; omit for the stock channel), BLE never
 //   started.
 // - ble: literally the stock boot — exists so the file can stay on the card
@@ -46,17 +47,16 @@
 //   2. GET /photos/<id>       → adds the SD read path; the delta is the card.
 //   3. ping <ip>              → latency/jitter; hundreds of ms = power save
 //      or RF trouble, not throughput.
-//   Compare wifi_sta vs wifi_ap (channels 1/6/11) vs the stock BLE→Wi-Fi
+//   Compare wifi_sta vs hotspot vs the stock BLE→Wi-Fi
 //   boot to isolate the hand-off itself.
 namespace bootConfig {
 
-enum class Mode : uint8_t { None, WifiSta, WifiAp, Ble };
+enum class Mode : uint8_t { None, WifiSta, Hotspot, Ble };
 
 struct Config {
     Mode mode = Mode::None;
     char ssid[33]{};      // 802.11 max 32 + NUL
     char password[65]{};  // WPA2 max 64 + NUL
-    uint8_t softApChannel = 0;  // 0 = stock cfg::SOFTAP_CHANNEL
 };
 
 // Mount the SD card and read /config.json. Returns true iff a valid config
@@ -73,7 +73,7 @@ const Config& get();
 // True when load() accepted a config (mode != None).
 bool active();
 
-// Log-friendly mode label ("wifi_sta" | "wifi_ap" | "ble" | "none").
+// Log-friendly mode label ("wifi_sta" | "hotspot" | "ble" | "none").
 const char* modeLabel(Mode mode);
 
 }  // namespace bootConfig

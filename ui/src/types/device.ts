@@ -6,7 +6,7 @@ export type Transport = 'bluetooth' | 'wifi';
  * after a SWITCH:ble completes, and on the device's first-activity
  * Idle → BleActive promotion — so it is NOT interchangeable with `'idle'`.
  */
-export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 'idle';
+export type DeviceTransport = 'wifi_sta' | 'wifi_hotspot' | 'ble' | 'idle';
 
 /**
  * Exclusive connection modes. App-side labels over the wire `TRANSPORT:<kind>` /
@@ -16,38 +16,38 @@ export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 
  *   for the session — the device is woken by its own wake source, and the app
  *   reconnects from the devices sheet, not from this picker.
  * - `'bluetooth'` — BLE-only: capture + status notifications; no photo preview.
- * - `'wifi_direct'` — the DEVICE's own hotspot (`wifi_ap`): this phone joins it.
- *   HTTP-only, capture + preview. Needs in-app hotspot joining, so it does not
- *   exist on web/iOS (see `isLocalNetworkJoinSupported`).
+ * - `'wifi_hotspot'` — THIS PHONE creates a local-only network (`wifi_hotspot`)
+ *   and the device joins it. HTTP-only, capture + preview. The phone keeps its
+ *   mobile data — it is the one hosting. Needs `startLocalOnlyHotspot`, so it
+ *   does not exist on web/iOS (see `isHotspotSupported`).
  * - `'wifi_network'` — the device joins the HOUSEHOLD Wi-Fi (`wifi_sta`) and is
  *   reachable normally. HTTP-only, capture + preview. Available everywhere.
  *
- * NOT REACHABLE FROM ONE ANOTHER: both Wi-Fi modes are entered by a BLE write
- * (`START_AP` / `SWITCH:wifi`), and the exclusivity invariant means BLE is torn
- * down while either is active. Going between them necessarily passes through
- * `'bluetooth'` — which is why `ConnectionModePicker` HIDES the other Wi-Fi
- * option rather than offering a control that could never work.
+ * NOT REACHABLE FROM ONE ANOTHER: both Wi-Fi modes are entered by a BLE write,
+ * and the exclusivity invariant means BLE is torn down while either is active.
+ * Going between them necessarily passes through `'bluetooth'` — which is why
+ * `ConnectionModePicker` HIDES the other Wi-Fi option rather than offering a
+ * control that could never work.
  *
  * Distinct from {@link Transport}, which shares the `'bluetooth'` spelling but
  * means *how the device was added* — see `DevicesList.handleSelect`.
  */
-export type ConnectionMode = 'off' | 'bluetooth' | 'wifi_direct' | 'wifi_network';
+export type ConnectionMode = 'off' | 'bluetooth' | 'wifi_hotspot' | 'wifi_network';
 
 /**
  * Which leg of a switch is running. The modal renders one row per step, so
  * these are user-visible stages, not internal bookkeeping.
  * - `'requesting'` — the command is being written (`SWITCH:wifi` / `START_AP` /
- *   `CONNECT:` over BLE, or `POST /transport {"transport":"ble"}`).
+ *   `CONNECT:` over BLE, or `POST /bluetooth`).
  * - `'bringUp'` — the device is raising its radio: awaiting `WIFI_READY:<ip>`,
  *   or re-advertising after accepting a switch back to BLE.
- * - `'joining'` — this phone is joining the device hotspot (`useSoftApJoin`).
  * - `'verifying'` — proving the new link: `GET /health` + `/status`, the STA
  *   confirm, or the bounded BLE reconnect.
  * - `'scanning'` / `'selecting'` — the manual fallback only: `SCAN_WIFI` in
  *   flight, then waiting for the user to pick a network and type a password.
  */
 export type ConnectionSwitchStep =
-  'requesting' | 'bringUp' | 'joining' | 'verifying' | 'scanning' | 'selecting';
+  'requesting' | 'bringUp' | 'verifying' | 'scanning' | 'selecting';
 
 /**
  * In-flight or failed connection-mode switch. Cleared (set `undefined`) once the
@@ -61,10 +61,14 @@ export type ConnectionSwitch = {
   target: ConnectionMode;
   state: 'switching' | 'failed';
   step: ConnectionSwitchStep;
+  /**
+   * Why raising the phone's hotspot was refused, when that is what failed.
+   * Each value has its own remedy — grant the permission, turn Wi-Fi on, turn
+   * your own tethering off — so the modal names the one that applies instead
+   * of a generic "could not switch".
+   */
+  reason?: 'permission' | 'wifi-off' | 'tethering-active';
 };
-
-/** In-app SoftAP join progress — see `Device.apJoinState`. */
-export type ApJoinState = 'joining' | 'joined' | 'rejoining' | 'manual' | 'unsupported';
 
 /**
  * BLE link / Wi-Fi association state machine values.
@@ -88,8 +92,8 @@ export interface Device {
   paired: boolean;
   /**
    * Device-side radio transport from `TRANSPORT:<kind>` / HTTP `current_transport`.
-   * Distinguishes the two Wi-Fi shapes (`wifi_ap` is the device hotspot) for the
-   * connection-details section and the SoftAP join.
+   * Distinguishes the Wi-Fi shapes (`wifi_hotspot` is the phone-hosted network)
+   * for the connection-details section.
    */
   currentTransport?: DeviceTransport;
   /**
@@ -102,18 +106,6 @@ export interface Device {
   connectionMode?: ConnectionMode;
   /** In-flight/failed mode switch — see {@link ConnectionSwitch}. Per-session. */
   connectionSwitch?: ConnectionSwitch;
-  /**
-   * Progress of the in-app SoftAP join (`useSoftApJoin`), independent of the
-   * device-side `currentTransport`.
-   * - `'joining'` / `'rejoining'` — a `requestNetwork` is in flight. `'rejoining'`
-   *   is transient recovery after the bound network was lost (backgrounding), and
-   *   must NOT be presented as a broken device.
-   * - `'joined'` — this process is bound to the AP; HTTP to 192.168.4.1 works.
-   * - `'manual'` — automatic join declined/failed/out of retries; the credentials
-   *   card + `wifi.hotspotInstructions` are the path forward.
-   * - `'unsupported'` — iOS/web, or Android below API 29. Same UI as `'manual'`.
-   */
-  apJoinState?: ApJoinState;
   mac?: string;
   /** Legacy numeric RSSI from BLE scan; prefer btRssi for display. */
   rssi?: number;
@@ -123,8 +115,7 @@ export interface Device {
    * Network the device is associated with, for the connection-details section.
    * Known only when the app itself put it there (the manual Wi-Fi form) or read
    * it back from `GET /status`; a device adopted on boot may have none, and the
-   * row is omitted rather than guessed. The SoftAP case does not use this — its
-   * SSID is the fixed `SOFTAP_SSID` constant.
+   * row is omitted rather than guessed.
    */
   ssid?: string;
   /**

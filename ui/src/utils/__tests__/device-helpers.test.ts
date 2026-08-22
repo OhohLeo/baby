@@ -25,19 +25,17 @@ describe('normalizeDevice', () => {
   });
 
   // normalizeDevice rebuilds the Device field by field, so an unlisted field is
-  // silently dropped — no type error, no runtime error. Omitting apJoinState makes
-  // the entire SoftAP-join UI (spinner, re-join notice, manual fallback) invisible.
-  it.each(['joining', 'joined', 'rejoining', 'manual', 'unsupported'] as const)(
-    'preserves apJoinState=%s across updates',
-    (apJoinState) => {
+  // silently dropped — no type error, no runtime error.
+  it.each(['wifi_sta', 'wifi_hotspot'] as const)(
+    'preserves currentTransport=%s across updates',
+    (currentTransport) => {
       const device = normalizeDevice({
         id: 'd1',
         name: 'baby',
         transport: 'bluetooth',
-        currentTransport: 'wifi_ap',
-        apJoinState,
+        currentTransport,
       });
-      expect(device.apJoinState).toBe(apJoinState);
+      expect(device.currentTransport).toBe(currentTransport);
     },
   );
 
@@ -67,12 +65,12 @@ describe('normalizeDevice', () => {
   });
 
   it.each([
-    [{ target: 'wifi_network', state: 'switching', step: 'joining' }],
+    [{ target: 'wifi_network', state: 'switching', step: 'verifying' }],
     [{ target: 'bluetooth', state: 'failed', step: 'verifying' }],
   ] as const)(
     'preserves connectionSwitch %o across updates (silent-drop rule)',
     (connectionSwitch) => {
-      // Same rebuild-field-by-field hazard as apJoinState: a dropped connectionSwitch
+      // Same rebuild-field-by-field hazard: a dropped connectionSwitch
       // would strand the connection modal with no error anywhere.
       const device = normalizeDevice({
         id: 'd1',
@@ -90,9 +88,6 @@ describe('connectionModeOf', () => {
     expect(connectionModeOf({ transport: 'bluetooth' })).toBe('bluetooth');
     expect(connectionModeOf({ transport: 'wifi' })).toBe('wifi_network');
     expect(connectionModeOf({ transport: 'wifi', connectionMode: 'bluetooth' })).toBe('bluetooth');
-    expect(connectionModeOf({ transport: 'bluetooth', connectionMode: 'wifi_direct' })).toBe(
-      'wifi_direct',
-    );
     // 'off' must survive too: a sleeping device silently reverting to its
     // transport default would show a live mode for a device that is not there.
     expect(connectionModeOf({ transport: 'bluetooth', connectionMode: 'off' })).toBe('off');
@@ -102,31 +97,44 @@ describe('connectionModeOf', () => {
   // Devices persist to AsyncStorage, so records written before this feature
   // carry the old vocabulary. `connectionModeOf` is the whole migration —
   // there is no separate upgrade step to forget to run.
-  it('remaps legacy stored modes, splitting Wi-Fi on the last reported transport', () => {
-    const legacy = (connectionMode: string, currentTransport?: string) =>
+  it('remaps legacy stored modes', () => {
+    const legacy = (connectionMode: string) =>
       connectionModeOf({
         transport: 'bluetooth',
         connectionMode,
-        currentTransport,
       } as unknown as Parameters<typeof connectionModeOf>[0]);
 
     expect(legacy('low')).toBe('bluetooth');
-    // A legacy Wi-Fi record splits on where the device actually was...
-    expect(legacy('high', 'wifi_ap')).toBe('wifi_direct');
-    expect(legacy('high', 'wifi_sta')).toBe('wifi_network');
-    expect(legacy('wifi', 'wifi_ap')).toBe('wifi_direct');
-    // ...and falls back to the household network when there is nothing to
-    // split on: it is the only Wi-Fi mode every platform can reach.
     expect(legacy('high')).toBe('wifi_network');
     expect(legacy('wifi')).toBe('wifi_network');
+  });
+
+  // A record persisted as `wifi_direct` describes a device serving its OWN
+  // access point — a capability the firmware no longer has. Resolving it to a
+  // Wi-Fi mode would claim a capability that session never had, so it lands on
+  // the always-reachable Bluetooth instead.
+  it('lands a persisted wifi_direct record on bluetooth, not on a Wi-Fi mode', () => {
+    expect(
+      connectionModeOf({
+        transport: 'bluetooth',
+        connectionMode: 'wifi_direct',
+      } as unknown as Parameters<typeof connectionModeOf>[0]),
+    ).toBe('bluetooth');
+    // Even for a device that was ADDED over Wi-Fi — the stored mode wins.
+    expect(
+      connectionModeOf({
+        transport: 'wifi',
+        connectionMode: 'wifi_direct',
+      } as unknown as Parameters<typeof connectionModeOf>[0]),
+    ).toBe('bluetooth');
   });
 });
 
 describe('isWifiMode', () => {
-  it('groups the two Wi-Fi modes, which is what most consumers actually ask', () => {
-    expect(isWifiMode('wifi_direct')).toBe(true);
+  it('answers the Wi-Fi-or-not question most consumers actually ask', () => {
     expect(isWifiMode('wifi_network')).toBe(true);
     expect(isWifiMode('bluetooth')).toBe(false);
+    expect(isWifiMode('off')).toBe(false);
   });
 });
 

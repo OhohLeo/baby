@@ -5,7 +5,7 @@
 
 namespace wifiManager {
 
-enum class WifiMode : uint8_t { IDLE, STA, AP, HOTSPOT };
+enum class WifiMode : uint8_t { IDLE, STA, HOTSPOT };
 
 // Non-blocking connect / scan poll results. Call from loop() each tick.
 enum class AsyncPoll : uint8_t {
@@ -22,47 +22,35 @@ bool beginConnect(const String& ssid, const String& password, WifiMode resultMod
 // Poll an in-flight beginConnect(). Succeeded → mode set + coexistence tuned.
 AsyncPoll pollConnect();
 
-// SoftAP bring-up is short; kept synchronous (one loop iteration).
-// channelOverride 0 → cfg::SOFTAP_CHANNEL; 1-13 → that channel (diagnostic
-// boot config only — lets a bench A/B channel congestion).
-bool startSoftAP(uint8_t channelOverride = 0);
-
 // ---------------------------------------------------------------------------
-// SoftAP lifecycle. The AP is NOT a slave of the BLE link: BLE is only the
-// trigger that raises it, and once it is up it is the app's only route to the
-// device. So it gets its own inactivity deadline here rather than in main.cpp
-// — src/ is not compiled into `pio test`, so policy left there is untestable
-// (same reason buildNetworksCsv lives in this library).
+// Wi-Fi surface lifecycle. A Wi-Fi transport is NOT a slave of the BLE link:
+// BLE is only the trigger that raises it, and under the exclusivity invariant
+// BLE is torn down for the whole Wi-Fi session — so there is no heartbeat left
+// to prove the app is still there. The surface therefore gets its own
+// inactivity deadline here rather than in src/ — src/ is not compiled into
+// `pio test`, so policy left there is untestable (same reason
+// buildNetworksCsv lives in this library).
+//
+// Applies to EVERY Wi-Fi mode. HTTP request activity is the only presence
+// signal: a device that joined someone else's network has no station table to
+// consult, so there is nothing else to ask.
 // ---------------------------------------------------------------------------
-enum class ApTick : uint8_t {
-    NoAp,     // not in AP mode — no deadline to enforce
-    Alive,    // AP up, inside cfg::SOFTAP_IDLE_TIMEOUT_MS
-    Expired,  // AP up, deadline passed — the owner should tear it down
+enum class SurfaceTick : uint8_t {
+    NoWifi,   // not on a Wi-Fi transport — no deadline to enforce
+    Alive,    // Wi-Fi up, inside cfg::WIFI_SURFACE_IDLE_TIMEOUT_MS
+    Expired,  // Wi-Fi up, deadline passed — the owner should tear it down
 };
 
-// Reset the AP inactivity deadline. No-op unless mode == AP, so HTTP/BLE
-// activity on a STA link cannot arm a phantom AP deadline.
-void noteApActivity();
+// Reset the Wi-Fi surface inactivity deadline. No-op unless a Wi-Fi transport
+// is up, so BLE activity cannot arm a phantom deadline.
+void noteWifiActivity();
 
-// Once per loop() tick. Consumes any pending AP station connect/disconnect
-// event (logging `SoftAP stations=<n>` and refreshing the deadline), then
-// reports whether the deadline has passed.
-ApTick tickSoftAp();
-
-// AP-only teardown: drops the radio, mode → IDLE, coex → BALANCE. Returns
-// false if no AP was up. `disconnect()` delegates its AP branch here so there
-// is exactly one implementation.
-bool stopSoftAp();
-
-bool isSoftApActive();
-
-// WiFi.softAPgetStationNum(), 0 when not in AP mode. Logging/diagnostics only:
-// an associated-but-silent client must not keep the device awake.
-uint8_t softApStationCount();
+// Once per loop() tick. Reports whether the inactivity deadline has passed.
+SurfaceTick tickWifiSurface();
 
 // Rollover-safe deadline comparison — the signed-difference idiom already used
-// by pollScan()'s settle wait. Every deadline in the SoftAP lifecycle (AP idle,
-// teardown grace, sleep stagger) goes through this one pure, unit-testable
+// by pollScan()'s settle wait. Every deadline in the Wi-Fi surface lifecycle
+// (idle, teardown grace, sleep stagger) goes through this one pure, unit-testable
 // function instead of open-coding `millis() - x > y` per site.
 bool deadlineReached(uint32_t nowMs, uint32_t deadlineMs);
 
@@ -86,7 +74,7 @@ String getSSID();
 
 // RF arbiter helpers for BLE Status notifies that must land right after a
 // Wi-Fi scan (single radio). preferBleCoex → ESP_COEX_PREFER_BT; restoreCoex
-// → WIFI if STA/AP/HOTSPOT is up, else BALANCE.
+// → WIFI if STA/HOTSPOT is up, else BALANCE.
 void preferBleCoex();
 void restoreCoex();
 // WIFI_PS_NONE. Legal ONLY once Bluetooth is fully deinited (ESP-IDF aborts on
@@ -98,7 +86,14 @@ void disablePowerSave();
 // that associated under modem sleep while BLE was up. Same legality rule as
 // disablePowerSave(); no-op unless associated.
 void reassertLinkPowerState();
-// True while our mode says associated/AP and the driver agrees (STA/HOTSPOT).
+// MIN_MODEM in the DRIVER (not just the Arduino sticky) while Wi-Fi is alive —
+// mandatory before bleConnectivity::init() beside a live STA/HOTSPOT, and run by
+// every Wi-Fi teardown so a later bring-up never starts at PS_NONE beside BT.
+void enableModemSleepForBle();
+// disablePowerSave() + (STA) reassertLinkPowerState(): after BLE went down
+// again with the Wi-Fi link kept. Legal only with the BT controller deinited.
+void restoreLinkPowerAfterBle();
+// True while our mode says associated and the driver agrees (STA/HOTSPOT).
 bool isLinkUp();
 
 // BLE TRANSPORT:<kind> / HTTP current_transport string for the current mode.

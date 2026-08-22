@@ -164,11 +164,6 @@ describe('ble service: wifi provisioning writers', () => {
     expect(decodeSoleCommandWrite()).toBe(BLE_COMMANDS.SCAN_WIFI);
   });
 
-  it('startAccessPoint writes exactly the 8-byte ASCII START_AP', async () => {
-    await ble.startAccessPoint('device-1');
-    expect(decodeSoleCommandWrite()).toBe(BLE_COMMANDS.START_AP);
-  });
-
   it('connectWifi writes CONNECT:<ssid>:<password> with NO colon escaping', async () => {
     // The device splits on the first ':' only (gatt-profile.yaml), so a
     // password containing ':' survives intact and the writer must not escape.

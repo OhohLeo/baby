@@ -16,7 +16,7 @@ using ActivityCallback = void (*)();
 void setActivityCallback(ActivityCallback callback);
 
 // Invoked at the top of GET /photos/{id}, before the JPEG stream starts.
-// Lets main.cpp re-assert WIFI_PS_NONE for the bulk transfer: the SoftAP is
+// Lets main.cpp re-assert WIFI_PS_NONE for the bulk transfer: the link is
 // first raised under WIFI_PS_MIN_MODEM (preferWifiCoex) and one bring-up
 // path can reach a running server without ever lifting it — modem naps
 // throttle exactly this endpoint's throughput. Injected (not called direct)
@@ -35,7 +35,7 @@ void setTransferPowerHook(TransferPowerHook hook);
 using TransportKindProvider = const char* (*)();
 void setTransportKindProvider(TransportKindProvider provider);
 
-// Outcome of a `POST /transport` request, mapped to the status codes pinned in
+// Outcome of a `POST /bluetooth` request, mapped to the status codes pinned in
 // contracts/http/openapi.yaml. Mirrors the BLE `SWITCH:<kind>` rejection order
 // (feature.md §2.3.1): unknown kind → 400, no-op → 200 `state:"active"`,
 // in-flight capture/upload → 409, re-entrant switch → 409, accepted → 200
@@ -50,7 +50,7 @@ enum class TransportSwitchOutcome : uint8_t {
     Failed,
 };
 
-// Backend for `POST /transport` — HTTP parity for the BLE `SWITCH:<kind>`
+// Backend for `POST /bluetooth` — HTTP parity for the BLE `SWITCH:<kind>`
 // opcode. Injected by main.cpp for the same link-time reason as
 // TransportKindProvider. Runs on the loopTask (WebServer::handleClient), so
 // the handler may queue Wi-Fi work directly. Unset → the route answers 503.

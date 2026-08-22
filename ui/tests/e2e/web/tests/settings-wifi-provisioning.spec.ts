@@ -66,8 +66,6 @@ test.describe('Connection modal — Wi-Fi provisioning', () => {
     await expect(page.getByText('Choose a network')).toBeVisible();
     await expect(page.getByText('Asking the device to switch')).toBeVisible();
     await expect(page.getByText('Checking the connection')).toBeVisible();
-    // Web is STA-only — a browser cannot join a SoftAP, so that row never exists.
-    await expect(page.getByText('Joining the device hotspot')).toHaveCount(0);
 
     // The form is there from the start, not after a failure.
     await expect(page.getByText(SETUP_TITLE)).toBeVisible({ timeout: 10000 });
@@ -96,7 +94,7 @@ test.describe('Connection modal — Wi-Fi provisioning', () => {
     await page.getByLabel('Password', { exact: true }).fill('wrong');
     await page.getByLabel('Connect', { exact: true }).click();
 
-    // Failure must not paint a connected SoftAP IP — the switch is still
+    // Failure must not paint a connected IP — the switch is still
     // unresolved, so the modal stays and the auto-rescan repopulates the picker.
     await expect(page.getByText(SETUP_TITLE)).toBeVisible({ timeout: 10000 });
     await expect(page.getByLabel('Select a network')).toBeVisible({ timeout: 15000 });

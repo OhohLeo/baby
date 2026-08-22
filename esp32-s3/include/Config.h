@@ -97,23 +97,24 @@ constexpr uint16_t WIFI_SCAN_ASYNC_MS_PER_CHANNEL = 500;
 // so the device sleeps within ~2 min of the app abandoning the link.
 //
 // Anchored on the same "last HTTP request / last BLE write" instant as
-// SOFTAP_IDLE_TIMEOUT_MS, and the sleep check is additionally gated behind
-// SOFTAP_TEARDOWN_GRACE_MS (see both, below): a live SoftAP suppresses the
-// sleep check, so lowering this without lowering SOFTAP_IDLE_TIMEOUT_MS just
-// moves the effective sleep point out to the AP's timeout.
+// WIFI_SURFACE_IDLE_TIMEOUT_MS, and the sleep check is additionally gated
+// behind WIFI_TEARDOWN_GRACE_MS (see both, below): a live Wi-Fi transport
+// suppresses the sleep check, so lowering this without lowering
+// WIFI_SURFACE_IDLE_TIMEOUT_MS just moves the effective sleep point out to the
+// Wi-Fi surface's timeout.
 constexpr uint32_t IDLE_TIMEOUT_MS = 120000;
 
 // Debug-only: build with `NO_SLEEP=1 ./build.sh --deploy` (see
 // scripts/no_sleep_flag.py) to keep the board awake for an investigation
 // session. Under the exclusivity invariant there is no BLE heartbeat left to
 // prove the device is in use while Wi-Fi is up, so an operator reading logs or
-// poking the AP from a laptop is indistinguishable from an abandoned device —
+// poking the device from a laptop is indistinguishable from an abandoned one —
 // which makes Wi-Fi debugging a race against three timers.
 //
 // Suppresses exactly three things, all of them IDLE timers:
 //   - IDLE_TIMEOUT_MS deep sleep              (main.cpp loop())
 //   - BLE_ADVERTISING_WINDOW_MS deep sleep    (main.cpp loop())
-//   - SOFTAP_IDLE_TIMEOUT_MS AP teardown      (main.cpp processSoftApLifetime)
+//   - WIFI_SURFACE_IDLE_TIMEOUT_MS teardown   (Transport processWifiSurfaceLifetime)
 //
 // Deliberately NOT suppressed: the explicit `SLEEP` / `TRANSFER_COMPLETE` BLE
 // commands (they stay the operator's manual off switch) and the
@@ -189,63 +190,61 @@ constexpr size_t PHOTO_ID_MAX_DIGITS = 6;
 
 constexpr char HTTP_CONTENT_TYPE_JPEG[] = "image/jpeg";
 
-constexpr char SOFTAP_SSID[] = "baby";
-constexpr char SOFTAP_PASSWORD[] = "babypassword";
-constexpr uint8_t SOFTAP_CHANNEL = 1;
-constexpr uint8_t SOFTAP_MAX_CLIENTS = 1;
-
-// Inactivity window for an ESTABLISHED SoftAP. BLE is only the trigger that
-// raises the AP, so the AP needs a lifetime of its own — a BLE central
-// disconnect no longer tears it down (the phone is on the AP's subnet by then,
-// hence off whatever network its BLE central shared). Reset by every HTTP
-// request (noteActivity → noteHttpActivity → wifiManager::noteApActivity) and
-// by AP station connect/disconnect events.
+// Inactivity window for an ESTABLISHED Wi-Fi transport (STA or HOTSPOT). BLE
+// is only the trigger that brings Wi-Fi up, so the surface needs a lifetime of
+// its own — under the exclusivity invariant BLE is torn down for the whole
+// Wi-Fi session, so there is no heartbeat left to prove the app is still
+// there. Reset by every HTTP request
+// (noteActivity → noteHttpActivity → wifiManager::noteWifiActivity).
 //
 // Anchored on the same "last HTTP request" instant as IDLE_TIMEOUT_MS —
 // lowering one without the other lets a joined-but-silent client hold the
 // device awake for the difference. Override for an E2E build that wants to
-// prove the timeout cheaply with `-DSOFTAP_IDLE_TIMEOUT_MS_DEFAULT=<ms>`
-// (the macro is separate from the constant so `cfg::SOFTAP_IDLE_TIMEOUT_MS`
-// stays a namespaced constant rather than expanding to `cfg::<number>`).
+// prove the timeout cheaply with `-DWIFI_SURFACE_IDLE_TIMEOUT_MS_DEFAULT=<ms>`
+// (the macro is separate from the constant so
+// `cfg::WIFI_SURFACE_IDLE_TIMEOUT_MS` stays a namespaced constant rather than
+// expanding to `cfg::<number>`).
 //
-// Must comfortably exceed the app's worst-case SoftAP-join window (retry
-// audit, 2026-08-11): the app retries the Android WifiNetworkSpecifier join
-// up to 3 times on 'unavailable', each bounded by
-// ui/src/constants/ble.ts SOFTAP_JOIN_TIMEOUT_MS (30 000 ms) plus a ~1-1.5 s
-// inter-attempt delay — worst case 3*30000 + 2*1500 = 93 000 ms before any
-// station even associates — followed by the post-join programmatic health
-// probe (SOFTAP_JOINED_HEALTH_TIMEOUTS_MS + SOFTAP_JOINED_HEALTH_RETRY_
-// DELAYS_MS = 20 000 + 10 000 = 30 000 ms). Summed flat that is 123 000 ms,
-// which exceeded the old 120 000 ms default with NO margin (in fact a 3 s
-// deficit) — the AP could idle-timeout while the app was still legitimately
-// retrying. (In practice a real join attempt fires an AP station
-// connect/disconnect event, which noteApActivity() uses to reset this
-// deadline before the health probe even starts — but the primary timeout
-// should not depend on that coincidence for its margin.) 160 000 ms restores
-// a ~37 s / ~30% margin over the flat worst case.
-#ifndef SOFTAP_IDLE_TIMEOUT_MS_DEFAULT
-#define SOFTAP_IDLE_TIMEOUT_MS_DEFAULT 160000
+// RE-DERIVED (hotspot-mode feature). The previous 160 000 ms was justified
+// ENTIRELY by the app's worst-case device-AP join window — 3 x 30 s
+// WifiNetworkSpecifier retries + a 30 s post-join health probe = 123 000 ms
+// flat, plus ~30% margin. The device no longer hosts a network, so the app
+// never joins anything and that entire derivation is void. Inheriting the
+// number would have been cargo-cult.
+//
+// The bound that replaces it: HTTP activity is now the ONLY presence signal.
+// A device that joined someone else's network cannot observe who is there the
+// way its own AP could (no station table), so the deferral that used to hold
+// an idle AP up while a client sat associated is gone with it.
+//   * The app polls GET /status every 20 s while foregrounded
+//     (ui/src/constants/ble.ts). 120 000 ms is six consecutive missed polls —
+//     well past "the app is briefly busy" and squarely at "the app is
+//     backgrounded or gone".
+//   * Deliberately EQUAL to IDLE_TIMEOUT_MS rather than staggered above it.
+//     The stagger existed to keep the AP alive across a join window that no
+//     longer exists; aligning the two idle bounds is now the simpler and more
+//     defensible story, and shutdownWifiSurface()'s power::noteActivity()
+//     reset is what grants the fresh reconnect window regardless of ordering.
+//   * Comfortably exceeds BLE_SWITCH_WAIT_LINK_READY_MS (30 s), so a
+//     coexistence-window switch can never race this deadline — belt to the
+//     braces of the explicit switch-pending deferral in the lifetime pump.
+//
+// KNOWN CONSEQUENCE, accepted: a backgrounded app now loses its Wi-Fi session
+// after this window where an associated-but-silent client used to hold the
+// the surface up indefinitely. See feature.md §5.
+#ifndef WIFI_SURFACE_IDLE_TIMEOUT_MS_DEFAULT
+#define WIFI_SURFACE_IDLE_TIMEOUT_MS_DEFAULT 120000
 #endif
-constexpr uint32_t SOFTAP_IDLE_TIMEOUT_MS = SOFTAP_IDLE_TIMEOUT_MS_DEFAULT;
+constexpr uint32_t WIFI_SURFACE_IDLE_TIMEOUT_MS = WIFI_SURFACE_IDLE_TIMEOUT_MS_DEFAULT;
 
-// AP-side station inactivity timeout. A client that vanishes without deauthing
-// (battery pull, out of range, Android releasing a specifier network
-// uncleanly) sits in the driver's station table for the IDF default of 300 s.
-// With SOFTAP_MAX_CLIENTS=1 that ghost BLOCKS the real re-join, and because an
-// associated station defers SOFTAP_IDLE_TIMEOUT_MS ("station is presence"), it
-// also pins the AP up indefinitely. 60 s frees the slot well before the idle
-// window closes, while a live-but-quiet phone keeps its slot (the driver
-// probes the peer before evicting it).
-constexpr uint16_t SOFTAP_STA_INACTIVE_TIMEOUT_S = 60;
-
-// Flush window between "the AP must go down" and actually dropping the radio.
+// Flush window between "the Wi-Fi surface must go down" and actually dropping
+// the radio.
 // httpServer::stop() DELETES the WebServer and with it the client socket, so an
-// explicit POST /transport {"ble"} teardown would otherwise race its own 200 OK
+// explicit POST /bluetooth teardown would otherwise race its own 200 OK
 // to the phone. loop() keeps pumping handleClient() through this window, and
 // deep sleep is held off for the same span afterwards so final ACKs/FINs get
-// out. Deliberately staggered from SOFTAP_IDLE_TIMEOUT_MS rather than
-// coincident with it.
-constexpr uint32_t SOFTAP_TEARDOWN_GRACE_MS = 2000;
+// out. Applies to every Wi-Fi transport.
+constexpr uint32_t WIFI_TEARDOWN_GRACE_MS = 2000;
 
 constexpr char BLE_SERVICE_BABY_CONTROL[] = "a1b2c3d4-1234-5678-9abc-def012345678";
 constexpr char BLE_CHAR_COMMAND[] = "a1b2c3d4-1234-5678-9abc-def012345679";
@@ -341,17 +340,17 @@ constexpr char BLE_PAYLOAD_PHOTO[] = "PHOTO";
 constexpr char BLE_PAYLOAD_PHOTO_FAILED[] = "PHOTO_FAILED";
 // Switchable transport (feature: switchable-transport / contracts/ble
 // gatt-profile.yaml). SWITCHING:<kind> is emitted mid-switch (the target
-// kind); SWITCH_FAILED:<kind> is emitted on a switch that fails and reverts
-// (the requested kind). Colon concatenated by bleConnectivity::notifySwitch{,
+// kind); SWITCH_FAILED:<kind> is emitted on a switch that fails, the device
+// staying on its prior transport (the requested kind). Colon concatenated by bleConnectivity::notifySwitch{,
 // Failed}, matching the NETWORKS / TRANSPORT style.
 constexpr char BLE_PAYLOAD_SWITCHING[] = "SWITCHING";
 constexpr char BLE_PAYLOAD_SWITCH_FAILED[] = "SWITCH_FAILED";
-// SWITCH:ble bounded wait for a BLE central to (re-)subscribe after the
-// device re-advertises (esp32_spec §4.3 / feature.md §2.3.1 R1 #2). Kept at
-// the contract's ≤ 30 s cap so the app's client-side switch timeout can
-// match (≥ this value). On timeout the device emits SWITCH_FAILED:ble and
-// reverts to Wi-Fi; if the STA revert itself also fails, after 3 attempts
-// the device falls back to SoftAP (esp32_spec §4.3).
+// SWITCH:ble bounded wait for a BLE central to (re-)subscribe on the link the
+// device advertises BESIDE its kept Wi-Fi transport (esp32_spec §4.3 /
+// Amendment 7 / feature.md §2.3.1 R1 #2). Kept at the contract's ≤ 30 s cap
+// so the app's client-side switch timeout can match (≥ this value). On
+// timeout the device emits SWITCH_FAILED:ble and drops BLE again; Wi-Fi never
+// went down, so the device is exactly where the switch started.
 constexpr uint32_t BLE_SWITCH_WAIT_LINK_READY_MS = 30000;
 
 // Photo capture FreeRTOS task (Core 1). Camera + SD write must not share the
@@ -400,7 +399,7 @@ constexpr uint32_t CAPTURE_WAIT_TIMEOUT_MS = 20000;
 
 // Tighter wait for the HTTP `POST /capture` path specifically. The wait runs
 // INSIDE WebServer::handleClient() on loopTask, so for its whole duration no
-// other TCP request is served and processSoftApLifetime() does not run — a
+// other TCP request is served and processWifiSurfaceLifetime() does not run — a
 // wedged capture at the full 20 s budget also starves the app's 4 s status
 // poll into a false AP-lost verdict. The app's own per-attempt budget is
 // HTTP_CAPTURE_TIMEOUT_MS = 8 s: answering a truthful 500 inside that window

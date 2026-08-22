@@ -346,9 +346,20 @@ export async function connectWifi(deviceId: string, ssid: string, password: stri
   await sendCommand(deviceId, BLE_COMMANDS.CONNECT(ssid, password));
 }
 
-/** Start the device's SoftAP. Host on cellular/offline → the user joins `baby`. */
-export async function startAccessPoint(deviceId: string): Promise<void> {
-  await sendCommand(deviceId, BLE_COMMANDS.START_AP);
+/**
+ * Tell the device to join a hotspot THIS PHONE is hosting.
+ *
+ * Note the SEPARATOR: `HOTSPOT:` splits on the FIRST `,` while `CONNECT:`
+ * splits on the first `:`. That inconsistency is deliberate and pinned in
+ * contracts/ble/gatt-profile.yaml — do not "unify" it here without changing the
+ * firmware parser in the same commit.
+ */
+export async function startHotspot(
+  deviceId: string,
+  ssid: string,
+  password: string,
+): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.HOTSPOT(ssid, password));
 }
 
 /** Capture one photo now; result arrives as `PHOTO:<id>` or `PHOTO_FAILED`. */

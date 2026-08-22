@@ -1,4 +1,4 @@
-import { act, screen } from '@testing-library/react-native';
+import { act } from '@testing-library/react-native';
 import { AppState } from 'react-native';
 import type { Device } from '@/types/device';
 
@@ -78,35 +78,4 @@ export function emitAppState(next: string): void {
   act(() => {
     handler(next);
   });
-}
-
-/**
- * Shared across the `ConnectionModal` and `PhotosScreen` tests — both mount the manual
- * SoftAP fallback and both need to assert a retry tap reaches
- * `requestSoftApRejoin`. A module-scope `jest.fn()`, not one created inside the
- * mock factory: babel-plugin-jest-hoist hoists the factory above every
- * declaration, so a variable it can close over has to live in a `require`-able
- * module instead (see the file header).
- */
-export const requestSoftApRejoinMock = jest.fn();
-
-export const useSoftApJoinMock = () => ({
-  __esModule: true,
-  requestSoftApRejoin: (...args: unknown[]) => requestSoftApRejoinMock(...args),
-});
-
-/**
- * Asserts the manual SoftAP fallback (`SoftApManualFallback`) rendered: the
- * decline/instructions copy, the literal credentials, and the retry control.
- * Shared so the `ConnectionModal` and `PhotosScreen` tests do not re-list the same six
- * assertions for the same shared component.
- */
-export function expectSoftApManualFallback(): void {
-  expect(screen.getByText('wifi.joinDeclinedHint')).toBeTruthy();
-  expect(screen.getByText('wifi.hotspotInstructions')).toBeTruthy();
-  expect(screen.getByText('wifi.hotspotReachabilityHint')).toBeTruthy();
-  // Credentials must stay literal — this is what the user types into OS settings.
-  expect(screen.getByText('baby')).toBeTruthy();
-  expect(screen.getByText('babypassword')).toBeTruthy();
-  expect(screen.getByLabelText('wifi.joinAutomatically')).toBeTruthy();
 }

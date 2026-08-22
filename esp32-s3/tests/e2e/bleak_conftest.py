@@ -254,9 +254,11 @@ def status_collector() -> StatusNotificationCollector:
 
 # ---------------------------------------------------------------------------
 # Shared retry helpers (exclusive-energy-modes tests). These originated in the
-# deleted test_softap_survives_ble_disconnect.py (whose premise — AP + BLE
-# central coexisting — is impossible under the exclusivity invariant); the
-# retry rationale they encode is still load-bearing for every SoftAP/SWITCH
+# now-deleted device-AP survival witness (whose premise — a device-hosted AP
+# and a BLE central coexisting as a steady state — is impossible under the
+# exclusivity invariant; the only sanctioned overlap is the SWITCH:ble window);
+# the
+# retry rationale they encode is still load-bearing for every Wi-Fi/SWITCH
 # witness, so they live here now.
 # ---------------------------------------------------------------------------
 
@@ -273,22 +275,27 @@ async def await_token(collector, prefixes, timeout):
     return await collector.wait_for_token(tuple(prefixes), timeout, required=False)
 
 
-async def raise_softap(client, collector):
-    """Write START_AP until the device actually brings the AP up. Returns the IP.
+async def join_phone_hotspot(client, collector, ssid, password):
+    """Write HOTSPOT:<ssid>,<password> and return the device's IP.
 
-    Retried rather than asserted once: the firmware serialises radio work, so
-    queueWifiOp refuses START_AP while another radio op is still in flight,
-    answering WIFI_FAILED with no retry of its own. That is the same race
-    wifi-ap-establish.yaml waits out by gating on the scan spinner.
+    The bench stands in for the phone: any AP works, since the firmware cannot
+    tell a LocalOnlyHotspot from a router. Retried rather than asserted once:
+    the firmware serialises radio work, so queueWifiOp refuses a HOTSPOT
+    landing while another radio op is still in flight, answering WIFI_FAILED
+    with no retry of its own.
+
+    Note the SEPARATOR: HOTSPOT: splits on "," while CONNECT: splits on ":".
+    That inconsistency is deliberate and pinned in contracts/ble/gatt-profile.yaml.
     """
+    payload = f"HOTSPOT:{ssid},{password}".encode()
     for _ in range(4):
-        await client.write_gatt_char(CHAR_COMMAND, b"START_AP", response=True)
-        token = await await_token(collector, ("WIFI_READY:", "WIFI_FAILED"), 45.0)
+        await client.write_gatt_char(CHAR_COMMAND, payload, response=True)
+        token = await await_token(collector, ("WIFI_READY:", "WIFI_FAILED"), 60.0)
         if token is not None and token.startswith("WIFI_READY:"):
             return token.split(":", 1)[1]
         await asyncio.sleep(5.0)  # let the in-flight radio op drain
     pytest.fail(
-        f"START_AP never produced WIFI_READY in 4 attempts; "
+        f"HOTSPOT never produced WIFI_READY in 4 attempts; "
         f"saw {collector.notifications!r}"
     )
 
@@ -367,7 +374,7 @@ def home_network_credentials():
 async def join_home_network(client, collector, ssid, password):
     """Write CONNECT:<ssid>:<password> and return the device's STA IP.
 
-    Mirrors raise_softap's retry shape: the firmware serialises radio work,
+    Mirrors join_phone_hotspot's retry shape: the firmware serialises radio work,
     so a CONNECT landing while another op drains is refused with WIFI_FAILED
     and deserves one more attempt before the test gives up. WIFI_READY:<ip>
     is the success tail (double-notify after CONNECTED:STA).

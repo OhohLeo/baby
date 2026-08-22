@@ -11,8 +11,7 @@ import {
  * WHY WEB CARRIES THIS. No phone is available for this feature, so Playwright is
  * the gate rather than a companion to Maestro. That is not a full substitute and
  * the boundary is worth stating: `isLocalNetworkJoinSupported()` is false in a
- * browser, so **Direct connection is unreachable here by construction** — a
- * browser cannot join a SoftAP. Web therefore covers the whole
+ * browser. Web therefore covers the whole
  * `no connection ⇄ Bluetooth ⇄ Rejoin network` triangle, which is every
  * transition the web app can perform, and the hotspot journeys stay hardware
  * territory (`tests/e2e/android/flows/wifi-ap-*.yaml`).
@@ -37,7 +36,9 @@ async function expectOnlyGlyph(page: Page, visible: 'Bluetooth Connected' | 'Wi-
 }
 
 test.describe('Connection mode — transitions reachable on web', () => {
-  test('Bluetooth → Rejoin network → Bluetooth round-trips', async ({ page }) => {
+  test('Bluetooth → Rejoin network; the return to Bluetooth is disabled on web', async ({
+    page,
+  }) => {
     await installStub(page);
     await addBleDeviceAndOpenSettings(page);
 
@@ -59,15 +60,14 @@ test.describe('Connection mode — transitions reachable on web', () => {
     await expectOnlyGlyph(page, 'Wi-Fi Connected');
     await expect(page.getByText('IP address', { exact: true })).toBeVisible({ timeout: 10000 });
 
-    // Network → Bluetooth: POST /transport {"transport":"ble"} kills the HTTP
-    // surface, then the bounded BLE reconnect brings the session back.
-    await bluetoothSegment(page).click();
-    await expectOnlyGlyph(page, 'Bluetooth Connected');
+    // Network → Bluetooth is NOT reachable on web: Web Bluetooth cannot
+    // reconnect by address to complete the switch, so the segment is disabled
+    // with an explanation and a forced click is inert. (The mobile app does the
+    // round-trip; that path is covered by the Android/bleak e2e.)
+    await expect(page.getByText('Switching back to Bluetooth', { exact: false })).toBeVisible();
+    await bluetoothSegment(page).click({ force: true });
+    await expectOnlyGlyph(page, 'Wi-Fi Connected');
     await expect(page.getByText('Switching to Bluetooth…')).toHaveCount(0);
-    await expect(page.getByText('Could not switch connection mode', { exact: false })).toHaveCount(
-      0,
-    );
-    await expect(page.getByText('Device name', { exact: true })).toBeVisible({ timeout: 10000 });
   });
 
   test('Bluetooth → No connection sleeps the device over BLE', async ({ page }) => {

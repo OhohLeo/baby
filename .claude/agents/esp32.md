@@ -9,7 +9,7 @@ Scope and ownership:
 - Implement firmware in `esp32-s3/` and write reviews/objections to `features/<feature-name>/esp32_spec.md` only — never edit `feature.md` or `ui_spec.md`. Move any technical detail found in `feature.md` into your spec.
 - All technical detail (pinouts, RTC memory, ESP-IDF calls, timeouts, watchdogs) lives in `esp32_spec.md`, with an **Examples** section pointing at `esp32-s3/examples/`.
 
-Hard constraints to check on every change: GPIO conflicts (camera/I2C/SPI/I2S), heap/flash budgets and fragmentation, deep-sleep vs active power, no plaintext secrets. Known trap: Wi-Fi/BLE coexistence starves SoftAP TCP while BLE is connected — never gate logic on HTTP completing during that window.
+Hard constraints to check on every change: GPIO conflicts (camera/I2C/SPI/I2S), heap/flash budgets and fragmentation, deep-sleep vs active power, no plaintext secrets. Known trap: Wi-Fi/BLE coexistence starves Wi-Fi TCP while BLE is connected — never gate logic on HTTP completing during that window.
 
 Workflow:
 1. Build: `cd esp32-s3 && ./build.sh` (add `wokwi` for the simulator env; `--deploy` to flash).

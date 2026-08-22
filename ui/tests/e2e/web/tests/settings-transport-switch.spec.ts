@@ -13,14 +13,15 @@ import {
  * Web flow under test: a Bluetooth device added over (stubbed) Web Bluetooth →
  * Settings shows the connection-mode picker → the household network is reached
  * by provisioning (scan, pick, password — the device stores no credentials, so
- * there is nothing to rejoin and `SWITCH:wifi` is refused) → back to Bluetooth
- * via `POST /transport {"transport":"ble"}` + a BLE reconnect.
+ * there is nothing to rejoin and `SWITCH:wifi` is refused). The return to
+ * Bluetooth is NOT available on web (Web Bluetooth cannot reconnect by
+ * address), so the picker disables it — asserted here.
  *
  * The modal and the form itself are `settings-wifi-provisioning.spec.ts`'s job.
  * What is unique here is the transport ledger on either side of the journey.
  *
  * STUBBING CHOICE (deliberate): the Docker app points EXPO_PUBLIC_API_URL at
- * Prism (http://prism:4010), and POST /transport IS in the OpenAPI contract so
+ * Prism (http://prism:4010), and POST /bluetooth IS in the OpenAPI contract so
  * Prism would serve it — but Prism replays static examples with no state, and
  * this journey is ALL state (HTTP must be dead while the device is on
  * Bluetooth, alive after the join, and the POST must change what the next GET
@@ -37,7 +38,9 @@ const networkSegment = (page: Page) => page.getByLabel('Rejoin network', { exact
 const SWITCH_FAILED = 'Could not switch connection mode. The device kept its current mode.';
 
 test.describe('Settings connection-mode switch (web, STA-only)', () => {
-  test('Bluetooth → network by provisioning, then back over POST /transport', async ({ page }) => {
+  test('Bluetooth → network by provisioning; the return to Bluetooth is disabled on web', async ({
+    page,
+  }) => {
     await installStub(page);
     await addBleDeviceAndOpenSettings(page);
 
@@ -53,15 +56,13 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
     // …and no Wi-Fi surface: pairing over Bluetooth never offers provisioning.
     await expect(page.getByText('Set up Wi-Fi')).toHaveCount(0);
 
-    // Web is STA-only: a browser cannot join a SoftAP, so the hotspot row never
-    // exists here. The join itself is a provisioning run.
+    // Joining is a provisioning run — scan, pick, password.
     await joinHomeNetwork(page);
 
     // Stub: CONNECT: → CONNECTED:STA → WIFI_READY, and /status starts
     // answering. The switch resolves, the modal closes itself, and Settings
     // shows a single Wi-Fi glyph.
     await expect(page.getByText('Switching to Wi-Fi…')).toHaveCount(0, { timeout: 20000 });
-    await expect(page.getByText('Joining the device hotspot')).toHaveCount(0);
     await expect(page.getByLabel('Wi-Fi Connected').first()).toBeVisible({ timeout: 20000 });
     await expect(page.getByLabel('Bluetooth Connected')).toHaveCount(0);
     // Nothing was refused on the way: a regression that reinstated the
@@ -70,16 +71,16 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
     // The result of the connection now has its own read-only section.
     await expect(page.getByText('IP address', { exact: true })).toBeVisible({ timeout: 10000 });
 
-    // Wi-Fi → Bluetooth: POST /transport {"transport":"ble"} (stub answers 200
-    // switching and kills the HTTP surface), then the BLE reconnect brings the
-    // session back. Picker lands on Bluetooth, single glyph again.
-    await bluetoothSegment(page).click();
-    await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible({ timeout: 30000 });
-    await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
+    // Wi-Fi → Bluetooth is disabled on web: the segment is inert (a forced click
+    // does nothing) and the device stays on Wi-Fi. Web Bluetooth cannot
+    // reconnect by address to finish the switch.
+    await bluetoothSegment(page).click({ force: true });
+    await expect(page.getByLabel('Wi-Fi Connected').first()).toBeVisible();
+    await expect(page.getByLabel('Bluetooth Connected')).toHaveCount(0);
     await expect(page.getByText('Switching to Bluetooth…')).toHaveCount(0);
     await expect(page.getByText(SWITCH_FAILED)).toHaveCount(0);
-    // …and the section flips to the Bluetooth side of the same readout.
-    await expect(page.getByText('Device name', { exact: true })).toBeVisible({ timeout: 10000 });
+    // The IP readout stays — still the Wi-Fi side.
+    await expect(page.getByText('IP address', { exact: true })).toBeVisible();
   });
 
   test('a refused join fails in place and the device stays on Bluetooth', async ({ page }) => {
@@ -98,7 +99,6 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
     // retry, and the device is still on Bluetooth behind it — the exclusivity
     // ledger must not have moved for a join that never happened.
     await expect(page.getByText('Set up Wi-Fi')).toBeVisible({ timeout: 20000 });
-    await expect(page.getByLabel('Retry hotspot')).toHaveCount(0);
     await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
     await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible();
 

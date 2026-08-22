@@ -11,7 +11,8 @@ ParsedCommand parse(const String& input) {
     if (input.startsWith("CONNECT:")) {
         result.type = CommandType::CONNECT;
         String params = input.substring(8);
-        // NORMATIVE parsing (gatt-profile.yaml lines 43-49): split the
+        // NORMATIVE parsing (gatt-profile.yaml, "CONNECT:<ssid>:<password>
+        // (NORMATIVE parsing)"): split the
         // remainder on the FIRST ":" only. SSID = text before that ":"; the
         // password is everything after it, so passwords may contain ":". The
         // `idx > 0` guard mirrors the prior `PROV:` branch: `CONNECT:` with
@@ -23,8 +24,6 @@ ParsedCommand parse(const String& input) {
             result.ssid = params.substring(0, idx);
             result.password = params.substring(idx + 1);
         }
-    } else if (input == "START_AP") {
-        result.type = CommandType::START_AP;
     } else if (input == "SCAN_WIFI") {
         result.type = CommandType::SCAN_WIFI;
     } else if (input.startsWith("HOTSPOT:")) {

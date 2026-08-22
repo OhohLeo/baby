@@ -6,19 +6,14 @@ import type { NotifyPayload } from '@/types/notification';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
-import { isLocalNetworkJoinSupported } from '@/services/network-binding';
-import { switchToWifiDirect, switchToWifiNetwork } from '@/services/transport-switch';
-import { requestSoftApRejoin } from '@/hooks/useSoftApJoin';
+import { switchToWifiNetwork } from '@/services/transport-switch';
 import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
-import { canProvisionWifi } from '@/utils/wifi-provisioning';
 import ConnectionSteps, {
-  WIFI_HOTSPOT_STEPS,
   WIFI_STA_STEPS,
   BLUETOOTH_STEPS,
   MANUAL_STEPS,
   OFF_STEPS,
 } from './ConnectionSteps';
-import SoftApManualFallback from './SoftApManualFallback';
 import WifiManualForm from './WifiManualForm';
 
 /** How long the completed step list stays up before the modal closes itself. */
@@ -42,56 +37,59 @@ function switchingKey(target: ConnectionMode) {
     : ('settings.modeSwitchingBluetooth' as const);
 }
 
-/** Which sequence of steps the current attempt walks. */
-type SwitchPath = 'hotspot' | 'sta' | 'manual';
-
 type ConnectionModalProps = {
   device: Device;
   onNotify: (payload: NotifyPayload) => void;
 };
 
 /**
- * Which route a target implies, given what the attempt has reported so far.
+ * Which sequence of steps a target implies.
  *
- * `wifi_network` is ALWAYS the provisioning run now — the device stores no
- * credentials, so joining a network is always scan, pick, password — which makes
- * it independent of the stateful `path` below. A `joining` report can only come
- * from the hotspot route, so it corrects the list even if the attempt started
- * elsewhere (or the app restarted mid-flow).
+ * `wifi_hotspot` is AUTOMATIC — the app raises the network itself and forwards
+ * generated credentials, so there is nothing to scan or pick. `wifi_network` is
+ * always the provisioning run: the device stores no credentials, so joining
+ * someone else's network is always scan, pick, password.
  */
-function pathFor(
-  target: ConnectionMode,
-  step: ConnectionSwitchStep | undefined,
-  fallback: SwitchPath,
-): SwitchPath {
-  if (step === 'joining') {
-    return 'hotspot';
-  }
-  if (target === 'wifi_network') {
-    return 'manual';
-  }
-  return fallback;
-}
-
-function stepsFor(target: ConnectionMode, path: SwitchPath): ConnectionSwitchStep[] {
+function stepsFor(sw: Device['connectionSwitch'], target: ConnectionMode): ConnectionSwitchStep[] {
   if (target === 'off') {
     return OFF_STEPS;
   }
   if (target === 'bluetooth') {
     return BLUETOOTH_STEPS;
   }
-  if (path === 'manual') {
-    return MANUAL_STEPS;
+  // The hotspot route is normally AUTOMATIC — the app raises the network and
+  // forwards generated credentials, so there is nothing to scan or pick. The
+  // exception is a user whose own hotspot is already running: the app cannot
+  // create a second one, so the camera scans for theirs and they pick it,
+  // which is the same list-and-password path the household network walks.
+  if (target === 'wifi_hotspot') {
+    return sw?.reason === 'tethering-active' ? MANUAL_STEPS : WIFI_STA_STEPS;
   }
-  return path === 'hotspot' ? WIFI_HOTSPOT_STEPS : WIFI_STA_STEPS;
+  return MANUAL_STEPS;
+}
+
+/**
+ * Failure copy for the row that broke. A refused hotspot names its own remedy —
+ * grant the permission, turn Wi-Fi on, turn your own tethering off — because
+ * "could not switch connection mode" leaves the user with nothing to do.
+ */
+function failureKey(sw: Device['connectionSwitch']) {
+  switch (sw?.reason) {
+    case 'permission':
+      return 'settings.hotspotFailedPermission' as const;
+    case 'wifi-off':
+      return 'settings.hotspotFailedWifiOff' as const;
+    default:
+      return 'settings.modeSwitchFailed' as const;
+  }
 }
 
 /**
  * The one place a connection is established. Opening is DERIVED, not stateful:
  * `device.connectionSwitch` existing is what puts it on screen, so the picker only
  * has to dispatch the switch and every producer of that marker (the
- * orchestration, `useSoftApJoin`, a device-reported `SWITCH_FAILED:`) reaches
- * the user without a second wiring path.
+ * orchestration, a device-reported `SWITCH_FAILED:`) reaches the user without a
+ * second wiring path.
  *
  * Blocking while the switch runs — there is no clean way to abort one
  * mid-flight, so offering a close button would only produce a lie. Two states
@@ -102,17 +100,14 @@ function stepsFor(target: ConnectionMode, path: SwitchPath): ConnectionSwitchSte
  * It closes itself once the target mode is reached (after a short hold on the
  * completed list).
  *
- * On failure it owns EVERY remaining route: retry the hotspot, fall back to
- * home Wi-Fi, or provision by hand — the last of which is why the standalone
- * "Set up Wi-Fi" Settings section no longer exists.
+ * On failure it owns the remaining route: provision by hand — which is why the
+ * standalone "Set up Wi-Fi" Settings section no longer exists.
  */
 const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const { updateDevice } = useDevicesPanel();
 
-  const hotspotCapable = isLocalNetworkJoinSupported();
-  const [path, setPath] = useState<SwitchPath>(hotspotCapable ? 'hotspot' : 'sta');
   /**
    * The one piece of state here that is not derived. `connectionSwitch` is cleared
    * the instant the target mode is reached, so without a latch the modal would
@@ -125,8 +120,7 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
   } | null>(null);
 
   const sw = device.connectionSwitch;
-  const effectivePath: SwitchPath = sw ? pathFor(sw.target, sw.step, path) : path;
-  const steps = sw ? stepsFor(sw.target, effectivePath) : (succeeded?.steps ?? BLUETOOTH_STEPS);
+  const steps = sw ? stepsFor(sw, sw.target) : (succeeded?.steps ?? BLUETOOTH_STEPS);
   const target: ConnectionMode = sw?.target ?? succeeded?.target ?? 'wifi_network';
   const failed = sw?.state === 'failed';
 
@@ -147,11 +141,6 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
   if (prevKey !== switchKey) {
     setPrevKey(switchKey);
     if (sw != null) {
-      // A fresh attempt (nothing was in flight) resets the assumed route back
-      // to the platform default — the picker always starts there.
-      if (prevKey === '') {
-        setPath(isLocalNetworkJoinSupported() ? 'hotspot' : 'sta');
-      }
       setSucceeded(null);
     } else if (prevKey.endsWith(':switching')) {
       // Cleared while a switch was RUNNING and the device is now in the mode
@@ -162,9 +151,8 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
         setSucceeded({
           target: prevTarget,
           // `sw` is already gone, so ask what the TARGET implies rather than
-          // what the last render happened to be showing — otherwise a finished
-          // provisioning run holds up the three-step automatic list.
-          steps: stepsFor(prevTarget, pathFor(prevTarget, undefined, effectivePath)),
+          // what the last render happened to be showing.
+          steps: stepsFor(undefined, prevTarget),
         });
       }
     }
@@ -186,25 +174,15 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
   };
 
   /**
-   * Re-run the switch on the OTHER Wi-Fi route after a failure. Still offered
-   * from here even though the picker now names both modes: this is the failure
-   * the user is looking at, and making them dismiss it to re-pick would lose
-   * the context of what just broke.
+   * Re-run the Wi-Fi switch after a failure. Still offered from here rather
+   * than only from the picker: this is the failure the user is looking at, and
+   * making them dismiss it to re-pick would lose the context of what broke.
    */
-  const retry = (preferHotspot: boolean) => {
-    setPath(preferHotspot ? 'hotspot' : 'sta');
-    if (preferHotspot) {
-      void switchToWifiDirect(device, { updateDevice });
-      return;
-    }
+  const retry = () => {
     void switchToWifiNetwork(device, { updateDevice });
   };
 
-  // The automatic join gave up: the credentials + instructions are the way in,
-  // and the retry has to run inside `useSoftApJoin` (it owns the binding).
   const switchingToWifi = sw != null && isWifiMode(sw.target);
-  const showApManualFallback =
-    switchingToWifi && (device.apJoinState === 'manual' || device.apJoinState === 'unsupported');
   /**
    * The form appears on the failure, and then STAYS for the whole attempt it
    * starts — even though it renders nothing while the switch runs. It owns the
@@ -213,12 +191,7 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
    * Connect and the device's answer was never heard: the modal sat on
    * "Asking the device to switch" forever.
    */
-  // `effectivePath`, not `path`: a `wifi_network` attempt IS the provisioning
-  // run from its first render, so the form has to be on screen straight away
-  // rather than after a failure. A failed `wifi_direct` attempt still reaches it
-  // through the second clause, which is how the hotspot route falls back to
-  // provisioning the household network.
-  const manualInFlight = effectivePath === 'manual' && switchingToWifi;
+
   /**
    * The user is still choosing a network — nothing has been asked of the device
    * beyond a scan. The modal is otherwise deliberately un-dismissable while a
@@ -228,8 +201,19 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
    * the user the moment they picked the mode.
    */
   const userIsChoosing = sw?.step === 'scanning' || sw?.step === 'selecting';
-  const showManualForm =
-    switchingToWifi && (manualInFlight || (failed && canProvisionWifi(device)));
+  // A Wi-Fi attempt IS the provisioning run from its first render, so the form
+  // is on screen straight away rather than after a failure — but only while
+  // there is a live BLE link to write it over. `btState` rather than
+  // `canProvisionWifi()` on purpose: the latter also refuses once the device
+  // reports a Wi-Fi transport, which would unmount the form (and its
+  // `WIFI_READY:` subscription) in the middle of the attempt that is waiting
+  // for exactly that token.
+  // The scan-and-pick form belongs to the two routes that need a network
+  // NAMED: the household one always, and the hotspot one when the user's own
+  // hotspot is already up (the app cannot create a second, so the camera finds
+  // theirs instead). The ordinary hotspot route is automatic and shows nothing.
+  const manualRoute = sw?.target === 'wifi_network' || sw?.reason === 'tethering-active';
+  const showManualForm = manualRoute && device.btState === 'connected';
   const title = succeeded ? translate(doneKey(succeeded.target)) : translate(switchingKey(target));
 
   // Same early return as `DevicesSheet`: RN's `Modal` gates on `visible`, but
@@ -281,28 +265,18 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
             />
 
             {failed ? (
-              <Text style={[styles.error, { color: t.error }]}>
-                {translate(
-                  switchingToWifi && effectivePath === 'hotspot'
-                    ? 'settings.hotspotFailedBody'
-                    : 'settings.modeSwitchFailed',
-                )}
-              </Text>
+              <Text style={[styles.error, { color: t.error }]}>{translate(failureKey(sw))}</Text>
             ) : null}
 
-            {showApManualFallback ? (
-              <View style={styles.block}>
-                <SoftApManualFallback onRetry={() => requestSoftApRejoin(device.id)} />
-              </View>
+            {showManualForm && sw?.reason === 'tethering-active' ? (
+              <Text style={[styles.error, { color: t.onSurfaceVar }]}>
+                {translate('settings.hotspotUseExisting')}
+              </Text>
             ) : null}
 
             {showManualForm ? (
               <View style={styles.block}>
-                <WifiManualForm
-                  device={device}
-                  onNotify={onNotify}
-                  onSubmit={() => setPath('manual')}
-                />
+                <WifiManualForm device={device} onNotify={onNotify} onSubmit={() => {}} />
               </View>
             ) : null}
           </ScrollView>
@@ -312,19 +286,8 @@ const ConnectionModal: React.FC<ConnectionModalProps> = ({ device, onNotify }) =
                 {translate('common.cancel')}
               </Button>
               {failed && switchingToWifi ? (
-                <Button
-                  onPress={() => retry(false)}
-                  accessibilityLabel={translate('settings.useHomeWifi')}
-                >
+                <Button onPress={retry} accessibilityLabel={translate('settings.useHomeWifi')}>
                   {translate('settings.useHomeWifi')}
-                </Button>
-              ) : null}
-              {failed && switchingToWifi && hotspotCapable ? (
-                <Button
-                  onPress={() => retry(true)}
-                  accessibilityLabel={translate('settings.retryHotspot')}
-                >
-                  {translate('settings.retryHotspot')}
                 </Button>
               ) : null}
             </View>

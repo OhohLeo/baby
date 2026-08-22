@@ -43,10 +43,10 @@ void noteBleActivity() {
 // liveness so an actively-used device is not deep-slept while BLE is quiet.
 void noteHttpActivity() {
     power::noteActivity();
-    // A phone pulling photos over the SoftAP has no BLE link at all
+    // A phone pulling photos over Wi-Fi has no BLE link at all
     // (exclusivity invariant), so HTTP traffic is the only thing that can
     // prove the AP is still wanted. No-ops unless the current mode is AP.
-    wifiManager::noteApActivity();
+    wifiManager::noteWifiActivity();
 }
 
 // Injected into GET /photos/{id}: lift any residual modem sleep before the
@@ -81,7 +81,7 @@ void handleBleCommand(const String& command) {
         case bleCommandParser::CommandType::CONNECT:
             LOG_INFO(TAG_BLE, "CONNECT command: %s", cmd.ssid.c_str());
             // Empty SSID ⇒ malformed: reject BEFORE touching the radio per
-            // gatt-profile.yaml lines 43-49 / feature.md §6. Catches
+            // gatt-profile.yaml's CONNECT: parsing rules / feature.md §6. Catches
             // `CONNECT:`, `CONNECT::pw` (parser guard leaves ssid empty), and
             // any other malformed payload.
             if (cmd.ssid.length() == 0) {
@@ -89,13 +89,6 @@ void handleBleCommand(const String& command) {
                 break;
             }
             if (!transport::queueConnect(cmd.ssid, cmd.password)) {
-                bleConnectivity::notifyWifiFailed();
-            }
-            break;
-
-        case bleCommandParser::CommandType::START_AP:
-            LOG_INFO(TAG_BLE, "START_AP command");
-            if (!transport::queueStartAp()) {
                 bleConnectivity::notifyWifiFailed();
             }
             break;
@@ -121,8 +114,13 @@ void handleBleCommand(const String& command) {
             // Reports the active transport including the `ble` kind
             // (activeTransportKind) — `wifiManager::transportKind()` only
             // emits `wifi_*|idle` and never `ble` (esp32_spec §4.1 gap).
-            LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s", transport::activeTransportKind());
-            bleConnectivity::notifyTransport(transport::activeTransportKind());
+            // Mid-switch, after the app subscribed on the new link but before
+            // loop() finalised: answer `ble` — that is the transport this
+            // central is about to own, and the Wi-Fi one is on its way out.
+            const char* kind =
+                transport::bleSwitchLinkReady() ? "ble" : transport::activeTransportKind();
+            LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s", kind);
+            bleConnectivity::notifyTransport(kind);
             break;
         }
 
@@ -226,8 +224,8 @@ void handleBleCommand(const String& command) {
     }
 }
 
-// `POST /transport` backend — HTTP parity for the BLE SWITCH:<kind> opcode
-// (contracts/http/openapi.yaml `/transport`, feature.md §2.3.1 / §5 #12).
+// `POST /bluetooth` backend — HTTP parity for the BLE SWITCH:<kind> opcode
+// (contracts/http/openapi.yaml `/bluetooth`, feature.md §2.3.1 / §5 #12).
 // Runs on loopTask via WebServer::handleClient, so it may queue Wi-Fi work
 // directly. The rejection ORDER mirrors the BLE SWITCH arm exactly — unknown
 // kind, then no-op, then in-flight work, then re-entrancy — so the two
@@ -259,23 +257,15 @@ httpServer::TransportSwitchOutcome handleTransportSwitchRequest(const String& ki
     }
 
     if (wantBle) {
-        // AP up with no central attached — the case A4 created. The normal
-        // SWITCH:ble path is actively harmful here: it waits
-        // BLE_SWITCH_WAIT_LINK_READY_MS (30 s) for a LINK_READY that no central
-        // can emit, then reverts by raising a brand-new SoftAP — i.e. right
-        // back where it started, half a minute later. With a live central the
-        // existing path is correct (linkReadyEmitted is already true from the
-        // original CCCD subscribe, so it completes on the next tick).
-        if (wifiManager::isSoftApActive() && !bleConnectivity::isCentralConnected()) {
-            transport::requestSoftApStopToBle();
-            return httpServer::TransportSwitchOutcome::Switching;
-        }
+        // One path for every origin (STA or hotspot, with or without a
+        // central): BLE comes up beside the kept Wi-Fi and the switch completes
+        // on the app's subscribe — or times out leaving Wi-Fi untouched.
         transport::beginBleSwitch();
         return httpServer::TransportSwitchOutcome::Switching;
     }
     // Same as the BLE arm above: there is no stored network to return to, and
     // this surface has no way to carry credentials. Fail the request outright.
-    LOG_INFO(TAG_SYS, "POST /transport wifi refused — Wi-Fi needs credentials, send CONNECT:");
+    LOG_INFO(TAG_SYS, "transport switch to wifi refused — Wi-Fi needs credentials, send CONNECT:");
     return httpServer::TransportSwitchOutcome::Failed;
 }
 
@@ -305,7 +295,7 @@ void startBleStack() {
  * NOT make this check; widening it is out of scope here, and USB_MSC=1 is not a
  * default build.
  *
- * Nothing else is refused. In particular a live SoftAP does NOT block this: the
+ * Nothing else is refused. In particular a live Wi-Fi surface does NOT block this: the
  * idle-sleep suppression exists so a phone pulling photos is not cut off
  * mid-transfer, but this request arrives over that very AP and is the user
  * asking for exactly this. The deferred-shutdown switch in loop() runs before

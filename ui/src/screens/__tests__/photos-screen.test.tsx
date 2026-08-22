@@ -1,10 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import {
-  expectSoftApManualFallback,
-  makeDevice,
-  requestSoftApRejoinMock,
-} from '@/__tests__/test-support';
+import { makeDevice } from '@/__tests__/test-support';
 import { PHOTO_CAPTURE_TIMEOUT_MS } from '@/constants/ble';
 import type { Device } from '@/types/device';
 
@@ -60,7 +56,7 @@ const mockBaseDevice: Device = makeDevice({ wifiState: 'connected', ip: '192.168
 function makeHighDevice(overrides: Partial<Device> = {}): Device {
   return makeDevice({
     connectionMode: 'wifi_network',
-    currentTransport: 'wifi_ap',
+    currentTransport: 'wifi_sta',
     ip: '192.168.4.1',
     wifiState: 'connected',
     btState: 'disconnected',
@@ -108,12 +104,6 @@ jest.mock('@/components/M3Card', () => {
   };
 });
 
-jest.mock(
-  '@/hooks/useSoftApJoin',
-  // eslint-disable-next-line @typescript-eslint/no-require-imports -- see the require() note above
-  () => require('@/__tests__/test-support').useSoftApJoinMock(),
-);
-
 jest.mock('react-native-paper', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- see the require() note above
   const ReactNative = require('react-native');
@@ -159,7 +149,6 @@ describe('PhotosScreen', () => {
       remove: jest.fn(),
       ready: Promise.resolve(),
     });
-    requestSoftApRejoinMock.mockClear();
     mockPostCapture.mockReset();
     mockSetLatestPhotoId.mockClear();
     mockPhotoHandlers = null;
@@ -374,76 +363,6 @@ describe('PhotosScreen', () => {
 
       // Twice on purpose: once as the preview state, once as the capture hint.
       expect(screen.getAllByText('photos.waitingForWifi').length).toBeGreaterThan(0);
-    });
-
-    it('shows the transient re-join state instead of waitingForWifi', () => {
-      // A re-join is the app reattaching to a SoftAP the OS tore down while we
-      // were backgrounded. It is transient and self-healing, so it must not
-      // read as "waiting on the device" (or worse, as a mode problem).
-      mockLatestByDeviceId['device-1'] = 42;
-      mockPanelDevice = makeHighDevice({
-        ip: undefined,
-        wifiState: 'disconnected',
-        apJoinState: 'rejoining',
-      });
-      render(<PhotosScreen />);
-      expect(screen.getByText('wifi.rejoiningHotspot')).toBeTruthy();
-      // Exactly one occurrence — the capture hint. The preview card shows the
-      // re-join notice INSTEAD of the waiting copy (which would read as
-      // "nothing is happening"), so the second occurrence is what is missing.
-      expect(screen.getAllByText('photos.waitingForWifi')).toHaveLength(1);
-    });
-  });
-
-  describe('SoftAP manual-fallback banner', () => {
-    // `useSoftApJoin` is mounted at AppShell level (`DeviceBleSession`), not from
-    // the connection modal, which unmounts the instant the user leaves Settings for
-    // Photos. This banner is what makes 'manual'/'unsupported' reachable again
-    // once the user is on the Photos screen.
-    it.each(['manual', 'unsupported'] as const)(
-      'shows the credentials + instructions + retry when apJoinState is %s on wifi_ap',
-      (apJoinState) => {
-        mockPanelDevice = { ...mockBaseDevice, currentTransport: 'wifi_ap', apJoinState };
-        render(<PhotosScreen />);
-
-        expect(screen.getByText('photos.hotspotJoinTitle')).toBeTruthy();
-        expectSoftApManualFallback();
-      },
-    );
-
-    it('wires the retry button to requestSoftApRejoin for this device', () => {
-      mockPanelDevice = {
-        ...mockBaseDevice,
-        currentTransport: 'wifi_ap',
-        apJoinState: 'manual',
-      };
-      render(<PhotosScreen />);
-
-      fireEvent.press(screen.getByLabelText('wifi.joinAutomatically'));
-      expect(requestSoftApRejoinMock).toHaveBeenCalledWith('device-1');
-    });
-
-    it('stays hidden while the automatic join is still in progress', () => {
-      mockPanelDevice = {
-        ...mockBaseDevice,
-        currentTransport: 'wifi_ap',
-        apJoinState: 'joining',
-      };
-      render(<PhotosScreen />);
-      expect(screen.queryByText('photos.hotspotJoinTitle')).toBeNull();
-    });
-
-    it('does not show a stale manual/unsupported state once off wifi_ap', () => {
-      // `apJoinState` is never cleared by the hook when the device moves off
-      // SoftAP — without this gate a device that later switches to `wifi_sta`
-      // or `ble` would keep showing "join the hotspot" advice forever.
-      mockPanelDevice = {
-        ...mockBaseDevice,
-        currentTransport: 'wifi_sta',
-        apJoinState: 'manual',
-      };
-      render(<PhotosScreen />);
-      expect(screen.queryByText('photos.hotspotJoinTitle')).toBeNull();
     });
   });
 });

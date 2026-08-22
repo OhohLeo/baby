@@ -20,8 +20,8 @@ const char* modeLabel(Mode mode) {
     switch (mode) {
         case Mode::WifiSta:
             return "wifi_sta";
-        case Mode::WifiAp:
-            return "wifi_ap";
+        case Mode::Hotspot:
+            return "hotspot";
         case Mode::Ble:
             return "ble";
         default:
@@ -46,18 +46,7 @@ bool parse(const char* json, Config& out) {
         out.mode = Mode::Ble;
         return true;
     }
-    if (mode == "wifi_ap") {
-        const int channel = doc["softap"]["channel"] | 0;
-        if (channel < 0 || channel > 13) {
-            LOG_ERROR(TAG_BOOTCFG, "config.json: softap.channel %d out of 1-13 — stock boot",
-                      channel);
-            return false;
-        }
-        out.mode = Mode::WifiAp;
-        out.softApChannel = static_cast<uint8_t>(channel);
-        return true;
-    }
-    if (mode == "wifi_sta") {
+    if (mode == "wifi_sta" || mode == "hotspot") {
         const String ssid = String(doc["wifi"]["ssid"] | "");
         const String password = String(doc["wifi"]["password"] | "");
         if (ssid.length() == 0 || ssid.length() > 32) {
@@ -69,7 +58,7 @@ bool parse(const char* json, Config& out) {
             LOG_ERROR(TAG_BOOTCFG, "config.json: wifi.password over 64 chars — stock boot");
             return false;
         }
-        out.mode = Mode::WifiSta;
+        out.mode = (mode == "hotspot") ? Mode::Hotspot : Mode::WifiSta;
         snprintf(out.ssid, sizeof(out.ssid), "%s", ssid.c_str());
         snprintf(out.password, sizeof(out.password), "%s", password.c_str());
         return true;

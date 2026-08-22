@@ -8,7 +8,7 @@ import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import {
   adoptedAsWifiUpdate,
   httpRetryDeviceHooks,
-  softApLostUpdate,
+  wifiLostUpdate,
 } from '@/utils/wifi-provisioning';
 
 type Translate = (key: Key, options?: Record<string, string | number>) => string;
@@ -70,11 +70,11 @@ export async function connectDevice(
           () => false,
         );
         if (paired) {
-          // `softApLostUpdate` already encodes "back on BLE IS Bluetooth mode":
+          // `wifiLostUpdate` already encodes "back on BLE IS Bluetooth mode":
           // it clears the Wi-Fi paint and sets the mode, so the picker follows
           // the device instead of insisting on the link it used to have.
           updateDevice(device.id, {
-            ...softApLostUpdate(),
+            ...wifiLostUpdate(),
             paired: true,
             connected: true,
             btState: 'connected',

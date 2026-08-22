@@ -1,16 +1,23 @@
 import {
   ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS,
-  SOFTAP_BLE_RECONNECT_DELAY_MS,
   WIFI_CONNECT_TIMEOUT_MS,
+  WIFI_TO_BLE_RECONNECT_DELAY_MS,
 } from '@/constants/ble';
 import * as ble from '@/services/ble';
-import { postSleep, postTransport, type TransportSwitchOutcome } from '@/services/http';
+import { startHotspot, stopHotspot } from '@/services/hotspot';
+import {
+  fetchHealth,
+  postBluetooth,
+  postSleep,
+  type TransportSwitchOutcome,
+} from '@/services/http';
 import type { Device, DevicePatch, ConnectionMode, ConnectionSwitchStep } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
   connectedDeviceUpdate,
+  connectionModeWifiUpdate,
   connectionSwitchFailedUpdate,
-  softApLostUpdate,
+  wifiLostUpdate,
 } from '@/utils/wifi-provisioning';
 
 type UpdateDevice = (deviceId: string, updates: DevicePatch) => void;
@@ -57,8 +64,9 @@ function markFailed(
   deviceId: string,
   target: ConnectionMode,
   step: ConnectionSwitchStep,
+  reason?: 'permission' | 'wifi-off' | 'tethering-active',
 ): void {
-  updateDevice(deviceId, connectionSwitchFailedUpdate(target, step));
+  updateDevice(deviceId, connectionSwitchFailedUpdate(target, step, reason));
 }
 
 /**
@@ -83,32 +91,63 @@ function beginWifiSwitch(
 }
 
 /**
- * Bluetooth → Wi-Fi (device hotspot). Pure orchestration (no React); failures
- * ALWAYS land as `connectionSwitch: {target, state:'failed'}` so the Settings
- * surface can offer the remaining choices — a failed switch is never silent and
- * the device reverts per the switch contract.
+ * Bluetooth → Wi-Fi (phone hotspot). Pure orchestration (no React); failures
+ * ALWAYS land as `connectionSwitch: {target, state:'failed'}` so the modal can
+ * offer the remaining choices — a failed switch is never silent.
  *
- * Writes `START_AP` over BLE and waits for `WIFI_READY:<ip>`; the
- * always-mounted `useSoftApJoin` machinery then performs the in-app join +
- * reachability verify and OWNS the resolution (it flips the mode on proven
- * health, or marks the switch failed). The BLE teardown that follows a
- * successful Wi-Fi bring-up is EXPECTED — the `connectionSwitch` field itself is
- * the `expectingBleTeardown` flag the session hook reads.
+ * THE APP IS THE ACCESS POINT HERE. It raises a local-only hotspot on this
+ * phone, reads the credentials the framework generated for it, and forwards
+ * them to the device over the still-live BLE link. The phone keeps its mobile
+ * data throughout — it is the one hosting the network, so there is no
+ * internet-less network for Android to reject and nothing to disable.
  *
- * Only reachable where the app can join a hotspot itself
- * (`isLocalNetworkJoinSupported()`); the picker hides this mode elsewhere. That
- * predicate used to live here, silently choosing between the two paths — it is
- * now the user's choice, and this function performs exactly the one asked for.
+ * The device answers `WIFI_READY:<ip>` over BLE *before* the firmware tears BLE
+ * down, so the app learns the address the same way the household-network path
+ * does. No in-app joining, no process binding, no rejoin budget.
+ *
+ * Only reachable where the phone can create a hotspot (`isHotspotSupported()`);
+ * the picker hides this mode elsewhere.
  */
-export async function switchToWifiDirect(device: Device, options: SwitchOptions): Promise<void> {
+export async function switchToWifiHotspot(device: Device, options: SwitchOptions): Promise<void> {
   const { updateDevice } = options;
-  if (!beginWifiSwitch(device, updateDevice, 'wifi_direct')) {
+  if (!beginWifiSwitch(device, updateDevice, 'wifi_hotspot')) {
     return;
   }
-  await runWifiDirectSwitch(device, updateDevice);
-}
 
-async function runWifiDirectSwitch(device: Device, updateDevice: UpdateDevice): Promise<void> {
+  const hotspot = await startHotspot();
+
+  // THE USER'S OWN HOTSPOT IS ALREADY RUNNING — and that is a better network
+  // than the one we were about to create, because it shares real internet and
+  // does not kick their other devices off. Android permits one hotspot at a
+  // time, so we cannot add ours beside it, and we cannot read its credentials
+  // either (`getWifiApConfiguration()` is privileged). But the DEVICE can see
+  // it: hand over to the scan-and-pick flow with the mode unchanged, and the
+  // user selects their own hotspot from the list the camera reports.
+  //
+  // Deliberately NOT a failure. Telling the user to turn their hotspot off so
+  // the app can raise an internet-less one of its own is the wrong trade, and
+  // asking them to is a dead end — no public API can turn it back on for them.
+  if (hotspot.kind === 'tethering-active') {
+    updateDevice(device.id, {
+      connectionSwitch: {
+        target: 'wifi_hotspot',
+        state: 'switching',
+        step: 'scanning',
+        reason: 'tethering-active',
+      },
+    });
+    return;
+  }
+
+  if (hotspot.kind !== 'started') {
+    // Every refusal reason is distinct on purpose — the remedies differ, and
+    // the modal states which one applies rather than "something went wrong".
+    const reason =
+      hotspot.kind === 'permission' || hotspot.kind === 'wifi-off' ? hotspot.kind : undefined;
+    markFailed(updateDevice, device.id, 'wifi_hotspot', 'requesting', reason);
+    return;
+  }
+
   // Subscribe BEFORE the write and await `.ready` — the documented CCCD race:
   // a notify can otherwise slip past an unsubscribed characteristic.
   const ip = await new Promise<string | null>((resolve) => {
@@ -134,30 +173,41 @@ async function runWifiDirectSwitch(device: Device, updateDevice: UpdateDevice): 
     }
     timer = setTimeout(() => done(null), WIFI_CONNECT_TIMEOUT_MS);
     void sub.ready
-      .then(() => ble.startAccessPoint(device.id))
+      .then(() => ble.startHotspot(device.id, hotspot.ssid, hotspot.passphrase))
       // The write landed; from here we are waiting on the device's radio, not
       // on ourselves.
-      .then(() => markStep(updateDevice, device.id, 'wifi_direct', 'bringUp'))
+      .then(() => markStep(updateDevice, device.id, 'wifi_hotspot', 'bringUp'))
       .catch(() => {
         done(null);
       });
   });
 
   if (ip === null) {
-    markFailed(updateDevice, device.id, 'wifi_direct', 'bringUp');
+    // Nothing joined the network, so leaving it up would drain the battery for
+    // no one. Ordering is safe: there is no HTTP left to send.
+    await stopHotspot();
+    markFailed(updateDevice, device.id, 'wifi_hotspot', 'bringUp');
     return;
   }
-  // `ip` + `currentTransport:'wifi_ap'` arm `useSoftApJoin`, which performs
-  // the join + verify and resolves the switch (connectionModeWifiUpdate on proven
-  // health, connectionSwitch 'failed' on join/health failure). The subsequent BLE
-  // drop is expected — connectionSwitch is still {target:'wifi_direct', 'switching'}.
-  // Handing the step over in the SAME patch keeps the modal's list moving
-  // across the ownership boundary rather than stalling on `bringUp` until the
-  // hook's first write.
+
   updateDevice(device.id, {
-    ...connectedDeviceUpdate(ip, 'ap'),
-    connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'joining' },
+    ...connectedDeviceUpdate(ip, 'hotspot'),
+    ssid: hotspot.ssid,
+    connectionSwitch: { target: 'wifi_hotspot', state: 'switching', step: 'verifying' },
   });
+
+  // The device says it associated; prove the app can actually reach it before
+  // declaring the mode reached. This is the step the routing spike exercises —
+  // an unbound socket has to find the device on the tether subnet rather than
+  // leave over cellular.
+  const healthy = await fetchHealth(`http://${ip}`);
+  if (!healthy) {
+    await stopHotspot();
+    markFailed(updateDevice, device.id, 'wifi_hotspot', 'verifying');
+    return;
+  }
+
+  updateDevice(device.id, connectionModeWifiUpdate('wifi_hotspot'));
 }
 
 /**
@@ -192,13 +242,14 @@ export async function switchToWifiNetwork(device: Device, options: SwitchOptions
 }
 
 /**
- * Wi-Fi → Bluetooth: `POST /transport {"transport":"ble"}`, then a bounded BLE
- * reconnect (the firmware re-advertises and waits ≤30 s for a central before
- * reverting to Wi-Fi). The HTTP surface going away after an accepted request
- * is the documented expected teardown — `useSoftApJoin`'s status poll is
- * gated off while `connectionSwitch.target === 'bluetooth'` so the silence is not read
- * as the AP dying. Rejected (409 busy / 400) and failed (503) outcomes leave
- * the device on Wi-Fi and surface as `connectionSwitch: failed`.
+ * Wi-Fi → Bluetooth: `POST /bluetooth`, then a bounded BLE reconnect. The
+ * firmware KEEPS Wi-Fi up and advertises BLE beside it (coexistence window,
+ * ≤30 s); our GATT connect + Status subscribe is what confirms the switch —
+ * the device answers `LINK_READY` then `TRANSPORT:ble` on the new link and
+ * only then drops the Wi-Fi surface. If we never subscribe in time it drops
+ * BLE again and stays on Wi-Fi: a failed switch leaves the device exactly
+ * where it was. Rejected (409 busy / 400) and failed (503) outcomes surface as
+ * `connectionSwitch: failed`.
  */
 export async function switchToBluetooth(
   device: Device,
@@ -221,7 +272,7 @@ export async function switchToBluetooth(
   const baseUrl = device.ip ? `http://${device.ip}` : undefined;
   let outcome: TransportSwitchOutcome;
   try {
-    outcome = await postTransport('ble', baseUrl);
+    outcome = await postBluetooth(baseUrl);
   } catch {
     markFailed(updateDevice, device.id, 'bluetooth', 'requesting');
     return;
@@ -241,14 +292,15 @@ export async function switchToBluetooth(
   // covers the wait, and the reconnect attempts themselves are the verify.
   markStep(updateDevice, device.id, 'bluetooth', 'bringUp');
   for (let attempt = 0; attempt < ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS; attempt += 1) {
-    await sleep(SOFTAP_BLE_RECONNECT_DELAY_MS);
+    await sleep(WIFI_TO_BLE_RECONNECT_DELAY_MS);
     markStep(updateDevice, device.id, 'bluetooth', 'verifying');
     try {
       await connectDevice(device, { updateDevice, via: 'ble', skipBootProbe: true });
-      // Paired: BLE is the live channel again (LINK_READY / TRANSPORT:ble
-      // from the session confirm the steady state). Clear the Wi-Fi paint in
+      // Paired: the session's CCCD subscribe is what the firmware takes as
+      // the confirmation — `LINK_READY` / `TRANSPORT:ble` follow on this link
+      // and the Wi-Fi surface goes away after them. Clear the Wi-Fi paint in
       // the same patch the mode flips in.
-      updateDevice(device.id, { ...softApLostUpdate(), connectionSwitch: undefined });
+      updateDevice(device.id, { ...wifiLostUpdate(), connectionSwitch: undefined });
       return;
     } catch {
       // Advertising may not be up yet — bounded retry. Back to the wait row so
@@ -325,6 +377,5 @@ export async function switchToOff(device: Device, options: SwitchOptions): Promi
     currentTransport: 'idle',
     ip: undefined,
     httpRetrying: false,
-    apJoinState: undefined,
   });
 }

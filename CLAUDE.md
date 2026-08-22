@@ -33,7 +33,7 @@ cd esp32-s3 && ./test.sh lint   # pio check, fails on HIGH defects
 ./tests.sh e2e web                      # Playwright (dockerized, Prism mock)
 ./tests.sh e2e web tests/app.spec.ts:4  # single web test by path:line (or grep pattern)
 ./tests.sh e2e android                  # Maestro flows, needs ADB device (SKIP_HARDWARE_E2E=1 to skip)
-./tests.sh e2e android wifi-ap          # SoftAP + photo journey (ESP32 hardware + phone)
+./tests.sh e2e android hotspot         # phone-hotspot + photo journey (ESP32 hardware + phone)
 ./tests.sh e2e esp32 [simulate|real]    # Wokwi-serial / bleak real-hardware E2E
 cd esp32-s3 && ./test.sh all            # firmware build + lint (CI gate)
 ```
@@ -44,7 +44,7 @@ PlatformIO envs: `wokwi` (simulator), `realhw` (default hardware), `realhw_ov366
 
 - **The contract is the seam.** `contracts/` holds the machine-readable firmware↔app contract: `contracts/http/openapi.yaml` (linted with spectral, mocked with `prism`) and `contracts/ble/gatt-profile.yaml` (validated by ajv against `gatt-schema.json`). The web E2E stack runs the app against the Prism mock of this contract — change the contract, and both firmware and app sides must follow.
 - **Blackboard negotiation.** Each feature lives on a `features/<YYYY-MM-DD-HHmm>-<8hex>-<slug>` branch, coordinated through `features/<feature-name>/`: `feature.md` (high-level requirements only), `esp32_spec.md` / `ui_spec.md` (all technical detail + objections, owned by their domain), and `negotiation.log` (append-only implementation issue log). Status frontmatter drives the state machine: `under_review → objection_raised → … → agreed → validated`. Each role writes **only its own file**.
-- **Firmware** (`esp32-s3/`): single `src/main.cpp` entry, `lib/` modules, `tests/{unit,e2e}`. Camera board with BLE + Wi-Fi SoftAP transports. Caution: Wi-Fi/BLE coexistence is a known constraint — SoftAP TCP starves while BLE is connected.
+- **Firmware** (`esp32-s3/`): single `src/main.cpp` entry, `lib/` modules, `tests/{unit,e2e}`. Camera board with BLE + Wi-Fi transports (STA, or joining a phone hotspot). Caution: Wi-Fi/BLE coexistence is a known constraint — Wi-Fi TCP starves while BLE is connected.
 - **App** (`ui/`): expo-router routes in `src/app/`, `react-native-paper` is the design system, `zustand` + `react-native-mmkv` for state. **Intentionally minimal dependencies** — do not add libraries without an explicit decision (`ui/AGENTS.md` lists what's allowed and what was deliberately removed). Platform variants via `name.tsx` / `name.web.tsx`. Path alias `@/*` → `src/*`.
 - **E2E ownership**: `ui/tests/e2e/web/` (Playwright) and `ui/tests/e2e/android/` (Maestro flows; release APK, English per-app locale, no testIDs). Everything dockerized reproduces identically in CI (Gitea Actions).
 - `.opencode/` contains a parallel OpenCode orchestrator (agents + skills) — reference material for the workflow, not something Claude Code runs.

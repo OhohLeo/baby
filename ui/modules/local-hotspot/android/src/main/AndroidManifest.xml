@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Required by WifiManager.startLocalOnlyHotspot(). Declared here, next to
+      the only code that needs them, rather than in app.json: a permission that
+      reaches the merged manifest through a dependency disappears silently when
+      that dependency is dropped, and the failure then looks like "the hotspot
+      would not start" rather than "a permission is missing".
+
+      ACCESS_FINE_LOCATION and NEARBY_WIFI_DEVICES are deliberately NOT here:
+      both are RUNTIME permissions requested contextually from
+      `ensureHotspotPermission()`, so they live in app.json alongside the app's
+      other runtime permissions.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
+</manifest>

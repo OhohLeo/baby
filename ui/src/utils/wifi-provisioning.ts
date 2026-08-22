@@ -4,16 +4,18 @@ import { applyDeviceTransport, isWifiTransport } from '@/utils/device-transport'
 import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 
 /**
- * Device-side Wi-Fi association (`WIFI_READY:<ip>`).
- * - STA: also latches `currentTransport` so the manual Wi-Fi form can unmount.
- * - SoftAP: omit transport (`omitTransport`) so SoftAP credentials stay mounted
- *   until host health succeeds (or the session ends).
+ * Device-side Wi-Fi association (`WIFI_READY:<ip>`). Latches `currentTransport`
+ * so the manual Wi-Fi form can unmount. `mode` says which Wi-Fi shape was
+ * reached — the app knows, because it asked for one specifically.
+ *
+ * `opts.omitTransport` defers that latch for a caller that wants to keep its
+ * own UI mounted until host-side health succeeds.
  *
  * `wifiState: 'connected'` → green Wi-Fi glyph (device is on Wi-Fi).
  */
 export function connectedDeviceUpdate(
   ip: string,
-  mode: 'sta' | 'ap',
+  mode: 'sta' | 'hotspot' = 'sta',
   opts?: { omitTransport?: boolean },
 ): Partial<Device> {
   const updates: Partial<Device> = {
@@ -22,7 +24,7 @@ export function connectedDeviceUpdate(
     wifiState: 'connected',
   };
   if (!opts?.omitTransport) {
-    updates.currentTransport = mode === 'ap' ? 'wifi_ap' : 'wifi_sta';
+    updates.currentTransport = mode === 'hotspot' ? 'wifi_hotspot' : 'wifi_sta';
   }
   return updates;
 }
@@ -35,7 +37,7 @@ export function wifiReachabilityErrorUpdate(): Partial<Device> {
   return { wifiState: 'error', httpRetrying: false };
 }
 
-/** Clear SoftAP/STA paint after a failed association. */
+/** Clear Wi-Fi paint after a failed association. */
 export function clearedProvisionedState(): Partial<Device> {
   return {
     ip: undefined,
@@ -46,24 +48,19 @@ export function clearedProvisionedState(): Partial<Device> {
 }
 
 /**
- * The SoftAP has gone away without the device ever reporting a transport
- * change (`onNetworkLost` + re-join budget exhausted, or the `/status` poll
- * missing `SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES` in a row) — the
- * firmware's own `SOFTAP_IDLE_TIMEOUT_MS` most likely already dropped the AP
- * and restored BLE advertising. Move the device off `wifi_ap` toward `'ble'`
- * so `useSoftApJoin` releases the binding (its cleanup fires once
- * `currentTransport` leaves `'wifi_ap'`) and `useDeviceBleSession` /
- * `canProvisionWifi` treat it like any other BLE-only device again,
- * instead of leaving the UI pointed at a `'manual join'` banner for an AP that
- * can never be joined again.
+ * The Wi-Fi link has gone away without the device ever reporting a transport
+ * change — the firmware's own `WIFI_SURFACE_IDLE_TIMEOUT_MS` most likely
+ * already dropped the radio and restored BLE advertising. Move the device
+ * toward `'ble'` so `useDeviceBleSession` / `canProvisionWifi` treat it like
+ * any other BLE-only device again, instead of leaving the UI pointed at a link
+ * that can never be reached again.
  */
-export function softApLostUpdate(): Partial<Device> {
+export function wifiLostUpdate(): Partial<Device> {
   return {
     ip: undefined,
     wifiState: 'disconnected',
     currentTransport: 'ble',
     httpRetrying: false,
-    apJoinState: undefined,
     // Exclusive connection model: the device being back on BLE IS Bluetooth mode.
     // Callers decide whether an `connectionSwitch` failure marker goes with it
     // (a lost/failed Wi-Fi switch is surfaced; a completed Bluetooth switch clears it).
@@ -78,12 +75,11 @@ export function softApLostUpdate(): Partial<Device> {
  * stale BLE-connected paint in the same patch. Clears any in-flight
  * `connectionSwitch` — arriving resolves the switch that asked for it.
  *
- * `mode` says WHICH Wi-Fi mode was reached: the hotspot owner passes
- * `'wifi_direct'`, and the paths that learn it from `GET /status` derive it
- * from the transport the device reports. It is not inferable here — both modes
- * look identical from the app's side once HTTP answers.
+ * `mode` says WHICH Wi-Fi mode was reached: the caller knows, because it asked
+ * for one specifically. It is not inferable here — both modes look identical
+ * from the app's side once HTTP answers.
  */
-export function connectionModeWifiUpdate(mode: 'wifi_direct' | 'wifi_network'): Partial<Device> {
+export function connectionModeWifiUpdate(mode: 'wifi_hotspot' | 'wifi_network'): Partial<Device> {
   return {
     connectionMode: mode,
     connectionSwitch: undefined,
@@ -92,19 +88,11 @@ export function connectionModeWifiUpdate(mode: 'wifi_direct' | 'wifi_network'): 
   };
 }
 
-/** Which Wi-Fi mode a device-reported transport corresponds to. */
-export function wifiModeOfTransport(
-  transport: DeviceTransport | 'ethernet_reserved' | undefined,
-): 'wifi_direct' | 'wifi_network' {
-  return transport === 'wifi_ap' ? 'wifi_direct' : 'wifi_network';
-}
-
 /**
  * A failed connection switch, as a named patch. Every failure path goes through
- * this one factory (`transport-switch`'s orchestration AND `useSoftApJoin`'s
- * lost-AP / health-failure paths) so "how a failure is recorded" has a single
- * definition — the marker is what turns the connection modal's progress list
- * into its failure surface, with `step` naming the row that broke.
+ * this one factory so "how a failure is recorded" has a single definition — the
+ * marker is what turns the connection modal's progress list into its failure
+ * surface, with `step` naming the row that broke.
  *
  * The modal stays open on a failed switch to Wi-Fi and offers the remaining
  * routes there (retry the hotspot, or pick a network by hand), so no separate
@@ -114,8 +102,9 @@ export function wifiModeOfTransport(
 export function connectionSwitchFailedUpdate(
   target: ConnectionMode,
   step: ConnectionSwitchStep,
+  reason?: 'permission' | 'wifi-off' | 'tethering-active',
 ): Partial<Device> {
-  return { connectionSwitch: { target, state: 'failed', step } };
+  return { connectionSwitch: { target, state: 'failed', step, reason } };
 }
 
 /**
@@ -176,7 +165,7 @@ export function adoptedAsWifiUpdate(status: {
     connected: true,
     ip: status.ip,
     ...statusSyncUpdate(status),
-    ...connectionModeWifiUpdate(wifiModeOfTransport(status.current_transport)),
+    ...connectionModeWifiUpdate('wifi_network'),
   };
 }
 
@@ -188,7 +177,7 @@ export function adoptedAsWifiUpdate(status: {
  * modal, which a failed switch to Wi-Fi is what opens. It is a reachability
  * guard, not a trigger: provisioning is written over the live BLE link, and a
  * device already on Wi-Fi has nothing to provision. `'ble'` counts the same as
- * `'idle'` — both mean there is no Wi-Fi to speak of. SoftAP mid-flow may
+ * `'idle'` — both mean there is no Wi-Fi to speak of. A bring-up mid-flow may
  * already have a green/red glyph + IP with transport still idle until host
  * health succeeds.
  */
@@ -223,16 +212,30 @@ function connectionTargetOf(kind: string): ConnectionMode | null {
 
 /**
  * Map a BLE Status token (`TRANSPORT:` / `SWITCHING:` /
- * `SWITCH_FAILED:`) onto Device field updates.
+ * `SWITCH_FAILED:`) onto Device field updates. `bluetoothSwitchInFlight`
+ * tells it a Wi-Fi → Bluetooth switch the app started is still running.
  */
-export function applyBleV2StatusToken(token: string): Partial<Device> | null {
+export function applyBleV2StatusToken(
+  token: string,
+  { bluetoothSwitchInFlight = false }: { bluetoothSwitchInFlight?: boolean } = {},
+): Partial<Device> | null {
   const transportPrefix = `${BLE_PAYLOAD_TOKENS.TRANSPORT}:`;
   if (token.startsWith(transportPrefix)) {
     const kind = token.slice(transportPrefix.length);
+    // Coexistence window: the device keeps its Wi-Fi transport up (and
+    // reports it) until the app has subscribed on the new BLE link. A
+    // `TRANSPORT:wifi_*` that lands on that link mid-switch — a STATUS
+    // answered before the firmware finalised — describes the transport being
+    // LEFT, not a change of heart; painting it would flip a device the user
+    // just moved to Bluetooth back to Wi-Fi. `TRANSPORT:ble` is the
+    // confirmation and always applies.
+    if (bluetoothSwitchInFlight && kind !== 'ble') {
+      return null;
+    }
     const update = applyDeviceTransport(kind);
     // `TRANSPORT:ble` is the wire saying BLE is the active control channel, and
     // under the exclusivity invariant that IS Bluetooth mode (the same rule
-    // `softApLostUpdate` encodes). Stated here rather than in
+    // `wifiLostUpdate` encodes). Stated here rather than in
     // `applyDeviceTransport`, which stays purely transport-shaped. This is the
     // path that corrects a stale mode for a device that came back on its own —
     // a long-press wake or a firmware switch revert, neither of which the app

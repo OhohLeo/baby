@@ -19,7 +19,7 @@ enum class State : uint8_t {
     BleAdvertising,    // non-blocking blue blink, pumped by loop()
     BleConnected,      // solid blue
     WifiProvisioning,  // non-blocking green blink (scan / connect in progress)
-    WifiConnected,     // solid green (STA / SoftAP / hotspot up)
+    WifiConnected,     // solid green (STA / hotspot up)
     CommandFlash,      // ~100 ms white flash, non-blocking, auto-reverts
     SleepFade,         // blocking magenta fade-out (pre-sleep path)
 };
@@ -72,7 +72,7 @@ void onBleAdvertisingStart();
 void onBleAdvertisingStop();
 
 // Wi-Fi lifecycle convenience setters. `onWifiProvisioning()` → green blink
-// (scan / CONNECT / START_AP / HOTSPOT in progress). `onWifiConnected()` →
+// (scan / CONNECT: / HOTSPOT: in progress). `onWifiConnected()` →
 // solid green. `onWifiIdle(bleCentralConnected)` restores BLE blue or
 // advertising after Wi-Fi fails or is torn down.
 void onWifiProvisioning();

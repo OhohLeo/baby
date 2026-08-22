@@ -4,9 +4,13 @@ window promotes the device to full connectivity idle timeout for the
 remainder of the session.
 
 User Story: while the device is in the 2-minute long-press advertising
-window, the app connects and sends a START_AP command (a non-PING
+window, the app connects and sends a STATUS command (a non-PING
 app-level command). The device must promote to the 5-min idle path (which
 in turn keeps Wi-Fi/BLE/HTTP up long enough for provisioning to finish).
+
+STATUS replaced START_AP here when the device-hosted AP was removed. It is a
+strictly better probe: non-mutating, so the test proves the promotion hook
+without also driving a radio bring-up it never cared about.
 
 Requires a real ESP32-S3 (not Wokwi). Tagged `bleak`.
 
@@ -44,7 +48,7 @@ except ImportError:  # pragma: no cover
 
 @pytest.mark.asyncio
 async def test_ble_command_promotes_mode(real_ble_device, status_collector):
-    """A START_AP command during the long-press window must promote."""
+    """A STATUS command during the long-press window must promote."""
     if not _bleak_available():
         pytest.skip("bleak not installed")
 
@@ -68,27 +72,24 @@ async def test_ble_command_promotes_mode(real_ble_device, status_collector):
                 f"Expected LINK_READY, got {link_ready_payload!r}"
             )
 
-            # Send a START_AP command — a non-PING app-level command that
+            # Send a STATUS command — a non-PING app-level command that
             # must promote the device from LongPressWindow to PhotoWake.
             status_collector.reset()
-            await client.write_gatt_char(
-                CHAR_COMMAND, b"START_AP", response=True
-            )
+            await client.write_gatt_char(CHAR_COMMAND, b"STATUS", response=True)
 
-            # Wait for a follow-on Status notification (CONNECTED:AP,
-            # WIFI_READY, or WIFI_FAILED) — any of which proves the command
-            # was dispatched through handleBleCommand(), which is the
-            # promotion hook. Token-specific wait: the first command of a
-            # session ALSO fires the Idle→BleActive promotion notify
-            # (`TRANSPORT:ble`) before the reply, and grabbing
-            # `notifications[-1]` raced it (ignore-unknown-tokens contract).
+            # Wait for the TRANSPORT:<kind> reply — proof the command was
+            # dispatched through handleBleCommand(), which is the promotion
+            # hook. Token-specific wait rather than notifications[-1]: the
+            # first command of a session ALSO fires the Idle->BleActive
+            # promotion notify, and both are TRANSPORT: tokens here, so any
+            # TRANSPORT: arrival is sufficient evidence of dispatch.
             response = await await_token(
                 status_collector,
-                ("CONNECTED:", "WIFI_READY", "WIFI_FAILED"),
+                ("TRANSPORT:",),
                 DEFAULT_NOTIFY_TIMEOUT * 2,
             )
             assert response is not None, (
-                "No CONNECTED:/WIFI_READY/WIFI_FAILED response to START_AP "
+                "No TRANSPORT: response to STATUS "
                 f"within window; saw {status_collector.notifications!r}"
             )
         finally:

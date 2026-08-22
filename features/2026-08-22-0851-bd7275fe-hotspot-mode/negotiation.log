@@ -1,0 +1,38 @@
+# Negotiation Log — 2026-08-22-0851-bd7275fe-hotspot-mode
+# Append-only. One line per action. Never edit or delete prior lines.
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = esp32 | ui | main | hitl
+#   action = issue | resolved | implemented | tested | resumed
+
+# --- Implementation phase (hotspot transport) -------------------------------
+[2026-08-22T09:10:00Z] esp32 issue: the plan's SWITCH:ble revert-ladder and POST /bluetooth shortcut sections were written against the pre-e7a3c48 tree; that commit replaced tear-down-then-revert with a coexistence window, so RevertStage/SoftApRecovery/BleReverting/OriginRejoin and the AP-without-central shortcut were already gone
+[2026-08-22T09:12:00Z] main resolved: plan re-baselined; feature.md corrected — it had declared a capability loss ("a failed switch can no longer raise any surface") that does not exist, since a failed switch now leaves Wi-Fi untouched
+[2026-08-22T09:30:00Z] esp32 issue: the 160 s AP idle timeout was justified entirely by the app's SoftAP-join retry budget (3x30 s + a 30 s health probe = 123 s flat); the app no longer joins anything, so the derivation is void and inheriting the number would be cargo-cult
+[2026-08-22T09:32:00Z] main resolved: re-derived to 120 s — six consecutive missed 20 s /status polls, deliberately equal to IDLE_TIMEOUT_MS rather than staggered above it; renamed WIFI_SURFACE_IDLE_TIMEOUT_MS
+[2026-08-22T09:45:00Z] esp32 issue: softApSurfaceBusy()'s live-surface term was redundant — PowerSession's linkEstablished already covers a live Wi-Fi surface via transport::isWifiTransport()
+[2026-08-22T09:47:00Z] main resolved: narrowed rather than renamed; wifiSurfaceTeardownPending() is now only the post-teardown grace window, which has no equivalent anywhere else
+[2026-08-22T10:05:00Z] esp32 issue: the "a joined station is presence" deferral has no hotspot analogue — a device that joined someone else's network has no station table, so a backgrounded app will now lose its Wi-Fi session after the idle window
+[2026-08-22T10:07:00Z] main resolved: accepted and recorded in feature.md; HTTP activity is the sole presence signal for every Wi-Fi mode
+[2026-08-22T11:20:00Z] ui issue: removing wifi_direct before the hotspot mode existed left the app writing START_AP to firmware that no longer parses it, and shipped a picker with one fewer Wi-Fi mode
+[2026-08-22T11:25:00Z] main resolved: closed by implementing switchToWifiHotspot on the same branch — the removal and the replacement are one change, not two
+[2026-08-22T12:40:00Z] ui issue: the tethering-active copy told the user to turn their own hotspot off, which costs them internet sharing and is a dead end since no public API can turn it back on
+[2026-08-22T12:55:00Z] main resolved: tethering-active is no longer a failure; it hands over to the scan-and-pick flow with the mode unchanged, so the camera joins the network already running
+[2026-08-22T13:10:00Z] main tested: contracts validate-all, ./build.sh esp32-s3, ./test.sh lint (0 HIGH), ./build.sh ui (APK, Kotlin compiled), yarn run check, 284 unit tests — all green
+[2026-08-22T13:12:00Z] main tested: NO hardware witnesses yet; the LOHS routing spike is the first of them
+
+# --- Specification phase ----------------------------------------------------
+[2026-08-22T17:57:54Z] esp32 issue: task brief §1/§3 name SoftAP as the ultimate safety net, but SoftAP was removed from firmware, app, contracts and tests earlier in this feature at the requester's explicit instruction; WifiMode is {IDLE,STA,HOTSPOT}, START_AP parses as UNKNOWN, and the five SOFTAP_* constants are gone — re-adding is not a revert and would reintroduce the no-internet-network problem that motivated the removal
+[2026-08-22T17:57:54Z] main resolved: requester chose BLE advertising as rung 4; it already fills the role at boot, on shutdownWifiSurface() and on long press. esp32_spec.md §3
+[2026-08-22T17:57:54Z] esp32 issue: task brief §4 asks for wifi_credentials_write / wifi_state_notify / wifi_scan_request / wifi_scan_results, but all four already exist as opcodes and tokens on the Command + Status pair; separate characteristics would mean two parsers, an ordering hazard, and extra GATT table RAM. The requested Mode Flag is already opcode identity — CONNECT: means STA, HOTSPOT: means phone-hosted
+[2026-08-22T17:57:54Z] main resolved: requester chose to specify semantics on the existing pair; contract updated with normative notes, no new UUIDs. esp32_spec.md §3
+[2026-08-22T17:57:54Z] esp32 issue: task brief §3 asks for retry limits, but there are deliberately none — beginConnect() makes one attempt bounded by WIFI_CONNECT_TIMEOUT_MS with setAutoReconnect(false), and retrying is the app's job. Specifying limits would change chosen behaviour and multiply the wait before a screenless device gives any feedback. OPEN
+[2026-08-22T17:57:54Z] ui issue: task brief §2 asks for an iOS deep link to App-Prefs:root=INTERNET_TETHERING, which is a non-public URL scheme — App Store Guideline 2.5.1 rejection, with account-termination risk for repeated use; openSettingsURLString reaches only the app's own settings. Android WIRELESS_SETTINGS is fine and needs no new dependency. OPEN
+[2026-08-22T17:57:54Z] ui issue: task brief §2 asks for iOS-specific work, but iOS is not a build target — no ui/ios/, build.sh ui produces an Android APK only, the native module declares platforms:["android"], and app.json's ios block is one icon line. The functional iOS path already exists (WifiManualForm is target-aware) and needs no iOS-specific work. OPEN
+[2026-08-22T17:57:54Z] main resolved: contracts/ble_gatt.yaml in the brief does not exist; the real path is contracts/ble/gatt-profile.yaml, ajv-validated against gatt-schema.json
+[2026-08-22T17:57:54Z] ui issue: addHotspotStoppedListener has no subscriber, so an OS-initiated hotspot teardown surfaces to the user only as HTTP timeouts
+[2026-08-22T17:57:54Z] ui issue: dismissing a failed or tethering-active modal never calls stopHotspot(), so a hotspot raised and abandoned at the verify step stays up until the process dies
+[2026-08-22T17:57:54Z] ui issue: failureKey has no tethering-active case — harmless only because that reason is never paired with state:'failed' today
+[2026-08-22T17:57:54Z] ui issue: switchToWifiHotspot's fetchHealth omits the httpRetryDeviceHooks that the manual path passes, so the automatic verify has no retry-spinner wiring
+[2026-08-22T17:57:54Z] main implemented: contract normative notes — mode-flag-is-opcode, NETWORKS: repeated up to 3x (app must be idempotent), failed scan indistinguishable from empty
+[2026-08-22T17:57:54Z] main implemented: replaced every by-line-number cross-reference into gatt-profile.yaml with section names across firmware, tests and ui/src/constants/ble.ts — the numbers had already rotted and rotted again when the contract grew
+[2026-08-22T17:57:54Z] main implemented: RgbLed.h provisioning-blink comment no longer names the removed START_AP

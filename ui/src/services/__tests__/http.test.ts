@@ -1,12 +1,5 @@
 import { fetchWithTimeout, HttpTimeoutError, withHttpRetries } from '@/services/http-retry';
-import { fetchStatus, postCapture, postTransport } from '@/services/http';
-import {
-  SOFTAP_HEALTH_RETRY_DELAYS_MS,
-  SOFTAP_HEALTH_TIMEOUTS_MS,
-  SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS,
-  SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS,
-  SOFTAP_JOINED_HEALTH_TIMEOUTS_MS,
-} from '@/constants/ble';
+import { fetchStatus, postBluetooth, postCapture } from '@/services/http';
 
 describe('withHttpRetries', () => {
   beforeEach(() => {
@@ -137,8 +130,8 @@ describe('isRetryableError coverage (via withHttpRetries)', () => {
 
   // React Native on Android rejects a connect failure with a PLAIN Error
   // carrying the Java cause — not the spec's TypeError. Matching only TypeError
-  // made every retry budget a no-op on device: the SoftAP health probe gave up
-  // after one attempt, so the app declared a perfectly good device unreachable.
+  // made every retry budget a no-op on device: the health probe gave up after
+  // one attempt, so the app declared a perfectly good device unreachable.
   it('retries the React Native Android connect failure', async () => {
     let calls = 0;
     const p = withHttpRetries(
@@ -215,7 +208,7 @@ describe('fetchStatus transport parsing', () => {
   // DeviceTransport union. When it lagged behind the firmware it did not
   // degrade — zod threw and the whole fetchStatus call failed, so a device on
   // BLE reported as unreachable rather than as "on BLE".
-  it.each(['wifi_sta', 'wifi_ap', 'wifi_hotspot', 'ble', 'idle', 'ethernet_reserved'])(
+  it.each(['wifi_sta', 'wifi_hotspot', 'ble', 'idle', 'ethernet_reserved'])(
     'parses current_transport=%s',
     async (kind) => {
       stubStatus(kind);
@@ -228,27 +221,6 @@ describe('fetchStatus transport parsing', () => {
   it('rejects an unknown transport kind', async () => {
     stubStatus('carrier_pigeon');
     await expect(fetchStatus('http://device')).rejects.toThrow();
-  });
-});
-
-describe('SoftAP health budget (manual join)', () => {
-  // withHttpRetries derives its attempt count from timeoutsMs and indexes
-  // retryDelaysMs by attempt, so a delays array that is not exactly one shorter
-  // silently truncates the budget — which is the bug these constants exist to
-  // fix (an unreachable SoftAP fails instantly, so the DELAYS are the whole
-  // wall clock, not the timeouts).
-  it('pairs one delay with every retry', () => {
-    expect(SOFTAP_HEALTH_RETRY_DELAYS_MS.length).toBe(SOFTAP_HEALTH_TIMEOUTS_MS.length - 1);
-  });
-
-  it('gives the user long enough to switch networks by hand', () => {
-    const wallClockMs = SOFTAP_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
-    expect(wallClockMs).toBeGreaterThanOrEqual(30_000);
-    // Must stay inside the firmware's SOFTAP_IDLE_TIMEOUT_MS (160 s) or the AP
-    // is torn down mid-probe. That bound — not the BLE heartbeat — is what
-    // matters now: the SoftAP owns its own lifetime and survives the BLE central
-    // leaving, and every /health attempt that lands resets its idle deadline.
-    expect(wallClockMs).toBeLessThan(160_000);
   });
 });
 
@@ -319,8 +291,8 @@ describe('postCapture', () => {
   });
 });
 
-describe('postTransport', () => {
-  // HTTP parity for the BLE SWITCH:<kind> opcode. Like postCapture, the
+describe('postBluetooth', () => {
+  // HTTP parity for the BLE SWITCH:ble opcode. Like postCapture, the
   // documented non-2xx answers are RETURNED, not thrown, so withHttpRetries
   // never blind-retries a 409 into hammering a switch already in progress.
   const originalFetch = globalThis.fetch;
@@ -329,7 +301,7 @@ describe('postTransport', () => {
     globalThis.fetch = originalFetch;
   });
 
-  function stubTransport(status: number, body: unknown): jest.Mock {
+  function stubBluetooth(status: number, body: unknown): jest.Mock {
     const fetchMock = jest.fn(async () => ({
       ok: status >= 200 && status < 300,
       status,
@@ -341,24 +313,27 @@ describe('postTransport', () => {
 
   const ONE_SHOT = { timeoutMs: 1000, retryDelaysMs: [] };
 
-  it('POSTs {"transport": target} to <base>/transport', async () => {
-    const fetchMock = stubTransport(200, { transport: 'ble', state: 'switching' });
+  it('POSTs to <base>/bluetooth with NO body and NO headers (CORS-simple on web)', async () => {
+    const fetchMock = stubBluetooth(200, { transport: 'ble', state: 'switching' });
 
-    await postTransport('ble', 'http://device', ONE_SHOT);
+    await postBluetooth('http://device', ONE_SHOT);
 
-    expect(fetchMock.mock.calls[0][0]).toBe('http://device/transport');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://device/bluetooth');
     const init = fetchMock.mock.calls[0][1] as RequestInit;
     expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body as string)).toEqual({ transport: 'ble' });
+    // A Content-Type or a body would turn this into a preflighted request,
+    // and the firmware's OPTIONS answer is what broke the web switch before.
+    expect(init.body).toBeUndefined();
+    expect(init.headers).toBeUndefined();
   });
 
   it.each([
-    // 200 state:switching — accepted; the connection close that follows a
-    // switch to 'ble' is the documented expected teardown.
+    // 200 state:switching — accepted; the connection close that follows is
+    // the documented expected teardown.
     [200, { transport: 'ble', state: 'switching' }, { kind: 'switching', transport: 'ble' }],
-    // 200 state:active — no-op switch to the already-active transport.
-    [200, { transport: 'wifi', state: 'active' }, { kind: 'active', transport: 'wifi' }],
-    // 400 — unknown transport string.
+    // 200 state:active — no-op, BLE already active.
+    [200, { transport: 'ble', state: 'active' }, { kind: 'active', transport: 'ble' }],
+    // 400 — the device did not recognise the request.
     [400, { error: 'UNKNOWN_TRANSPORT' }, { kind: 'rejected', error: 'UNKNOWN_TRANSPORT' }],
     // 409 — busy/lock; the error names the in-flight work.
     [409, { error: 'CAPTURE_IN_PROGRESS' }, { kind: 'rejected', error: 'CAPTURE_IN_PROGRESS' }],
@@ -366,10 +341,10 @@ describe('postTransport', () => {
     // 503 — switch failed, device reverted to the prior active transport.
     [503, { error: 'SWITCH_FAILED' }, { kind: 'failed' }],
   ] as const)('maps a %s %o answer to %o without retrying', async (status, body, expected) => {
-    const fetchMock = stubTransport(status, body);
+    const fetchMock = stubBluetooth(status, body);
 
     await expect(
-      postTransport('wifi', 'http://device', { timeoutMs: 1000, retryDelaysMs: [10, 10] }),
+      postBluetooth('http://device', { timeoutMs: 1000, retryDelaysMs: [10, 10] }),
     ).resolves.toEqual(expected);
     // Returned, not thrown — withHttpRetries had nothing to retry even with
     // budget left.
@@ -377,51 +352,19 @@ describe('postTransport', () => {
   });
 
   it('falls back to UNKNOWN_TRANSPORT when a 400/409 body is not the contract shape', async () => {
-    stubTransport(400, { message: 'not-the-contract-field' });
+    stubBluetooth(400, { message: 'not-the-contract-field' });
 
-    await expect(postTransport('wifi', 'http://device', ONE_SHOT)).resolves.toEqual({
+    await expect(postBluetooth('http://device', ONE_SHOT)).resolves.toEqual({
       kind: 'rejected',
       error: 'UNKNOWN_TRANSPORT',
     });
   });
 
   it('throws on an out-of-contract status instead of inventing an outcome', async () => {
-    stubTransport(418, {});
+    stubBluetooth(418, {});
 
-    await expect(postTransport('ble', 'http://device', ONE_SHOT)).rejects.toThrow(
-      'Unexpected /transport response: 418',
+    await expect(postBluetooth('http://device', ONE_SHOT)).rejects.toThrow(
+      'Unexpected /bluetooth response: 418',
     );
-  });
-});
-
-describe('SoftAP health budget (programmatic join)', () => {
-  // Same structural guard, deliberately different sizing: after `onAvailable`
-  // there is no human step left, so this budget must stay short enough that a
-  // join which nonetheless fails still falls back to the manual instructions
-  // while the device is awake — rather than burning the whole AP idle window.
-  it('pairs one delay with every retry', () => {
-    expect(SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.length).toBe(
-      SOFTAP_JOINED_HEALTH_TIMEOUTS_MS.length - 1,
-    );
-  });
-
-  it('spans enough wall clock to survive a slow DHCP lease, but stays inside the AP idle window', () => {
-    // Worst case with every attempt padded to the floor (the instant-reject
-    // collapse): floors + delays. Must be long enough that a slow specifier
-    // network bring-up does not fail the verify (>30 s), yet leave the AP idle
-    // timeout (160 s) room to do its job afterwards.
-    const worstCaseMs =
-      SOFTAP_JOINED_HEALTH_TIMEOUTS_MS.length * SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS +
-      SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
-    expect(worstCaseMs).toBeGreaterThan(30_000);
-    expect(worstCaseMs).toBeLessThan(80_000);
-  });
-
-  it('is shorter than the manual-join budget it falls back to', () => {
-    const joined =
-      SOFTAP_JOINED_HEALTH_TIMEOUTS_MS.length * SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS +
-      SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
-    const manual = SOFTAP_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
-    expect(joined).toBeLessThan(manual);
   });
 });

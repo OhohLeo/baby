@@ -66,9 +66,8 @@ void handleStatus() {
     noteActivity();
     JsonDocument doc;
     doc["mode"] = wifiManager::getMode() == wifiManager::WifiMode::STA       ? "STA"
-                  : wifiManager::getMode() == wifiManager::WifiMode::AP      ? "AP"
                   : wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ? "HOTSPOT"
-                                                                             : "IDLE";
+                                                                            : "IDLE";
     doc["current_transport"] = currentTransportKind();
     doc["ip"] = wifiManager::getIPAddress();
     doc["ssid"] = wifiManager::getSSID();
@@ -401,28 +400,24 @@ void handleGetPerftest() {
              static_cast<int>(WiFi.RSSI()), static_cast<unsigned int>(ESP.getFreeHeap()));
 }
 
-// POST /transport — HTTP parity for the BLE SWITCH:<kind> opcode
-// (contracts/http/openapi.yaml `/transport`). Delegates every policy decision
-// to the injected handler, which owns the transport state machine; this
-// function only maps the outcome onto the pinned status codes.
-void handlePostTransport() {
+// POST /bluetooth — HTTP parity for the BLE SWITCH:ble opcode
+// (contracts/http/openapi.yaml `/bluetooth`, the BLE counterpart of the
+// `/wifi/*` routes). Bodiless ON PURPOSE: a POST without a Content-Type is a
+// CORS-simple request, so the browser UI (Expo web) sends it straight away
+// instead of preflighting with OPTIONS first — the old `/transport` JSON body
+// forced a preflight this server answered 404, and the web switch never
+// happened. Delegates every policy decision to the injected handler, which
+// owns the transport state machine; this function only maps the outcome onto
+// the pinned status codes.
+void handlePostBluetooth() {
     noteActivity();
-    if (!pServer->hasArg("plain")) {
-        sendError(400, "missing body");
-        return;
-    }
-    JsonDocument doc;
-    if (deserializeJson(doc, pServer->arg("plain"))) {
-        sendError(400, "invalid json");
-        return;
-    }
-    const String kind = String(doc["transport"] | "");
     if (s_transportSwitchHandler == nullptr) {
         sendError(503, "transport switching unavailable");
         return;
     }
 
-    const httpServer::TransportSwitchOutcome outcome = s_transportSwitchHandler(kind);
+    static const String kKind("ble");
+    const httpServer::TransportSwitchOutcome outcome = s_transportSwitchHandler(kKind);
     switch (outcome) {
         case httpServer::TransportSwitchOutcome::UnknownKind:
             sendError(400, "unknown transport");
@@ -442,7 +437,7 @@ void handlePostTransport() {
         case httpServer::TransportSwitchOutcome::Switching:
         case httpServer::TransportSwitchOutcome::AlreadyActive: {
             JsonDocument out;
-            out["transport"] = kind;
+            out["transport"] = kKind;
             out["state"] =
                 (outcome == httpServer::TransportSwitchOutcome::Switching) ? "switching" : "active";
             String response;
@@ -453,10 +448,10 @@ void handlePostTransport() {
     }
 }
 
-// POST /capture — HTTP parity for the BLE CAPTURE opcode, so a phone joined to
-// the SoftAP (no BLE link, by construction) can still take a photo. Every
+// POST /capture — HTTP parity for the BLE CAPTURE opcode, so a phone on the
+// Wi-Fi link (no BLE link, by construction) can still take a photo. Every
 // policy decision belongs to the injected handler; this only maps the outcome
-// onto status codes, exactly like handlePostTransport.
+// onto status codes, exactly like handlePostBluetooth.
 void handlePostCapture() {
     noteActivity();
     if (s_captureHandler == nullptr) {
@@ -509,6 +504,16 @@ void handlePostSleep() {
 
 void handleNotFound() {
     noteActivity();
+    // CORS preflight. enableCORS(true) only decorates responses with the
+    // Access-Control-Allow-* headers; it answers no OPTIONS by itself, and the
+    // strict method matching of WebServer would land every preflight here as a
+    // 404 — which a browser treats as "request forbidden". Answer 204 for any
+    // path so a future JSON body on a route the web app calls keeps working.
+    if (pServer->method() == HTTP_OPTIONS) {
+        pServer->sendHeader("Access-Control-Max-Age", "600");
+        pServer->send(204);
+        return;
+    }
     pServer->send(404, "application/json", "{\"error\":\"not found\"}");
 }
 
@@ -524,6 +529,8 @@ void start() {
     // Browser UI (Expo web) fetches http://<device-ip>/health after WIFI_READY.
     // Without CORS the response is opaque and fetchHealth returns false → the
     // app auto-rescans while the device is already associated (solid green).
+    // This only adds the Access-Control-Allow-* headers; the preflight answer
+    // itself lives in handleNotFound (OPTIONS → 204).
     pServer->enableCORS(true);
     // WebServer discards request headers it was not told to keep; the photo
     // conditional-GET path (If-None-Match → 304) needs this one.
@@ -533,7 +540,7 @@ void start() {
     pServer->on("/health", HTTP_GET, handleHealth);
     pServer->on("/status", HTTP_GET, handleStatus);
     pServer->on("/upload", HTTP_POST, []() {}, handleUpload);
-    pServer->on("/transport", HTTP_POST, handlePostTransport);
+    pServer->on("/bluetooth", HTTP_POST, handlePostBluetooth);
     pServer->on("/capture", HTTP_POST, handlePostCapture);
     pServer->on("/sleep", HTTP_POST, handlePostSleep);
     pServer->on(UriBraces("/photos/{}"), HTTP_GET, handleGetPhoto);

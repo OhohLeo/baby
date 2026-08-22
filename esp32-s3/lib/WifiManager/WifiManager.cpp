@@ -45,16 +45,13 @@ void preferBleCoex() {
 }
 
 bool isLinkUp() {
-    if (currentMode == WifiMode::AP) {
-        return true;
-    }
     if (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) {
         return WiFi.status() == WL_CONNECTED;
     }
     return false;
 }
 
-// Shared by restoreCoex(), stopSoftAp() and disconnect() — three teardown
+// Shared by restoreCoex() and disconnect() — the teardown
 // paths that all have to hand the arbiter back to BALANCE.
 static void preferBalanceCoex() {
     const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
@@ -250,23 +247,13 @@ AsyncPoll pollConnect() {
 }
 
 // ---------------------------------------------------------------------------
-// SoftAP lifecycle (see the header). The AP outlives the BLE link that raised
-// it, so it needs its own inactivity deadline.
+// Wi-Fi surface lifecycle (see the header). The surface outlives the BLE link
+// that raised it, so it needs its own inactivity deadline.
 // ---------------------------------------------------------------------------
 
 // 0 = no deadline armed. Written from loop()/HTTP handlers (Core 0) only.
-static uint32_t s_apDeadlineMs = 0;
-// Set from the arduino event task, consumed in tickSoftAp() on loopTask.
-// Connect and disconnect are SEPARATE flags: collapsing them into one made the
-// two indistinguishable, so a departing client refreshed the idle deadline
-// exactly like an arriving one, and a flapping association left no usable
-// trace. The aid is captured so the serial log can say WHICH association the
-// event was about (this IDF's disconnect event carries no reason code).
-static volatile bool s_apStaConnectedPending = false;
-static volatile bool s_apStaDisconnectedPending = false;
-static volatile uint8_t s_apStaConnectedAid = 0;
-static volatile uint8_t s_apStaDisconnectedAid = 0;
-
+// Bounds any Wi-Fi transport's surface (STA or HOTSPOT).
+static uint32_t s_wifiDeadlineMs = 0;
 bool deadlineReached(uint32_t nowMs, uint32_t deadlineMs) {
     // Signed difference, not `now > deadline`: millis() wraps every ~49.7 days
     // and the naive comparison flips to "not reached" for the whole window
@@ -274,158 +261,88 @@ bool deadlineReached(uint32_t nowMs, uint32_t deadlineMs) {
     return static_cast<int32_t>(nowMs - deadlineMs) >= 0;
 }
 
-bool isSoftApActive() {
-    // Deliberately our own mode, not the driver's: a code path that drops the
-    // radio behind our back (the pre-refusal beginScan() did exactly that) must
-    // leave the two disagreeing so the owner can reconcile /status instead of
-    // reporting an AP that no longer exists.
-    return currentMode == WifiMode::AP;
-}
-
-uint8_t softApStationCount() {
-    return (currentMode == WifiMode::AP) ? WiFi.softAPgetStationNum() : 0;
-}
-
-void noteApActivity() {
-    if (currentMode != WifiMode::AP) {
+void noteWifiActivity() {
+    // Every Wi-Fi mode: the deadline bounds the SURFACE, and STA/HOTSPOT
+    // sessions had no bound at all before this feature.
+    if (currentMode != WifiMode::STA && currentMode != WifiMode::HOTSPOT) {
         return;
     }
-    s_apDeadlineMs = millis() + cfg::SOFTAP_IDLE_TIMEOUT_MS;
+    s_wifiDeadlineMs = millis() + cfg::WIFI_SURFACE_IDLE_TIMEOUT_MS;
     // 0 is the "no deadline armed" sentinel; the sum lands on it once per
     // millis() wrap. Nudging by 1 ms is cheaper than a second state flag.
-    if (s_apDeadlineMs == 0) {
-        s_apDeadlineMs = 1;
+    if (s_wifiDeadlineMs == 0) {
+        s_wifiDeadlineMs = 1;
     }
 }
 
 // Run on the ARDUINO EVENT TASK, not loopTask. They may only set flags: no
 // radio calls, no logging (logger::log parks ~1 KB of arrays on the frame), no
-// touching s_apDeadlineMs. tickSoftAp() does all of that on loopTask.
-static void onApStaConnected(arduino_event_id_t /*event*/, arduino_event_info_t info) {
-    s_apStaConnectedAid = info.wifi_ap_staconnected.aid;
-    s_apStaConnectedPending = true;
-}
-static void onApStaDisconnected(arduino_event_id_t /*event*/, arduino_event_info_t info) {
-    s_apStaDisconnectedAid = info.wifi_ap_stadisconnected.aid;
-    s_apStaDisconnectedPending = true;
+// touching s_wifiDeadlineMs. tickWifiSurface() does all of that on loopTask.
+SurfaceTick tickWifiSurface() {
+    const bool wifiUp = (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT);
+    if (!wifiUp) {
+        s_wifiDeadlineMs = 0;
+        return SurfaceTick::NoWifi;
+    }
+    if (s_wifiDeadlineMs == 0) {
+        // Wi-Fi up with no deadline armed — the normal case on the first tick
+        // after a bring-up. Arm rather than expire instantly.
+        noteWifiActivity();
+        return SurfaceTick::Alive;
+    }
+    return deadlineReached(millis(), s_wifiDeadlineMs) ? SurfaceTick::Expired : SurfaceTick::Alive;
 }
 
-// arduino-esp32's WiFi.onEvent APPENDS handlers, so registering twice makes
-// every station event double-fire. Guarded, and never removed — the handlers
-// are harmless while no AP is up (tickSoftAp discards the flags in the NoAp
-// arm).
-static void ensureApEventsRegistered() {
-    static bool s_apEventsRegistered = false;
-    if (s_apEventsRegistered) {
+// Undo disablePowerSave() while the driver is still alive — the ONE legal way
+// to bring Bluetooth (back) up beside a live Wi-Fi transport, and what every
+// Wi-Fi teardown runs first. The power-save mode is not a per-init setting:
+// esp_wifi_set_ps() writes a static inside the Wi-Fi library that
+// esp_wifi_deinit() does not reset, and the Arduino WIFI_OFF path deinits the
+// driver. So a STA that ran at PS_NONE (legal: BT was down) leaves PS_NONE
+// behind for the NEXT bring-up, and a bring-up beside an advertising NimBLE
+// then aborts in wifi_hw_start → coex_update_lpclk_interval →
+// coex_core_disable (hardware-observed 2026-08-22 on the old revert ladder;
+// the "Should enable WiFi modem sleep when both WiFi and Bluetooth are
+// enabled" rule). The Arduino sticky _sleepEnabled is only re-applied on
+// STA_START, which is after the hardware start that aborts, and WiFi.setSleep
+// never reaches the driver in AP-only mode — so the driver itself must be put
+// back at MIN_MODEM here. Legal in every state; no-op when the driver is not
+// initialised.
+void enableModemSleepForBle() {
+    wifi_ps_type_t prev = WIFI_PS_MIN_MODEM;
+    if (esp_wifi_get_ps(&prev) != ESP_OK) {
+        return;  // driver not initialised — nothing retained to undo
+    }
+    (void)WiFi.setSleep(WIFI_PS_MIN_MODEM);  // sticky wrapper state too
+    const esp_err_t err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    if (err != ESP_OK) {
+        LOG_WARNING(TAG_WIFI, "esp_wifi_set_ps(MIN_MODEM) before teardown failed: %d",
+                    static_cast<int>(err));
         return;
     }
-    WiFi.onEvent(onApStaConnected, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
-    WiFi.onEvent(onApStaDisconnected, ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
-    s_apEventsRegistered = true;
+    if (prev == WIFI_PS_NONE) {
+        LOG_INFO(TAG_WIFI, "modem sleep re-enabled for BLE (ps=%d -> %d)", static_cast<int>(prev),
+                 static_cast<int>(WIFI_PS_MIN_MODEM));
+    }
 }
 
-ApTick tickSoftAp() {
-    if (currentMode != WifiMode::AP) {
-        s_apDeadlineMs = 0;
-        s_apStaConnectedPending = false;
-        s_apStaDisconnectedPending = false;
-        return ApTick::NoAp;
+// Mirror of enableModemSleepForBle(): once Bluetooth is fully deinited again
+// (a SWITCH:ble that timed out beside a kept Wi-Fi link), lift modem sleep
+// and, on a STA, re-announce PM=0 to the AP. Same legality rule as
+// disablePowerSave(): BT must be down.
+void restoreLinkPowerAfterBle() {
+    disablePowerSave();
+    if (currentMode == WifiMode::STA) {
+        reassertLinkPowerState();
     }
-    if (s_apStaConnectedPending) {
-        s_apStaConnectedPending = false;
-        LOG_INFO(TAG_WIFI, "SoftAP station connected aid=%u",
-                 static_cast<unsigned>(s_apStaConnectedAid));
-        // The device-side witness that a client actually associated (the E2E
-        // suite asserts on this line instead of probing the AP from adb, which
-        // is not the process bound to the AP's network).
-        LOG_INFO(TAG_WIFI, "SoftAP stations=%u", static_cast<unsigned>(softApStationCount()));
-        // Only an ARRIVING client is presence — see the disconnect arm below.
-        noteApActivity();
-    }
-    if (s_apStaDisconnectedPending) {
-        s_apStaDisconnectedPending = false;
-        LOG_INFO(TAG_WIFI, "SoftAP station left aid=%u",
-                 static_cast<unsigned>(s_apStaDisconnectedAid));
-        LOG_INFO(TAG_WIFI, "SoftAP stations=%u", static_cast<unsigned>(softApStationCount()));
-        // Deliberately NO noteApActivity(): a departing client is not
-        // presence. Refreshing the deadline here handed every disconnect a
-        // fresh SOFTAP_IDLE_TIMEOUT_MS, so an abandoned AP took two idle
-        // windows to expire instead of one.
-    }
-    if (s_apDeadlineMs == 0) {
-        // AP up with no deadline: only reachable if the mode was set outside
-        // startSoftAP(). Arm rather than expire instantly.
-        noteApActivity();
-        return ApTick::Alive;
-    }
-    return deadlineReached(millis(), s_apDeadlineMs) ? ApTick::Expired : ApTick::Alive;
-}
-
-bool stopSoftAp() {
-    if (currentMode != WifiMode::AP) {
-        return false;
-    }
-    WiFi.softAPdisconnect(true);
-    currentMode = WifiMode::IDLE;
-    s_apDeadlineMs = 0;
-    s_apStaConnectedPending = false;
-    s_apStaDisconnectedPending = false;
-    preferBalanceCoex();
-    LOG_INFO(TAG_WIFI, "SoftAP stopped");
-    return true;
-}
-
-bool startSoftAP(uint8_t channelOverride) {
-    if (isAsyncBusy()) {
-        LOG_WARNING(TAG_WIFI, "startSoftAP rejected — async op in flight");
-        return false;
-    }
-    const uint8_t channel = (channelOverride != 0) ? channelOverride : cfg::SOFTAP_CHANNEL;
-    LOG_INFO(TAG_WIFI, "Starting SoftAP: %s (channel %u)", cfg::SOFTAP_SSID,
-             static_cast<unsigned int>(channel));
-
-    WiFi.persistent(false);  // same no-memory guard as beginConnect()
-    WiFi.mode(WIFI_AP);
-    // 4th arg is ssid_hidden (0 = broadcast). WPA2 is applied automatically once a
-    // passphrase is set; passing an auth-mode enum here would hide the SSID.
-    bool result =
-        WiFi.softAP(cfg::SOFTAP_SSID, cfg::SOFTAP_PASSWORD, channel, 0, cfg::SOFTAP_MAX_CLIENTS);
-
-    if (result) {
-        currentMode = WifiMode::AP;
-        preferWifiCoex();
-        ensureApEventsRegistered();
-        // A station that vanishes without deauthing (battery pull, walked out
-        // of range, Android releasing a specifier network uncleanly) otherwise
-        // sits in the driver's table for the IDF default of 300 s — and with
-        // SOFTAP_MAX_CLIENTS=1 that ghost BLOCKS the real re-join while also
-        // deferring the AP idle deadline ("station is presence"). 60 s frees
-        // the slot long before the idle window closes.
-        const esp_err_t inactiveErr =
-            esp_wifi_set_inactive_time(WIFI_IF_AP, cfg::SOFTAP_STA_INACTIVE_TIMEOUT_S);
-        if (inactiveErr != ESP_OK) {
-            LOG_WARNING(TAG_WIFI, "esp_wifi_set_inactive_time failed: %d",
-                        static_cast<int>(inactiveErr));
-        }
-        noteApActivity();  // must follow the mode assignment — it no-ops otherwise
-        LOG_INFO(TAG_WIFI, "SoftAP started: %s", WiFi.softAPIP().toString().c_str());
-        return true;
-    }
-
-    LOG_ERROR(TAG_WIFI, "SoftAP start failed");
-    return false;
 }
 
 void disconnect() {
     cancelAsync();
-    // stopSoftAp() owns the AP branch (radio down, mode, deadline, coex) so the
-    // two teardown entry points cannot drift apart. It returns false when no AP
-    // was up, which is the STA/HOTSPOT branch below.
-    if (!stopSoftAp()) {
-        WiFi.disconnect(true, true);
-        currentMode = WifiMode::IDLE;
-        preferBalanceCoex();
-    }
+    enableModemSleepForBle();
+    WiFi.disconnect(true, true);
+    currentMode = WifiMode::IDLE;
+    preferBalanceCoex();
     LOG_INFO(TAG_WIFI, "Wi-Fi disconnected");
 }
 
@@ -435,8 +352,6 @@ const char* transportKind() {
     switch (currentMode) {
         case WifiMode::STA:
             return "wifi_sta";
-        case WifiMode::AP:
-            return "wifi_ap";
         case WifiMode::HOTSPOT:
             return "wifi_hotspot";
         case WifiMode::IDLE:
@@ -445,12 +360,7 @@ const char* transportKind() {
     }
 }
 
-String getIPAddress() {
-    if (currentMode == WifiMode::AP) {
-        return WiFi.softAPIP().toString();
-    }
-    return WiFi.localIP().toString();
-}
+String getIPAddress() { return WiFi.localIP().toString(); }
 
 int getRSSI() {
     if (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) {
@@ -491,18 +401,6 @@ bool beginScan() {
     if (isAsyncBusy()) {
         return false;
     }
-    if (currentMode == WifiMode::AP) {
-        // This used to force AP->STA, which killed the radio via WiFi.mode()
-        // while httpServer/mDNS stayed up and the owner's active transport
-        // stayed at wifi_ap — /status then reported mode:"IDLE" alongside
-        // current_transport:"wifi_ap", and the phone's only route in was gone
-        // with nothing logged about it. Refuse instead: the caller degrades
-        // gracefully (startQueuedWifiOp → finishScanNotify(0) → empty
-        // `NETWORKS:`, which the app reads as zero networks).
-        LOG_WARNING(TAG_WIFI, "SCAN_WIFI refused — SoftAP is up (stop it first)");
-        return false;
-    }
-
     s_scanStayAssociated = (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) &&
                            WiFi.status() == WL_CONNECTED;
     s_modeBeforeScan = currentMode;

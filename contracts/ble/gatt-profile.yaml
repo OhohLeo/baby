@@ -28,14 +28,17 @@ services:
     uuid: a1b2c3d4-1234-5678-9abc-def012345678
     characteristics:
       # Command — app→device well-known opcodes (UTF-8 strings):
-      # SCAN_WIFI, CONNECT:<ssid>:<password>, START_AP,
+      # SCAN_WIFI, CONNECT:<ssid>:<password>,
       # HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP,
       # STATUS, CAPTURE, and
       # SWITCH:<kind> (NEW — switchable-transport feature; see below).
       #
       # Vocabulary vs. the prior feature:
-      #  - RENAMED: PROV → CONNECT:<ssid>:<password>,
-      #             START_SOFTAP → START_AP.
+      #  - RENAMED: PROV → CONNECT:<ssid>:<password>.
+      #  - REMOVED (hotspot-mode): START_AP and the device-hosted access point
+      #              it raised. The device no longer hosts a network; the PHONE
+      #              hosts one and the device joins it via HOTSPOT:. The opcode
+      #              is now UNKNOWN (logged and ignored).
       #  - NEW (v1): SCAN_WIFI (one-shot Wi-Fi scan → NETWORKS: notify).
       #  - NEW (v2): STATUS (non-mutating transport query → TRANSPORT: notify).
       #  - REMOVED (no-connection-memory): GET_PREF / SET_PREF:<value> carried
@@ -59,6 +62,31 @@ services:
       #     (so passwords may contain ":"; SSIDs may not).
       #  4. Empty SSID ⇒ the device treats the command as malformed and
       #     notifies WIFI_FAILED (it does NOT attempt to connect).
+      #
+      # HOTSPOT:<ssid>,<password> (NORMATIVE parsing): identical to the four
+      # rules above with "," in place of ":" as the separator — so a hotspot
+      # PASSWORD may contain "," but its SSID may not, the mirror image of the
+      # CONNECT: rule.
+      #
+      # THE MODE FLAG IS THE OPCODE (NORMATIVE). There is no separate
+      # STA-vs-hotspot field, and none is needed: WHICH opcode was written IS
+      # the flag.
+      #   CONNECT:  ⇒ the device reports mode STA      (a router, or any
+      #                network the user picked from a scan)
+      #   HOTSPOT:  ⇒ the device reports mode HOTSPOT  (a network hosted by
+      #                the PHONE — an Android LocalOnlyHotspot, or the user's
+      #                own Personal Hotspot)
+      #
+      # THE DEVICE CANNOT TELL THEM APART, and does not try. Both opcodes reach
+      # one code path and associate in WIFI_STA: a household router, a Personal
+      # Hotspot and a LocalOnlyHotspot are the same thing to an ESP32 — an
+      # access point with an SSID and a passphrase. The mode exists ONLY so the
+      # app can label the connection it asked for, and it is echoed back
+      # verbatim in CONNECTED:<mode> and TRANSPORT:<kind>.
+      #
+      # A corollary the app MUST NOT rely on: the device will happily join a
+      # router via HOTSPOT: or a phone via CONNECT:. Nothing validates the
+      # claim, because nothing on the device could.
       #
       # STATUS (NORMATIVE, v2): non-mutating query. The device MUST NOT change
       # currentMode, tear down a link, or otherwise mutate state. Reply is a
@@ -101,15 +129,21 @@ services:
       # network", and the device stores no credentials (nothing about a
       # connection survives a power cycle); joining a network is always a
       # fresh CONNECT:<ssid>:<password> after a SCAN_WIFI.
-      # SWITCH:ble emits SWITCHING:ble, brings the BLE link up (see §2.3 of
-      # feature.md), and on success emits the existing LINK_READY (BLE central
-      # connected) plus TRANSPORT:ble. On failure it emits SWITCH_FAILED:ble
-      # and returns the device to the mode the switch started from — in the
-      # link itself: a STA/hotspot origin is rejoined from credentials held in
-      # RAM for this power cycle, a SoftAP origin is re-raised, and a failed
-      # origin rejoin falls back to SoftAP (success re-emits the usual Wi-Fi
-      # bring-up tokens and TRANSPORT:wifi_*); if that too fails the ladder
-      # ends with a terminal SWITCH_FAILED:ble and BLE stays advertising.
+      # SWITCH:ble emits SWITCHING:ble and opens a COEXISTENCE window: the
+      # active Wi-Fi transport is KEPT (its HTTP surface keeps answering, and
+      # `GET /status` / STATUS still report the Wi-Fi kind) while the device
+      # brings BLE up beside it and advertises, for at most the bounded
+      # LINK_READY wait (≤ 30 s). The central's Status subscribe is the
+      # confirmation: the device emits LINK_READY then TRANSPORT:ble over the
+      # NEW link, and only after that tears the Wi-Fi transport down (the app
+      # sees the confirmation before the HTTP surface goes away). A STATUS
+      # written on the new link between the subscribe and that teardown
+      # already answers TRANSPORT:ble. If no central subscribes in time the
+      # device emits SWITCH_FAILED:ble then TRANSPORT:<old_kind> (reaching a
+      # central that connected without subscribing, if any), drops BLE again
+      # and stays exactly where it was — in the link itself, because the
+      # Wi-Fi transport was never dropped. A central that connects and
+      # disconnects again before subscribing does not end the window.
       # SWITCH:<kind> is a valid command and resets the inactivity timer,
       # consistent with every other opcode.
       #
@@ -118,9 +152,11 @@ services:
       # stack is fully torn down on EVERY Wi-Fi bring-up, not only on an
       # explicit SWITCH:wifi. While any wifi_* transport is active the BLE
       # stack is deinitialized (no central can connect, no advertising);
-      # while ble is active the HTTP surface is down. A short overlap exists
-      # only while a switch establishes the new link. Consequently a
-      # successful CONNECT:/START_AP/HOTSPOT: also ends the BLE session — the
+      # while ble is active the HTTP surface is down. The one sanctioned
+      # overlap is the SWITCH:ble window, from SWITCHING:ble until
+      # TRANSPORT:ble (or SWITCH_FAILED:ble): both radios are up, BLE only
+      # advertising/establishing, Wi-Fi still serving. Consequently a
+      # successful CONNECT:/HOTSPOT: also ends the BLE session — the
       # app MUST treat that disconnect as expected, exactly as for SWITCH:wifi.
       # (A boot rejoin used to belong in that list; the device no longer stores
       # credentials and raises no Wi-Fi of its own at boot.)
@@ -164,18 +200,18 @@ services:
       # subscribed to Status, notifications are fire-and-forget (not queued).
       #
       # TRANSPORT:<kind> (NORMATIVE, v2): reply to STATUS. <kind> ∈ wifi_sta,
-      # wifi_ap, wifi_hotspot, ble, idle. `ble` is reported when the BLE Baby
+      # wifi_hotspot, ble, idle. `ble` is reported when the BLE Baby
       # Control service is the active control channel (a subscribed central is
       # connected); `idle` means no transport is currently established
       # (initial/transient state). The value ethernet is RESERVED (no PHY
       # today) and MUST NOT be emitted by firmware. Reusing CONNECTED:<mode>
       # for this query reply is FORBIDDEN — CONNECTED: remains a reactive
-      # success indicator after connect/SoftAP. The TRANSPORT:<kind> token is
+      # success indicator after a connect. The TRANSPORT:<kind> token is
       # ALSO emitted at the end of a successful transport switch (see
       # feature.md §2.3): after SWITCHING:<kind>, the new active transport is
       # reported via TRANSPORT:<new_kind> (the same vocabulary), and after a
       # SWITCH_FAILED:<kind> the device re-emits TRANSPORT:<old_kind> to
-      # signal it reverted to the prior active transport.
+      # signal it stayed on the prior active transport.
       #
       # NETWORKS:<csv> (NORMATIVE formatting):
       #  - The body is a single comma-joined list of SSIDs — no quoting,
@@ -189,14 +225,31 @@ services:
       #    networks — the app MUST tolerate a truncated list.
       #  - An empty tail (the literal string "NETWORKS:") means ZERO
       #    networks were found.
+      #  - DELIVERY IS REPEATED (NORMATIVE): the device emits the SAME
+      #    NETWORKS: notification up to three times, ~250 ms apart, and the
+      #    app MUST be IDEMPOTENT on it — treat a repeat as the same result,
+      #    not as a second scan. This is not belt-and-braces: immediately
+      #    after SCAN_DONE the shared radio is still Wi-Fi-biased and a single
+      #    Status notify is frequently lost (the device logs NETWORKS: while
+      #    the app never sees it, and a later PONG on the same link works
+      #    fine). The repeat is the delivery mechanism, not a retry of the
+      #    scan itself — the device does not re-scan between attempts.
+      #  - KNOWN LIMITATION — A FAILED SCAN IS INDISTINGUISHABLE FROM AN EMPTY
+      #    ONE. Every failure path funnels to the same literal "NETWORKS:"
+      #    sentinel: the radio scan failed, the scan was refused because
+      #    another radio op was in flight, or the scan genuinely found nothing.
+      #    There is no scan-failure token. The app's remedy is the same in all
+      #    three cases — offer a rescan — which is why this has not been worth
+      #    a distinct token; but an app MUST NOT report "no networks in range"
+      #    as a fact on the strength of it.
       #  - KNOWN LIMITATION: an SSID containing a comma splits into two
       #    bogus entries. The device logs a WARNING naming the offending
       #    SSID but still includes it, rather than hiding a network the
       #    user may need (see feature.md §7).
       #
       # SUCCESS double-notify pattern (NORMATIVE): a successful connect
-      # (or SoftAP start) notifies Status TWICE in order — first
-      # CONNECTED:<mode> (mode = STA | AP), then WIFI_READY:<ip>. The
+      # notifies Status TWICE in order — first
+      # CONNECTED:<mode> (mode = STA | HOTSPOT), then WIFI_READY:<ip>. The
       # redundant CONNECTED:<mode> notify is preserved because a bare
       # WIFI_READY:<ip> would drop the mode information the app needs to
       # label the connection. A failure path emits a single WIFI_FAILED.
