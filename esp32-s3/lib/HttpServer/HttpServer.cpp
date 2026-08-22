@@ -66,9 +66,8 @@ void handleStatus() {
     noteActivity();
     JsonDocument doc;
     doc["mode"] = wifiManager::getMode() == wifiManager::WifiMode::STA       ? "STA"
-                  : wifiManager::getMode() == wifiManager::WifiMode::AP      ? "AP"
                   : wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ? "HOTSPOT"
-                                                                             : "IDLE";
+                                                                            : "IDLE";
     doc["current_transport"] = currentTransportKind();
     doc["ip"] = wifiManager::getIPAddress();
     doc["ssid"] = wifiManager::getSSID();
@@ -449,8 +448,8 @@ void handlePostBluetooth() {
     }
 }
 
-// POST /capture — HTTP parity for the BLE CAPTURE opcode, so a phone joined to
-// the SoftAP (no BLE link, by construction) can still take a photo. Every
+// POST /capture — HTTP parity for the BLE CAPTURE opcode, so a phone on the
+// Wi-Fi link (no BLE link, by construction) can still take a photo. Every
 // policy decision belongs to the injected handler; this only maps the outcome
 // onto status codes, exactly like handlePostBluetooth.
 void handlePostCapture() {

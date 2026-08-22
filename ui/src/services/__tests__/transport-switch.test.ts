@@ -1,52 +1,52 @@
 import { makeDevice } from '@/__tests__/test-support';
 import {
   ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS,
-  SOFTAP_BLE_RECONNECT_DELAY_MS,
-  WIFI_CONNECT_TIMEOUT_MS,
+  WIFI_TO_BLE_RECONNECT_DELAY_MS,
 } from '@/constants/ble';
 import * as ble from '@/services/ble';
-import { fetchStatus, postSleep, postBluetooth } from '@/services/http';
-import * as networkBinding from '@/services/network-binding';
+import { fetchHealth, fetchStatus, postSleep, postBluetooth } from '@/services/http';
 import {
   switchToBluetooth,
   switchToOff,
-  switchToWifiDirect,
+  switchToWifiHotspot,
   switchToWifiNetwork,
 } from '@/services/transport-switch';
+import { startHotspot, stopHotspot } from '@/services/hotspot';
 import { connectionSwitchFailedUpdate } from '@/utils/wifi-provisioning';
 import type { Device } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 
-type ProvisioningHandlers = {
+const mockSubRemove = jest.fn();
+
+let mockProvisioningHandlers: {
   onNetworks: (list: string[]) => void;
   onReady: (ip: string) => void;
   onFailed: () => void;
-};
-
-const mockSubRemove = jest.fn();
-let mockProvisioningHandlers: ProvisioningHandlers | null = null;
+} | null = null;
 
 jest.mock('@/services/ble', () => ({
   __esModule: true,
-  startAccessPoint: jest.fn(async () => undefined),
   switchTransport: jest.fn(async () => undefined),
   writeSleep: jest.fn(async () => undefined),
-  subscribeWifiProvisioning: jest.fn((_deviceId: string, handlers: ProvisioningHandlers) => {
+  startHotspot: jest.fn(async () => undefined),
+  subscribeWifiProvisioning: jest.fn((_deviceId: string, handlers) => {
     mockProvisioningHandlers = handlers;
     return { ready: Promise.resolve(), remove: mockSubRemove };
   }),
 }));
 
+jest.mock('@/services/hotspot', () => ({
+  __esModule: true,
+  startHotspot: jest.fn(),
+  stopHotspot: jest.fn(async () => undefined),
+}));
+
 jest.mock('@/services/http', () => ({
   __esModule: true,
+  fetchHealth: jest.fn(),
   fetchStatus: jest.fn(),
   postBluetooth: jest.fn(),
   postSleep: jest.fn(),
-}));
-
-jest.mock('@/services/network-binding', () => ({
-  __esModule: true,
-  isLocalNetworkJoinSupported: jest.fn(() => true),
 }));
 
 // `connectDevice` transitively imports the native BLE stack; mocked wholesale
@@ -57,13 +57,15 @@ jest.mock('@/utils/connect-device', () => ({
 }));
 
 const bleMock = ble as unknown as {
-  startAccessPoint: jest.Mock;
   switchTransport: jest.Mock;
+  startHotspot: jest.Mock;
   subscribeWifiProvisioning: jest.Mock;
 };
+const startHotspotMock = startHotspot as unknown as jest.Mock;
+const stopHotspotMock = stopHotspot as unknown as jest.Mock;
 const statusMock = fetchStatus as unknown as jest.Mock;
+const healthMock = fetchHealth as unknown as jest.Mock;
 const postBluetoothMock = postBluetooth as unknown as jest.Mock;
-const joinSupportedMock = networkBinding.isLocalNetworkJoinSupported as unknown as jest.Mock;
 const connectDeviceMock = connectDevice as unknown as jest.Mock;
 
 const STA_STATUS = {
@@ -76,15 +78,9 @@ const STA_STATUS = {
 
 // Every attempt opens on the write step; `step` is what the connection modal's
 // progress list reads, so which row a failure lands on is asserted too.
-const SWITCHING_DIRECT = {
-  connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'requesting' },
-};
 const SWITCHING_NETWORK = {
   connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'requesting' },
 };
-const failedDirect = (step: string) => ({
-  connectionSwitch: { target: 'wifi_direct', state: 'failed', step },
-});
 const failedNetwork = (step: string) => ({
   connectionSwitch: { target: 'wifi_network', state: 'failed', step },
 });
@@ -99,8 +95,8 @@ function makeLowDevice(overrides: Partial<Device> = {}): Device {
 function makeHighDevice(overrides: Partial<Device> = {}): Device {
   return makeDevice({
     connectionMode: 'wifi_network',
-    currentTransport: 'wifi_ap',
-    ip: '192.168.4.1',
+    currentTransport: 'wifi_sta',
+    ip: '192.168.1.50',
     wifiState: 'connected',
     btState: 'disconnected',
     ...overrides,
@@ -117,8 +113,13 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.useFakeTimers();
   mockProvisioningHandlers = null;
-  joinSupportedMock.mockReturnValue(true);
   statusMock.mockResolvedValue(STA_STATUS);
+  healthMock.mockResolvedValue(true);
+  startHotspotMock.mockResolvedValue({
+    kind: 'started',
+    ssid: 'AndroidShare_1234',
+    passphrase: 'hunter2hunter2',
+  });
   postBluetoothMock.mockResolvedValue({ kind: 'switching', transport: 'ble' });
   connectDeviceMock.mockResolvedValue(undefined);
 });
@@ -127,111 +128,173 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-describe('the two Wi-Fi entry points — guards and routing', () => {
-  it.each([
-    ['switchToWifiDirect', switchToWifiDirect, SWITCHING_DIRECT, failedDirect],
-    ['switchToWifiNetwork', switchToWifiNetwork, SWITCHING_NETWORK, failedNetwork],
-  ] as const)(
-    '%s marks switching, then fails closed without a live BLE link',
-    async (_name, run, switching, failed) => {
-      const updateDevice = jest.fn();
-
-      await run(makeLowDevice({ btState: 'disconnected' }), { updateDevice });
-
-      // Both entry points (START_AP / SWITCH:wifi) are BLE writes — nothing to
-      // switch with. The picker's canEdit gate should prevent this; fail closed.
-      expect(updateDevice).toHaveBeenNthCalledWith(1, 'device-1', switching);
-      expect(updateDevice).toHaveBeenNthCalledWith(2, 'device-1', failed('requesting'));
-      expect(bleMock.startAccessPoint).not.toHaveBeenCalled();
-      expect(bleMock.switchTransport).not.toHaveBeenCalled();
-    },
-  );
-
-  it('each entry point takes its own route — no platform sniffing left', async () => {
-    // This used to be one function choosing between the two on
-    // `isLocalNetworkJoinSupported()`. The mode IS the choice now, so the
-    // predicate must not influence which route runs: the picker decides whether
-    // to OFFER the hotspot mode, and nothing re-decides here.
-    joinSupportedMock.mockReturnValue(false);
+describe('the Wi-Fi entry point — guards and routing', () => {
+  it('marks switching, then fails closed without a live BLE link', async () => {
     const updateDevice = jest.fn();
 
-    await switchToWifiNetwork(makeLowDevice(), { updateDevice });
+    await switchToWifiNetwork(makeLowDevice({ btState: 'disconnected' }), { updateDevice });
 
-    // Neither wire call belongs to this route any more — see below.
-    expect(bleMock.startAccessPoint).not.toHaveBeenCalled();
+    // The entry point is a BLE write — nothing to switch with. The picker's
+    // canEdit gate should prevent this; fail closed.
+    expect(updateDevice).toHaveBeenNthCalledWith(1, 'device-1', SWITCHING_NETWORK);
+    expect(updateDevice).toHaveBeenNthCalledWith(2, 'device-1', failedNetwork('requesting'));
     expect(bleMock.switchTransport).not.toHaveBeenCalled();
   });
 });
 
-describe('switchToWifiDirect — device hotspot', () => {
-  // Wrapped in an object: an async function RETURNING a promise would have
-  // that promise adopted by the caller's `await`, i.e. the test would block on
-  // the whole switch before it ever got to fire a provisioning event.
-  async function startHotspotSwitch(updateDevice: jest.Mock): Promise<{ promise: Promise<void> }> {
-    const promise = switchToWifiDirect(makeLowDevice(), { updateDevice });
-    await flush(); // subscribe → ready → START_AP write
+describe('switchToWifiHotspot — the phone hosts the network', () => {
+  // Wrapped in an object: an async function RETURNING a promise would have that
+  // promise adopted by the caller's `await`, i.e. the test would block on the
+  // whole switch before it ever got to fire a provisioning event.
+  async function start(updateDevice: jest.Mock): Promise<{ promise: Promise<void> }> {
+    const promise = switchToWifiHotspot(makeLowDevice(), { updateDevice });
+    await flush(); // startHotspot → subscribe → ready → HOTSPOT: write
     return { promise };
   }
 
-  it('subscribes before writing START_AP and hands off to useSoftApJoin on WIFI_READY', async () => {
+  it('raises the hotspot, then forwards ITS generated credentials over BLE', async () => {
     const updateDevice = jest.fn();
-    const { promise } = await startHotspotSwitch(updateDevice);
+    const { promise } = await start(updateDevice);
 
-    // Subscribe-then-write (the documented CCCD race), then the AP request.
+    // The whole point of the inversion: the app creates the network and tells
+    // the device how to join it, rather than joining one the device raised.
+    expect(startHotspotMock).toHaveBeenCalled();
+    // Subscribe-then-write is the documented CCCD race.
     expect(bleMock.subscribeWifiProvisioning).toHaveBeenCalledWith('device-1', expect.any(Object));
-    expect(bleMock.startAccessPoint).toHaveBeenCalledWith('device-1');
+    expect(bleMock.startHotspot).toHaveBeenCalledWith(
+      'device-1',
+      'AndroidShare_1234',
+      'hunter2hunter2',
+    );
 
-    mockProvisioningHandlers?.onReady('192.168.4.1');
+    mockProvisioningHandlers?.onReady('192.168.43.7');
     await promise;
 
-    // `ip` + `wifi_ap` arm the always-mounted useSoftApJoin, which OWNS the
-    // resolution (connectionMode flips only on proven health) — so no
-    // connectionModeWifiUpdate here, and the switch stays 'switching'.
-    expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      ip: '192.168.4.1',
-      connected: true,
-      wifiState: 'connected',
-      currentTransport: 'wifi_ap',
-      // The step moves in the SAME patch as the hand-off, so the modal's list
-      // does not stall on `bringUp` until useSoftApJoin's first write.
-      connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'joining' },
-    });
-    expect(updateDevice).not.toHaveBeenCalledWith(
+    // The device's own DHCP address, learned over BLE before the firmware tears
+    // BLE down — the same way the household-network path learns it.
+    expect(updateDevice).toHaveBeenCalledWith(
       'device-1',
-      expect.objectContaining({ connectionMode: 'wifi_network' }),
+      expect.objectContaining({
+        ip: '192.168.43.7',
+        currentTransport: 'wifi_hotspot',
+        ssid: 'AndroidShare_1234',
+      }),
+    );
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'device-1',
+      expect.objectContaining({ connectionMode: 'wifi_hotspot' }),
     );
     expect(mockSubRemove).toHaveBeenCalled();
   });
 
-  it('marks the switch failed on WIFI_FAILED', async () => {
+  it('never writes to BLE when the hotspot could not be raised', async () => {
     const updateDevice = jest.fn();
-    const { promise } = await startHotspotSwitch(updateDevice);
+    startHotspotMock.mockResolvedValue({ kind: 'wifi-off' });
+
+    await switchToWifiHotspot(makeLowDevice(), { updateDevice });
+
+    expect(bleMock.startHotspot).not.toHaveBeenCalled();
+    expect(updateDevice).toHaveBeenLastCalledWith('device-1', {
+      connectionSwitch: {
+        target: 'wifi_hotspot',
+        state: 'failed',
+        step: 'requesting',
+        // Carried through so the modal can name the remedy ("turn Wi-Fi on")
+        // instead of a generic "could not switch connection mode".
+        reason: 'wifi-off',
+      },
+    });
+  });
+
+  it('carries the permission refusal reason to the modal', async () => {
+    const updateDevice = jest.fn();
+    startHotspotMock.mockResolvedValue({ kind: 'permission' });
+
+    await switchToWifiHotspot(makeLowDevice(), { updateDevice });
+
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'device-1',
+      expect.objectContaining({
+        connectionSwitch: expect.objectContaining({ state: 'failed', reason: 'permission' }),
+      }),
+    );
+  });
+
+  it('hands over to the pick-a-network flow when the user already has a hotspot up', async () => {
+    // NOT a failure, and deliberately not "turn yours off first": the network
+    // already running shares real internet, Android permits only one at a time,
+    // and no public API could turn it back on for them afterwards. The camera
+    // scans and the user picks theirs — the same list-and-password path the
+    // household network walks, with the MODE unchanged so it is still recorded
+    // (and iconified) as a phone hotspot.
+    const updateDevice = jest.fn();
+    startHotspotMock.mockResolvedValue({ kind: 'tethering-active' });
+
+    await switchToWifiHotspot(makeLowDevice(), { updateDevice });
+
+    expect(updateDevice).toHaveBeenLastCalledWith('device-1', {
+      connectionSwitch: {
+        target: 'wifi_hotspot',
+        state: 'switching',
+        step: 'scanning',
+        reason: 'tethering-active',
+      },
+    });
+    // Nothing was written to the device: the user has to name the network first.
+    expect(bleMock.startHotspot).not.toHaveBeenCalled();
+    // And nothing was torn down — their hotspot is not ours to stop.
+    expect(stopHotspotMock).not.toHaveBeenCalled();
+  });
+
+  it('tears the hotspot back down when the device never joins it', async () => {
+    // Otherwise the phone keeps hosting a network nobody is on, for the rest of
+    // the session, draining the battery for no one.
+    const updateDevice = jest.fn();
+    const { promise } = await start(updateDevice);
 
     mockProvisioningHandlers?.onFailed();
     await promise;
 
-    expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedDirect('bringUp'));
-    expect(mockSubRemove).toHaveBeenCalled();
+    expect(stopHotspotMock).toHaveBeenCalled();
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'device-1',
+      connectionSwitchFailedUpdate('wifi_hotspot', 'bringUp'),
+    );
   });
 
-  it('marks the switch failed when no WIFI_READY arrives inside the connect budget', async () => {
+  it('tears the hotspot down when the device joins but the app cannot reach it', async () => {
+    // THE risk this mode carries: with the phone hosting, there is no `Network`
+    // to bind the process to, so an unbound socket may leave over cellular
+    // instead of finding the device on the tether subnet. A device that
+    // associated but does not answer /health is exactly that symptom.
     const updateDevice = jest.fn();
-    const { promise } = await startHotspotSwitch(updateDevice);
+    healthMock.mockResolvedValue(false);
+    const { promise } = await start(updateDevice);
 
-    await jest.advanceTimersByTimeAsync(WIFI_CONNECT_TIMEOUT_MS);
+    mockProvisioningHandlers?.onReady('192.168.43.7');
     await promise;
 
-    expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedDirect('bringUp'));
+    expect(stopHotspotMock).toHaveBeenCalled();
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'device-1',
+      connectionSwitchFailedUpdate('wifi_hotspot', 'verifying'),
+    );
+    expect(updateDevice).not.toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ connectionMode: 'wifi_hotspot' }),
+    );
   });
 
-  it('marks the switch failed when the START_AP write itself rejects', async () => {
-    bleMock.startAccessPoint.mockRejectedValue(new Error('gatt write failed'));
+  it('fails closed without a live BLE link, and never raises a hotspot', async () => {
     const updateDevice = jest.fn();
 
-    const { promise } = await startHotspotSwitch(updateDevice);
-    await promise;
+    await switchToWifiHotspot(makeLowDevice({ btState: 'disconnected' }), { updateDevice });
 
-    expect(updateDevice).toHaveBeenLastCalledWith('device-1', failedDirect('bringUp'));
+    expect(startHotspotMock).not.toHaveBeenCalled();
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'device-1',
+      connectionSwitchFailedUpdate('wifi_hotspot', 'requesting'),
+    );
   });
 });
 
@@ -295,7 +358,7 @@ describe('switchToBluetooth', () => {
   ): Promise<void> {
     const promise = switchToBluetooth(device, { updateDevice });
     for (let i = 0; i < reconnectRounds; i++) {
-      await jest.advanceTimersByTimeAsync(SOFTAP_BLE_RECONNECT_DELAY_MS);
+      await jest.advanceTimersByTimeAsync(WIFI_TO_BLE_RECONNECT_DELAY_MS);
       await flush();
     }
     await promise;
@@ -309,7 +372,7 @@ describe('switchToBluetooth', () => {
     expect(updateDevice).toHaveBeenNthCalledWith(1, 'device-1', {
       connectionSwitch: { target: 'bluetooth', state: 'switching', step: 'requesting' },
     });
-    expect(postBluetoothMock).toHaveBeenCalledWith('http://192.168.4.1');
+    expect(postBluetoothMock).toHaveBeenCalledWith('http://192.168.1.50');
     // The reconnect is forced onto BLE (even though the live Device still says
     // 'wifi') with the U8 boot probe off — the old HTTP surface must not be
     // adopted as Wi-Fi mid-switch.
@@ -317,7 +380,7 @@ describe('switchToBluetooth', () => {
       expect.objectContaining({ id: 'device-1' }),
       expect.objectContaining({ updateDevice, via: 'ble', skipBootProbe: true }),
     );
-    // Pair success: back on BLE IS Bluetooth — softApLostUpdate + cleared switch.
+    // Pair success: back on BLE IS Bluetooth — wifiLostUpdate + cleared switch.
     expect(updateDevice).toHaveBeenLastCalledWith('device-1', {
       ip: undefined,
       wifiState: 'disconnected',
@@ -450,7 +513,7 @@ describe('switchToOff — deep sleep over whichever radio is live', () => {
 
     await switchToOff(makeHighDevice(), { updateDevice });
 
-    expect(sleepMock).toHaveBeenCalledWith('http://192.168.4.1');
+    expect(sleepMock).toHaveBeenCalledWith('http://192.168.1.50');
     expect(writeSleepMock).not.toHaveBeenCalled();
     // No GOING_TO_SLEEP arrives on this path — BLE is down by construction —
     // so the Wi-Fi paint has to be cleared right here.

@@ -13,10 +13,6 @@ import {
  * Rejoin network: `POST /capture` with the id in the response body, then the
  * preview `<img>` fetching `GET /photos/<id>` over the same surface.
  *
- * SoftAP capture stays hardware territory (`wifi-ap-photo.yaml` on Android) —
- * `isLocalNetworkJoinSupported()` is false in a browser, so Direct connection
- * is unreachable here by construction.
- *
  * The `<img>` load does NOT go through the in-page `window.fetch` patch the
  * stub installs, so this spec serves `GET /photos/<id>` with `page.route()` —
  * a real (tiny) JPEG, because react-native-web only fires `onLoad` for bytes

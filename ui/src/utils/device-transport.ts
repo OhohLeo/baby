@@ -2,7 +2,7 @@ import type { DeviceTransport } from '@/types/device';
 
 /** True for the transport kinds where the device is actually on Wi-Fi. */
 export function isWifiTransport(kind: string): boolean {
-  return kind === 'wifi_sta' || kind === 'wifi_ap' || kind === 'wifi_hotspot';
+  return kind === 'wifi_sta' || kind === 'wifi_hotspot';
 }
 
 /**
@@ -20,7 +20,6 @@ export function applyDeviceTransport(kind: string): Partial<{
 }> | null {
   switch (kind) {
     case 'wifi_sta':
-    case 'wifi_ap':
     case 'wifi_hotspot':
       return { currentTransport: kind };
     case 'ble':

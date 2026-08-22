@@ -58,7 +58,7 @@ export type ProvisioningStubOptions = {
  *
  * Commands handled: STATUS → `TRANSPORT:<state>`, SCAN_WIFI →
  * `NETWORKS:`, `CONNECT:` → `CONNECTED:STA` + `WIFI_READY:<ip>` (or
- * `WIFI_FAILED` when `failConnect`), START_AP, PING, `SLEEP` →
+ * `WIFI_FAILED` when `failConnect`), PING, `SLEEP` →
  * `GOING_TO_SLEEP`, `CAPTURE` → `PHOTO:<id>`, and `SWITCH:<kind>` → the
  * transport-switch ack sequence. (GET_PREF/SET_PREF are gone from the
  * contract with the provisioning_strategy preference — the stub no longer
@@ -127,7 +127,7 @@ export async function installProvisioningBluetoothStub(
       // `sleeping` is terminal: once the device has gone down nothing answers
       // on either surface, which is exactly what the app has to cope with.
       const state = {
-        transport: 'idle' as 'idle' | 'ble' | 'wifi_sta' | 'wifi_ap' | 'sleeping',
+        transport: 'idle' as 'idle' | 'ble' | 'wifi_sta' | 'wifi_hotspot' | 'sleeping',
         // Coexistence window: `POST /bluetooth` was accepted, the Wi-Fi
         // transport is KEPT (HTTP keeps answering) and the device advertises
         // BLE beside it. The app's Status subscribe on the new link is what
@@ -211,13 +211,13 @@ export async function installProvisioningBluetoothStub(
                     emit('CONNECTED:STA');
                     emit('WIFI_READY:' + STA_IP);
                   }
-                } else if (cmd === 'START_AP') {
-                  // Moves the SHARED transport, like the real bring-up does —
-                  // without this the hotspot mode was unexpressible even though
-                  // the tokens were emitted.
-                  state.transport = 'wifi_ap';
-                  emit('CONNECTED:AP');
-                  emit('WIFI_READY:192.168.4.1');
+                } else if (cmd.startsWith('HOTSPOT:')) {
+                  // The phone-hosted route. Unreachable from the web app (a
+                  // browser cannot create a hotspot), but modelled so the stub
+                  // matches the GATT contract rather than a subset of it.
+                  state.transport = 'wifi_hotspot';
+                  emit('CONNECTED:HOTSPOT');
+                  emit('WIFI_READY:' + STA_IP);
                 } else if (cmd === 'SLEEP') {
                   // Device announces, then the link is gone. The app's session
                   // hook turns this into the sleeping presentation.
@@ -354,8 +354,7 @@ export async function installProvisioningBluetoothStub(
         // Under `exclusiveHttp` the surface exists only while Wi-Fi is the
         // active transport; a request outside that window must fail like there
         // is no route, because there isn't one.
-        const httpUp =
-          !exclusiveHttp || state.transport === 'wifi_sta' || state.transport === 'wifi_ap';
+        const httpUp = !exclusiveHttp || state.transport === 'wifi_sta';
 
         if (url.includes('/sleep') && init?.method === 'POST') {
           // HTTP parity for the BLE SLEEP opcode: what makes "no connection"

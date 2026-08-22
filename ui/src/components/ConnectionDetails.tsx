@@ -1,7 +1,6 @@
 import React from 'react';
 import { StyleSheet } from 'react-native';
 import type { Device } from '@/types/device';
-import { SOFTAP_SSID } from '@/constants/ble';
 import { useLocale } from '@/contexts/LocaleContext';
 import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import InfoRow from './InfoRow';
@@ -26,9 +25,9 @@ const ConnectionDetails: React.FC<ConnectionDetailsProps> = ({ device }) => {
   const onWifi = isWifiMode(connectionModeOf(device));
 
   if (onWifi) {
-    // The device hotspot's SSID is a fixed constant shared with the firmware,
-    // so it needs no round trip; a station network is whatever we joined.
-    const ssid = device.currentTransport === 'wifi_ap' ? SOFTAP_SSID : device.ssid;
+    // Whatever network the device joined — the app either put it there (the
+    // manual Wi-Fi form) or read it back from `GET /status`.
+    const ssid = device.ssid;
     return (
       <M3Card style={styles.card}>
         {ssid ? <InfoRow icon="router" label={translate('wifi.network')} value={ssid} /> : null}

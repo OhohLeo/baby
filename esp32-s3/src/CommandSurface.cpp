@@ -43,10 +43,10 @@ void noteBleActivity() {
 // liveness so an actively-used device is not deep-slept while BLE is quiet.
 void noteHttpActivity() {
     power::noteActivity();
-    // A phone pulling photos over the SoftAP has no BLE link at all
+    // A phone pulling photos over Wi-Fi has no BLE link at all
     // (exclusivity invariant), so HTTP traffic is the only thing that can
     // prove the AP is still wanted. No-ops unless the current mode is AP.
-    wifiManager::noteApActivity();
+    wifiManager::noteWifiActivity();
 }
 
 // Injected into GET /photos/{id}: lift any residual modem sleep before the
@@ -81,7 +81,7 @@ void handleBleCommand(const String& command) {
         case bleCommandParser::CommandType::CONNECT:
             LOG_INFO(TAG_BLE, "CONNECT command: %s", cmd.ssid.c_str());
             // Empty SSID ⇒ malformed: reject BEFORE touching the radio per
-            // gatt-profile.yaml lines 43-49 / feature.md §6. Catches
+            // gatt-profile.yaml's CONNECT: parsing rules / feature.md §6. Catches
             // `CONNECT:`, `CONNECT::pw` (parser guard leaves ssid empty), and
             // any other malformed payload.
             if (cmd.ssid.length() == 0) {
@@ -89,13 +89,6 @@ void handleBleCommand(const String& command) {
                 break;
             }
             if (!transport::queueConnect(cmd.ssid, cmd.password)) {
-                bleConnectivity::notifyWifiFailed();
-            }
-            break;
-
-        case bleCommandParser::CommandType::START_AP:
-            LOG_INFO(TAG_BLE, "START_AP command");
-            if (!transport::queueStartAp()) {
                 bleConnectivity::notifyWifiFailed();
             }
             break;
@@ -264,11 +257,9 @@ httpServer::TransportSwitchOutcome handleTransportSwitchRequest(const String& ki
     }
 
     if (wantBle) {
-        // One path for every origin (STA, hotspot, SoftAP with or without a
+        // One path for every origin (STA or hotspot, with or without a
         // central): BLE comes up beside the kept Wi-Fi and the switch completes
-        // on the app's subscribe — or times out leaving Wi-Fi untouched. The
-        // old AP-without-central shortcut existed only because the switch used
-        // to drop the AP first and a timeout then had to re-raise it.
+        // on the app's subscribe — or times out leaving Wi-Fi untouched.
         transport::beginBleSwitch();
         return httpServer::TransportSwitchOutcome::Switching;
     }
@@ -304,7 +295,7 @@ void startBleStack() {
  * NOT make this check; widening it is out of scope here, and USB_MSC=1 is not a
  * default build.
  *
- * Nothing else is refused. In particular a live SoftAP does NOT block this: the
+ * Nothing else is refused. In particular a live Wi-Fi surface does NOT block this: the
  * idle-sleep suppression exists so a phone pulling photos is not cut off
  * mid-transfer, but this request arrives over that very AP and is the user
  * asking for exactly this. The deferred-shutdown switch in loop() runs before

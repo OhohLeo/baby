@@ -281,7 +281,7 @@ void init() {
     // sleep when both WiFi and Bluetooth are enabled": if any Wi-Fi radio is
     // still up when BLE comes (back) to life, modem sleep must be re-enabled
     // BEFORE NimBLE init. Today's callers tear Wi-Fi down first
-    // (shutdownSoftApSurface → stopSoftAp → init), but
+    // (shutdownWifiSurface → disconnect → init), but
     // wifiManager::disablePowerSave() runs under the exclusivity invariant and
     // any future path that re-raises BLE beside a live radio would otherwise
     // hard-abort the firmware.
@@ -529,7 +529,7 @@ void notifyWifiReady(const String& ip) {
 
 void notifyNetworks(const String& csv) {
     // An empty `csv` produces the literal `"NETWORKS:"` (zero-networks
-    // sentinel per gatt-profile.yaml lines 87-88 / feature.md §2) — no
+    // sentinel per gatt-profile.yaml's NETWORKS:<csv> empty-tail rule) — no
     // special-case branch needed; the concatenation already yields it.
     notifyStatus(String(cfg::BLE_PAYLOAD_NETWORKS) + ":" + csv);
 }

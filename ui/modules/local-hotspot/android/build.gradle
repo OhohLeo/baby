@@ -1,5 +1,5 @@
 // Local (in-app) Expo module — see the header of
-// src/main/java/expo/modules/localnetwork/LocalNetworkModule.kt for why it exists.
+// src/main/java/expo/modules/localhotspot/LocalHotspotModule.kt for why it exists.
 //
 // `expo-module-gradle-plugin` is contributed by expo-modules-core through
 // autolinking (`expo-modules-core/expo-module.config.json` → gradlePlugins), so
@@ -11,7 +11,7 @@ plugins {
   id 'expo-module-gradle-plugin'
 }
 
-group = 'expo.modules.localnetwork'
+group = 'expo.modules.localhotspot'
 version = '0.1.0'
 
 // This module lives in the app repo and is never published to a Maven repo, so
@@ -21,7 +21,7 @@ expoModule {
 }
 
 android {
-  namespace 'expo.modules.localnetwork'
+  namespace 'expo.modules.localhotspot'
   defaultConfig {
     versionCode 1
     versionName '0.1.0'

@@ -57,7 +57,7 @@ const fr: TranslationDictionary = {
     connectionMode: 'Mode de connexion',
     modeOff: 'Aucune connexion',
     modeBluetooth: 'Bluetooth',
-    modeWifiDirect: 'Connexion directe',
+    modeWifiHotspot: 'Partage de connexion',
     modeWifiNetwork: 'Rejoindre le réseau',
     modeSwitchingOff: 'Mise en veille de la caméra…',
     modeSwitchingBluetooth: 'Passage en Bluetooth…',
@@ -68,13 +68,15 @@ const fr: TranslationDictionary = {
     modeBluetoothWebUnavailable:
       'Le retour au Bluetooth n’est pas disponible dans l’application web. Ouvrez l’application mobile pour repasser la caméra en Bluetooth.',
     modeWifiSwapHint:
-      'Pour utiliser l’autre option Wi-Fi, passez d’abord en Bluetooth — la caméra n’accepte un changement de Wi-Fi qu’en Bluetooth.',
-    modeWifiDirectUnavailable:
-      'La connexion directe est indisponible ici — cette application ne peut pas rejoindre elle-même le Wi-Fi de la caméra. Utilisez Rejoindre le réseau.',
-    hotspotFailedTitle: 'Échec du point d’accès de l’appareil',
-    hotspotFailedBody:
-      'L’application n’a pas pu joindre l’appareil via son point d’accès. Réessayez le point d’accès, ou passez par votre Wi-Fi domestique.',
-    retryHotspot: 'Réessayer le point d’accès',
+      'Pour utiliser l’autre option Wi-Fi, repassez d’abord en Bluetooth — la caméra n’accepte un changement de Wi-Fi que par Bluetooth.',
+    modeWifiHotspotUnavailable:
+      'Le partage de connexion n’est pas disponible ici — cette application ne peut pas créer de réseau Wi-Fi sur cet appareil. Utilisez plutôt Rejoindre le réseau.',
+    hotspotFailedPermission:
+      'L’application a besoin de l’autorisation « appareils à proximité » pour créer un point d’accès Wi-Fi pour la caméra.',
+    hotspotFailedWifiOff:
+      'Activez le Wi-Fi — le téléphone en a besoin pour héberger un point d’accès, même hors ligne.',
+    hotspotUseExisting:
+      'Le partage de connexion de votre téléphone est déjà actif : la caméra rejoindra celui-ci. Sélectionnez-le dans la liste et saisissez son mot de passe.',
     useHomeWifi: 'Utiliser le Wi-Fi domestique',
   },
   ble: {
@@ -112,21 +114,6 @@ const fr: TranslationDictionary = {
     noNetworks: 'Aucun réseau trouvé',
     connecting: 'Connexion…',
     failed: 'Échec de la connexion Wi-Fi',
-    startingHotspot: 'Démarrage du point d’accès…',
-    useHotspot: 'Utiliser le point d’accès',
-    joiningHotspot: 'Connexion au point d’accès de l’appareil…',
-    rejoiningHotspot: 'Reconnexion au point d’accès de l’appareil…',
-    joinAutomatically: 'Connecter automatiquement',
-    joinDeclinedHint:
-      'L’application n’a pas pu rejoindre automatiquement le point d’accès. Rejoignez-le depuis vos réglages Wi-Fi, ou réessayez.',
-    joinPermissionHint:
-      'Autorisez l’accès aux appareils Wi-Fi à proximité pour que l’application rejoigne le point d’accès à votre place.',
-    joinWifiOffHint:
-      'Activez le Wi-Fi pour que l’application puisse rejoindre le point d’accès de l’appareil.',
-    hotspotInstructions:
-      'Rejoignez le point d’accès de l’appareil sur votre téléphone, puis revenez ici. SSID et mot de passe ci-dessous.',
-    hotspotReachabilityHint:
-      'L’adresse IP (192.168.4.1) n’est joignable qu’après avoir rejoint le hotspot baby — un ping depuis un autre réseau échouera.',
   },
   devicesSheet: {
     title: 'Appareils',
@@ -161,8 +148,6 @@ const fr: TranslationDictionary = {
     bringUpWifiSub: 'Le Bluetooth s’éteint pendant que le Wi-Fi démarre',
     bringUpBluetooth: 'Redémarrage du Bluetooth sur l’appareil',
     bringUpBluetoothSub: 'Attente du retour de l’appareil en diffusion',
-    joining: 'Connexion au point d’accès',
-    joiningSub: 'Raccordement du téléphone au réseau de l’appareil',
     verifyingWifi: 'Vérification de la connexion',
     verifyingWifiSub: 'Confirmation que l’appareil répond en Wi-Fi',
     verifyingBluetooth: 'Reconnexion en Bluetooth',
@@ -214,7 +199,6 @@ const fr: TranslationDictionary = {
     empty: "Pas encore de photo. Capturez-en une pour l'afficher ici.",
     waitingForWifi: 'En attente de la connexion Wi-Fi…',
     needsBle: 'Connectez-vous en Bluetooth pour capturer.',
-    hotspotJoinTitle: 'L’aperçu photo nécessite le point d’accès de l’appareil',
     previewLabel: 'Dernière photo de {{name}}',
     notification: 'Nouvelle photo sur {{name}} (#{{id}})',
   },

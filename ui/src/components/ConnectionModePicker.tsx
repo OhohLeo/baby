@@ -8,11 +8,11 @@ import { mapIcon } from '@/constants/icons';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
-import { isLocalNetworkJoinSupported } from '@/services/network-binding';
+import { isHotspotSupported } from '@/services/hotspot';
 import {
   switchToBluetooth,
   switchToOff,
-  switchToWifiDirect,
+  switchToWifiHotspot,
   switchToWifiNetwork,
 } from '@/services/transport-switch';
 import { connectionModeOf, isDeviceReachable, isWifiMode } from '@/utils/device-helpers';
@@ -30,7 +30,7 @@ type UpdateDevice = ReturnType<typeof useDevicesPanel>['updateDevice'];
 const DISPATCH: Record<ConnectionMode, (device: Device, updateDevice: UpdateDevice) => void> = {
   off: (device, updateDevice) => void switchToOff(device, { updateDevice }),
   bluetooth: (device, updateDevice) => void switchToBluetooth(device, { updateDevice }),
-  wifi_direct: (device, updateDevice) => void switchToWifiDirect(device, { updateDevice }),
+  wifi_hotspot: (device, updateDevice) => void switchToWifiHotspot(device, { updateDevice }),
   wifi_network: (device, updateDevice) => void switchToWifiNetwork(device, { updateDevice }),
 };
 
@@ -45,11 +45,11 @@ const DISPATCH: Record<ConnectionMode, (device: Device, updateDevice: UpdateDevi
  */
 const MODE_LABEL: Record<
   ConnectionMode,
-  'modeOff' | 'modeBluetooth' | 'modeWifiDirect' | 'modeWifiNetwork'
+  'modeOff' | 'modeBluetooth' | 'modeWifiHotspot' | 'modeWifiNetwork'
 > = {
   off: 'modeOff',
   bluetooth: 'modeBluetooth',
-  wifi_direct: 'modeWifiDirect',
+  wifi_hotspot: 'modeWifiHotspot',
   wifi_network: 'modeWifiNetwork',
 };
 
@@ -65,9 +65,9 @@ const MODE_LABEL: Record<
 const MODE_ICON: Record<ConnectionMode, IconSource> = {
   off: mapIcon('sleep'),
   bluetooth: mapIcon('bluetooth'),
-  // The phone joins the camera's own hotspot — the network IS the camera.
-  wifi_direct: ({ size, color }) => (
-    <ConnectionFlowIcon from="wifi" to="photo_camera" size={size} color={color} />
+  // The camera joins the hotspot THIS PHONE hosts — the network IS the phone.
+  wifi_hotspot: ({ size, color }) => (
+    <ConnectionFlowIcon from="photo_camera" to="smartphone" size={size} color={color} />
   ),
   // The camera joins the household network and is reachable through it.
   wifi_network: ({ size, color }) => (
@@ -77,12 +77,12 @@ const MODE_ICON: Record<ConnectionMode, IconSource> = {
 
 /**
  * Exclusive connection mode control. Pure render + dispatch: no connection =
- * deep sleep, Bluetooth = BLE-only, either Wi-Fi mode = HTTP-only, and the
- * switch itself is orchestrated by `services/transport-switch.ts`.
+ * deep sleep, Bluetooth = BLE-only, Wi-Fi = HTTP-only, and the switch itself
+ * is orchestrated by `services/transport-switch.ts`.
  *
  * Deliberately owns NO progress or failure UI. Everything about establishing
- * the connection — the step list, errors, the hotspot choices and the manual
- * Wi-Fi form — lives in `ConnectionModal`, which opens off the same
+ * the connection — the step list, errors and the manual Wi-Fi form — lives in
+ * `ConnectionModal`, which opens off the same
  * `device.connectionSwitch` marker this dispatch creates. Settings previously
  * narrated a switch in three places at once (this component's spinner row, the
  * device card's blinking glyph, and a separate "Set up Wi-Fi" section); now it
@@ -92,16 +92,13 @@ const MODE_ICON: Record<ConnectionMode, IconSource> = {
  * rather than disabled — a disabled control reads as "not yet", and these are
  * not reachable from here at all:
  *
- *  - **The other Wi-Fi mode, while on Wi-Fi.** Both Wi-Fi modes are entered by
- *    a BLE write (`START_AP` / `SWITCH:wifi`), and the exclusivity invariant
- *    means BLE is torn down while either is up. There is no channel left to ask
- *    with, so the route between them genuinely passes through Bluetooth — which
- *    the hint below says out loud, because an option that silently vanishes
- *    reads as a bug.
- *  - **Direct connection, where the app cannot join a hotspot itself** (web,
- *    iOS, Android < API 29). This predicate used to sit inside the switch
- *    orchestration, silently picking the route for the user; it is now the
- *    user's choice, and unavailability is stated instead of worked around.
+ *  - **The other Wi-Fi mode, while on Wi-Fi.** Both are entered by a BLE write,
+ *    and the exclusivity invariant means BLE is torn down while either is up.
+ *    There is no channel left to ask with, so the route between them genuinely
+ *    passes through Bluetooth — which the hint below says out loud, because an
+ *    option that silently vanishes reads as a bug.
+ *  - **Phone hotspot, where this phone cannot create one** (web, iOS,
+ *    Android < API 26). Stated rather than worked around.
  *
  * Beyond that: every segment is disabled mid-switch (re-entrancy guard —
  * mirrors the firmware's 409) and when the device is unreachable on every
@@ -124,7 +121,7 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
   const switching = device.connectionSwitch?.state === 'switching';
   const bluetoothLocked = device.transport === 'wifi';
   const canEdit = isDeviceReachable(device);
-  const hotspotCapable = isLocalNetworkJoinSupported();
+  const hotspotCapable = isHotspotSupported();
   const onWifi = isWifiMode(mode);
   // Web only: a Wi-Fi → Bluetooth switch cannot be completed in the browser.
   // Web Bluetooth has no reconnect-by-address (unlike the mobile app's
@@ -150,7 +147,7 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
 
   // A Wi-Fi mode is offered when it is reachable from where the device is now:
   // from Bluetooth, either one; from Wi-Fi, only the one already in use.
-  const showDirect = hotspotCapable && (!onWifi || mode === 'wifi_direct');
+  const showHotspot = hotspotCapable && (!onWifi || mode === 'wifi_hotspot');
   const showNetwork = !onWifi || mode === 'wifi_network';
 
   // The accent is the mode's identity, so it is the same checked or not — the
@@ -176,14 +173,14 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
       disabled: switching || bluetoothLocked || bluetoothFromWifiUnsupported || !canEdit,
       accessibilityLabel: translate('settings.modeBluetooth'),
     },
-    ...(showDirect
+    ...(showHotspot
       ? [
           {
-            value: 'wifi_direct',
-            icon: MODE_ICON.wifi_direct,
+            value: 'wifi_hotspot',
+            icon: MODE_ICON.wifi_hotspot,
             ...accent(t.wifi),
             disabled: switching || !canEdit,
-            accessibilityLabel: translate('settings.modeWifiDirect'),
+            accessibilityLabel: translate('settings.modeWifiHotspot'),
           },
         ]
       : []),
@@ -230,7 +227,7 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
       ) : null}
       {!hotspotCapable ? (
         <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
-          {translate('settings.modeWifiDirectUnavailable')}
+          {translate('settings.modeWifiHotspotUnavailable')}
         </Text>
       ) : null}
     </View>

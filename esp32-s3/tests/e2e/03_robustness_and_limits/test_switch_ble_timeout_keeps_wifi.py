@@ -20,9 +20,9 @@ MIN_MODEM (wifiManager::enableModemSleepForBle). A reboot shows up here as a
 gap in `/status` or a freshly booted device answering the scan after the
 window.
 
-Only the STA origin is host-drivable here (see test_startap_tears_ble.py for
-why the host cannot join the device AP); the SoftAP origin is exercised by
-the Android wifi-ap journey's return leg (`tests.sh`).
+Only the STA origin is host-drivable here; the HOTSPOT origin is exercised by
+the Android hotspot journey's return leg (`tests.sh`), which needs a real
+phone to host the network.
 
 Bench requirements: same as test_sta_join_capture.py (real board, .env
 NETWORK_ID/NETWORK_PASS, host on that LAN). Skips cleanly otherwise.

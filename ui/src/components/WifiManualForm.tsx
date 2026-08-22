@@ -59,6 +59,19 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
   const { t: translate } = useLocale();
   const { updateDevice } = useDevicesPanel();
 
+  // WHICH Wi-Fi mode this run is establishing. Both walk the identical
+  // scan → pick → password → verify path; they differ only in the opcode
+  // written and the mode recorded, because the DEVICE cannot tell the two
+  // apart either — a phone hotspot is just another network to join.
+  //
+  // `wifi_hotspot` reaches this form when the user's own Personal Hotspot is
+  // already running: Android permits one hotspot at a time, so the app cannot
+  // create its own — and should not, because the one already up shares real
+  // internet. Picking it from the scan list is the better outcome, not a
+  // fallback from a failure.
+  const target: 'wifi_hotspot' | 'wifi_network' =
+    device.connectionSwitch?.target === 'wifi_hotspot' ? 'wifi_hotspot' : 'wifi_network';
+
   const [ssids, setSsids] = useState<string[]>([]);
   const [selectedSsid, setSelectedSsid] = useState<string>('');
   const [password, setPassword] = useState<string>('');
@@ -166,10 +179,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
       // failure surface with this form on screen, which is where a retry starts.
       updateDevice(device.id, {
         ...clearedProvisionedState(),
-        ...connectionSwitchFailedUpdate(
-          'wifi_network',
-          submittedRef.current ? 'bringUp' : 'scanning',
-        ),
+        ...connectionSwitchFailedUpdate(target, submittedRef.current ? 'bringUp' : 'scanning'),
       });
       submittedRef.current = false;
       if (notify) {
@@ -211,6 +221,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
       device.id,
       onNotify,
       scanFailedNow,
+      target,
       translate,
       updateDevice,
     ],
@@ -227,9 +238,9 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
     async (ip: string) => {
       clearConnectTimeout();
       updateDevice(device.id, {
-        ...connectedDeviceUpdate(ip, 'sta'),
+        ...connectedDeviceUpdate(ip, target === 'wifi_hotspot' ? 'hotspot' : 'sta'),
         ssid: selectedSsidRef.current || undefined,
-        connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'verifying' },
+        connectionSwitch: { target, state: 'switching', step: 'verifying' },
       });
 
       const retryHooks = httpRetryDeviceHooks(device.id, updateDevice);
@@ -238,7 +249,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
         console.warn('WifiManualForm: GET /health failed after WIFI_READY retries', { ip });
         updateDevice(device.id, {
           ...wifiReachabilityErrorUpdate(),
-          ...connectionSwitchFailedUpdate('wifi_network', 'verifying'),
+          ...connectionSwitchFailedUpdate(target, 'verifying'),
         });
         onNotify({
           kind: 'connection_failed',
@@ -258,7 +269,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
 
       // Proven reachable ⇒ Wi-Fi. Clearing `connectionSwitch` is what resolves the
       // switch and lets the modal run its success hold.
-      updateDevice(device.id, connectionModeWifiUpdate('wifi_network'));
+      updateDevice(device.id, connectionModeWifiUpdate(target));
       onNotify({
         kind: 'connected',
         message: translate('wifi.connectedWithIp', { name: device.short, ip }),
@@ -266,7 +277,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
       failCountRef.current = 0;
       submittedRef.current = false;
     },
-    [clearConnectTimeout, device.id, device.short, onNotify, translate, updateDevice],
+    [clearConnectTimeout, device.id, device.short, onNotify, target, translate, updateDevice],
   );
 
   useEffect(() => {
@@ -288,7 +299,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
           current.connectionSwitch.step === 'scanning'
             ? {
                 connectionSwitch: {
-                  target: 'wifi_network',
+                  target,
                   state: 'switching',
                   step: 'selecting',
                 },
@@ -321,7 +332,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
       clearScanTimeout();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [device.id]);
+  }, [device.id, target]);
 
   const handleConnect = () => {
     if (!selectedSsid || !password) {
@@ -332,11 +343,15 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
     // Past scanning — a still-pending NETWORKS: wait must not fire mid-connect.
     clearScanTimeout();
     updateDevice(device.id, {
-      connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'requesting' },
+      connectionSwitch: { target, state: 'switching', step: 'requesting' },
     });
     clearConnectTimeout();
     timeoutRef.current = setTimeout(() => handleFailed(true), WIFI_CONNECT_TIMEOUT_MS);
-    void ble.connectWifi(device.id, selectedSsid, password).catch(() => handleFailed(true));
+    const write =
+      target === 'wifi_hotspot'
+        ? ble.startHotspot(device.id, selectedSsid, password)
+        : ble.connectWifi(device.id, selectedSsid, password);
+    void write.catch(() => handleFailed(true));
   };
 
   const handleScanRetry = () => {

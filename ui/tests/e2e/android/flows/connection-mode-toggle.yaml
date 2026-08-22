@@ -4,10 +4,8 @@
 # the CORRECT rendering for whichever state the bench is in:
 #   - no device remembered  → the empty-state card copy is visible and the
 #     Connection mode section is absent;
-#   - device remembered     → the Connection mode section renders BOTH segments.
-# Rendering only — no switch is driven here (that is the hardware `wifi-ap`
-# journey's job, which also owns the hard end-to-end assertions after it adds
-# a real device).
+#   - device remembered     → the Connection mode section renders its segments.
+# Rendering only — no switch is driven here.
 #
 # Untagged: runs in the plain `./tests.sh e2e android` suite, no hardware
 # journey required. Selectors are English accessibilityLabels/text from
@@ -42,10 +40,7 @@ appId: com.anonymous.ui
           timeout: 15000
       - assertVisible: 'Connection mode'
       - assertVisible: 'Bluetooth'
-      # From Bluetooth, BOTH Wi-Fi routes are reachable, so both are offered.
-      # (Once on Wi-Fi the other one disappears — a Wi-Fi change is a Bluetooth
-      # request, and Bluetooth is down while Wi-Fi is up.)
-      - assertVisible: 'Direct connection'
+      # From Bluetooth the Wi-Fi route is reachable, so it is offered.
       - assertVisible: 'Rejoin network'
       # Idle Settings: the connection modal is a switch surface only, so it
       # must not be on screen when nothing is switching.

@@ -201,9 +201,16 @@ void setup() {
     // WebServer::begin()/stop() go straight into lwIP; on real hardware the
     // TCP/IP stack only exists once a netif is up. Without this, the first
     // httpServer::start() aborts with `tcpip_send_msg_wait_sem (Invalid
-    // mbox)` and the suite crash-loops. A throwaway SoftAP is the smallest
-    // netif that works on an ESP32-S3 with no STA network available. (On the
-    // wokwi env this suite is compile-validated only.)
+    // mbox)` and the suite crash-loops. A throwaway access point is the
+    // smallest netif that works on an ESP32-S3 with no STA network available.
+    // (On the wokwi env this suite is compile-validated only.)
+    //
+    // The `WiFi.softAP` call below is DELIBERATE and is the raw Arduino driver
+    // API — the firmware's own Wi-Fi layer has no such entry point any more.
+    // The product dropped device-hosted access points as a FEATURE
+    // (hotspot-mode); this call is lwIP test scaffolding and is unrelated to
+    // that. Do not "clean it up" in a grep sweep: the whole HTTP suite
+    // crash-loops without a netif.
     WiFi.softAP("baby-unit-test");
     delay(500);
 

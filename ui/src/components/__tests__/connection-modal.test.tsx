@@ -1,10 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import {
-  expectSoftApManualFallback,
-  makeDevice as makeBaseDevice,
-  requestSoftApRejoinMock,
-} from '@/__tests__/test-support';
+import { makeDevice as makeBaseDevice } from '@/__tests__/test-support';
 import type { Device, ConnectionSwitchStep } from '@/types/device';
 
 import ConnectionModal from '@/components/ConnectionModal';
@@ -44,27 +40,17 @@ jest.mock('@/services/http', () => ({
   fetchStatus: (...args: unknown[]) => mockFetchStatus(...args),
 }));
 
-const mockSwitchToWifiDirect = jest.fn().mockResolvedValue(undefined);
 const mockSwitchToWifiNetwork = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/services/transport-switch', () => ({
   __esModule: true,
-  switchToWifiDirect: (...args: unknown[]) => mockSwitchToWifiDirect(...args),
   switchToWifiNetwork: (...args: unknown[]) => mockSwitchToWifiNetwork(...args),
   switchToBluetooth: jest.fn(),
-}));
-
-const mockIsJoinSupported = jest.fn(() => true);
-jest.mock('@/services/network-binding', () => ({
-  __esModule: true,
-  isLocalNetworkJoinSupported: () => mockIsJoinSupported(),
 }));
 
 // Shared stubs — see `@/__tests__/test-support` for why they are not inline.
 // require(), not import: babel-plugin-jest-hoist moves jest.mock() above every
 // import in the file, so a factory may only reference `mock*`-prefixed
 // bindings or call require() directly.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-jest.mock('@/hooks/useSoftApJoin', () => require('@/__tests__/test-support').useSoftApJoinMock());
 jest.mock('@/contexts/LocaleContext', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('@/__tests__/test-support').localeContextMock(),
@@ -190,8 +176,8 @@ function fillCredentials(ssid: string): void {
   fireEvent.changeText(screen.getByLabelText('wifi.password'), 'hunter2');
 }
 
-/** Mount on a failed hotspot attempt and get the manual form past its scan. */
-async function renderScannedFallback(device: Device = failedHigh('joining')) {
+/** Mount on a failed attempt and get the manual form past its scan. */
+async function renderScannedFallback(device: Device = failedHigh('verifying')) {
   const view = renderModal(device);
   await settle();
   await act(async () => {
@@ -203,7 +189,6 @@ async function renderScannedFallback(device: Device = failedHigh('joining')) {
 beforeEach(() => {
   jest.clearAllMocks();
   mockHandlers = null;
-  mockIsJoinSupported.mockReturnValue(true);
   mockScanWifi.mockResolvedValue(undefined);
   mockFetchHealth.mockResolvedValue(true);
 });
@@ -232,37 +217,15 @@ describe('ConnectionModal — visibility', () => {
 });
 
 describe('ConnectionModal — step list', () => {
-  it('walks the hotspot sequence: done behind, spinner on, dim ahead', () => {
-    renderModal(switchingHigh('joining'));
+  it('walks the provisioning sequence: done behind, spinner on, dim ahead', () => {
+    renderModal(switchingHigh('selecting'));
 
     // Every row is present, so the user can see what is still to come.
-    expect(screen.getByText('connectSteps.requestingWifi')).toBeTruthy();
-    expect(screen.getByText('connectSteps.bringUpWifi')).toBeTruthy();
-    expect(screen.getByText('connectSteps.joining')).toBeTruthy();
-    expect(screen.getByText('connectSteps.verifyingWifi')).toBeTruthy();
+    expect(screen.getByText('connectSteps.scanning')).toBeTruthy();
+    expect(screen.getByText('connectSteps.selecting')).toBeTruthy();
     // Only the live row carries its subtitle.
-    expect(screen.getByText('connectSteps.joiningSub')).toBeTruthy();
-    expect(screen.queryByText('connectSteps.requestingWifiSub')).toBeNull();
-    // Two rows behind it are complete; the one ahead is still dim.
-    expect(screen.getAllByText('icon:check-circle')).toHaveLength(2);
-    expect(screen.getAllByText('icon:circle-outline')).toHaveLength(1);
-  });
-
-  it('drops the join row on the station path (web / iOS have no hotspot)', () => {
-    mockIsJoinSupported.mockReturnValue(false);
-    renderModal(switchingHigh('bringUp'));
-
-    expect(screen.getByText('connectSteps.bringUpWifi')).toBeTruthy();
-    expect(screen.queryByText('connectSteps.joining')).toBeNull();
-  });
-
-  it('a joining report pulls the list onto the hotspot sequence regardless', () => {
-    // Only `useSoftApJoin` reports this step, so it is proof of the route even
-    // if the attempt started elsewhere or the app restarted mid-flow.
-    mockIsJoinSupported.mockReturnValue(false);
-    renderModal(switchingHigh('joining'));
-
-    expect(screen.getByText('connectSteps.joining')).toBeTruthy();
+    expect(screen.getByText('connectSteps.selectingSub')).toBeTruthy();
+    expect(screen.queryByText('connectSteps.scanningSub')).toBeNull();
   });
 
   it('uses the Bluetooth copy for a switch back to Bluetooth', () => {
@@ -332,21 +295,11 @@ describe('ConnectionModal — success', () => {
 });
 
 describe('ConnectionModal — failure surface', () => {
-  it('offers cancel, home Wi-Fi and retry-hotspot on a hotspot-capable platform', () => {
-    renderModal(failedHigh('joining'));
-
-    expect(screen.getByText('settings.hotspotFailedBody')).toBeTruthy();
-    expect(screen.getByLabelText('common.cancel')).toBeTruthy();
-    expect(screen.getByLabelText('settings.useHomeWifi')).toBeTruthy();
-    expect(screen.getByLabelText('settings.retryHotspot')).toBeTruthy();
-  });
-
-  it('hides the hotspot retry where no hotspot exists (web / iOS)', () => {
-    mockIsJoinSupported.mockReturnValue(false);
+  it('offers cancel and a Wi-Fi retry', () => {
     renderModal(failedHigh('verifying'));
 
     expect(screen.getByText('settings.modeSwitchFailed')).toBeTruthy();
-    expect(screen.queryByLabelText('settings.retryHotspot')).toBeNull();
+    expect(screen.getByLabelText('common.cancel')).toBeTruthy();
     expect(screen.getByLabelText('settings.useHomeWifi')).toBeTruthy();
   });
 
@@ -357,23 +310,17 @@ describe('ConnectionModal — failure surface', () => {
 
     expect(screen.getByLabelText('common.cancel')).toBeTruthy();
     expect(screen.queryByLabelText('settings.useHomeWifi')).toBeNull();
-    expect(screen.queryByLabelText('settings.retryHotspot')).toBeNull();
   });
 
-  // The failure surface still offers both Wi-Fi routes, but they are now two
-  // distinct entry points rather than one function taking a `preferHotspot`
-  // flag — the mode IS the choice.
-  it.each([
-    ['settings.retryHotspot', () => mockSwitchToWifiDirect, () => mockSwitchToWifiNetwork],
-    ['settings.useHomeWifi', () => mockSwitchToWifiNetwork, () => mockSwitchToWifiDirect],
-  ])('%s re-dispatches only its own route', (label, taken, notTaken) => {
-    const device = failedHigh('joining');
+  it('the Wi-Fi retry re-dispatches the provisioning route', () => {
+    const device = failedHigh('verifying');
     renderModal(device);
 
-    fireEvent.press(screen.getByLabelText(label));
+    fireEvent.press(screen.getByLabelText('settings.useHomeWifi'));
 
-    expect(taken()).toHaveBeenCalledWith(device, { updateDevice: mockUpdateDevice });
-    expect(notTaken()).not.toHaveBeenCalled();
+    expect(mockSwitchToWifiNetwork).toHaveBeenCalledWith(device, {
+      updateDevice: mockUpdateDevice,
+    });
   });
 
   it('cancel clears the marker, which is what closes the modal', () => {
@@ -382,30 +329,6 @@ describe('ConnectionModal — failure surface', () => {
     fireEvent.press(screen.getByLabelText('common.cancel'));
 
     expect(mockUpdateDevice).toHaveBeenCalledWith('device-1', { connectionSwitch: undefined });
-  });
-});
-
-describe('ConnectionModal — SoftAP manual join', () => {
-  it.each(['manual', 'unsupported'] as const)(
-    'shows the credentials card + instructions + retry on %s',
-    (apJoinState) => {
-      renderModal(switchingHigh('joining', { apJoinState }));
-
-      expectSoftApManualFallback();
-    },
-  );
-
-  it('stays out of the way while the automatic join is still trying', () => {
-    renderModal(switchingHigh('joining', { apJoinState: 'joining' }));
-
-    expect(screen.queryByText('wifi.hotspotInstructions')).toBeNull();
-  });
-
-  it('hands a retry tap back to the hook that owns the network binding', () => {
-    renderModal(switchingHigh('joining', { apJoinState: 'manual' }));
-
-    fireEvent.press(screen.getByLabelText('wifi.joinAutomatically'));
-    expect(requestSoftApRejoinMock).toHaveBeenCalledWith('device-1');
   });
 });
 
@@ -433,12 +356,10 @@ describe('ConnectionModal — manual Wi-Fi fallback', () => {
     expect(screen.getByLabelText('wifi.selectNetwork')).toBeTruthy();
   });
 
-  it('still offers the form after a failed hotspot attempt', async () => {
-    // The wifi_direct route keeps its post-failure fallback onto the household
-    // network — that path is unchanged.
+  it('still offers the form after a failed Wi-Fi attempt', async () => {
     await renderScannedFallback(
       makeDevice({
-        connectionSwitch: { target: 'wifi_direct', state: 'failed', step: 'joining' },
+        connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'verifying' },
       }),
     );
 
@@ -447,7 +368,7 @@ describe('ConnectionModal — manual Wi-Fi fallback', () => {
   });
 
   it('stays hidden when there is no BLE link left to write it over', async () => {
-    renderModal(failedHigh('joining', { btState: 'disconnected' }));
+    renderModal(failedHigh('verifying', { btState: 'disconnected' }));
     await settle();
 
     expect(screen.queryByText('wifi.setUp')).toBeNull();

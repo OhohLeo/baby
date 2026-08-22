@@ -16,7 +16,7 @@ using ActivityCallback = void (*)();
 void setActivityCallback(ActivityCallback callback);
 
 // Invoked at the top of GET /photos/{id}, before the JPEG stream starts.
-// Lets main.cpp re-assert WIFI_PS_NONE for the bulk transfer: the SoftAP is
+// Lets main.cpp re-assert WIFI_PS_NONE for the bulk transfer: the link is
 // first raised under WIFI_PS_MIN_MODEM (preferWifiCoex) and one bring-up
 // path can reach a running server without ever lifting it — modem naps
 // throttle exactly this endpoint's throughput. Injected (not called direct)

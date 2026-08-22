@@ -2,9 +2,8 @@
  * Expo config plugin — permit cleartext HTTP to the device on the local network.
  *
  * WHY THIS EXISTS
- * The device is an ESP32-S3 serving plain HTTP on port 80: `http://192.168.4.1`
- * when it raises its SoftAP, `http://baby.local` over mDNS, and — in
- * `wifi_network` mode — whatever DHCP address the household router hands it
+ * The device is an ESP32-S3 serving plain HTTP on port 80: `http://baby.local`
+ * over mDNS, and whatever DHCP address the network it joined hands it
  * (`http://192.168.1.169`, …). It has no certificate and no way to obtain one,
  * so TLS is not an option.
  *

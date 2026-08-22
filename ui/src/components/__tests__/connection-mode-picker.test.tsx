@@ -6,24 +6,24 @@ import type { Device } from '@/types/device';
 
 import ConnectionModePicker from '@/components/ConnectionModePicker';
 
-const mockSwitchToWifiDirect = jest.fn().mockResolvedValue(undefined);
+const mockSwitchToWifiHotspot = jest.fn().mockResolvedValue(undefined);
 const mockSwitchToWifiNetwork = jest.fn().mockResolvedValue(undefined);
 const mockSwitchToBluetooth = jest.fn().mockResolvedValue(undefined);
 const mockSwitchToOff = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/services/transport-switch', () => ({
   __esModule: true,
-  switchToWifiDirect: (...args: unknown[]) => mockSwitchToWifiDirect(...args),
+  switchToWifiHotspot: (...args: unknown[]) => mockSwitchToWifiHotspot(...args),
   switchToWifiNetwork: (...args: unknown[]) => mockSwitchToWifiNetwork(...args),
   switchToBluetooth: (...args: unknown[]) => mockSwitchToBluetooth(...args),
   switchToOff: (...args: unknown[]) => mockSwitchToOff(...args),
 }));
 
-// Whether this platform can join a hotspot in-app decides whether the direct
-// mode is OFFERED at all, so every rendering assertion below depends on it.
-const mockIsJoinSupported = jest.fn(() => true);
-jest.mock('@/services/network-binding', () => ({
+// Whether this phone can CREATE a hotspot decides whether the mode is offered
+// at all, so every rendering assertion below depends on it.
+const mockIsHotspotSupported = jest.fn(() => true);
+jest.mock('@/services/hotspot', () => ({
   __esModule: true,
-  isLocalNetworkJoinSupported: () => mockIsJoinSupported(),
+  isHotspotSupported: () => mockIsHotspotSupported(),
 }));
 
 // Shared stubs — see `@/__tests__/test-support` for why they are not inline.
@@ -108,39 +108,46 @@ function makeNetworkDevice(overrides: Partial<Device> = {}): Device {
   });
 }
 
-/** On the device's own hotspot (`wifi_ap`). */
-function makeDirectDevice(overrides: Partial<Device> = {}): Device {
-  return makeDevice({
-    connectionMode: 'wifi_direct',
-    currentTransport: 'wifi_ap',
-    ip: '192.168.4.1',
-    wifiState: 'connected',
-    btState: 'disconnected',
-    ...overrides,
-  });
-}
-
 beforeEach(() => {
   jest.clearAllMocks();
-  mockIsJoinSupported.mockReturnValue(true);
+  mockIsHotspotSupported.mockReturnValue(true);
 });
 
 describe('ConnectionModePicker — rendering', () => {
   it('offers every mode from Bluetooth — both Wi-Fi routes are reachable from there', () => {
     render(<ConnectionModePicker device={makeLowDevice()} />);
 
-    // The caption naming the live mode is the ONLY standing text: the paragraph
-    // explaining all four modes is gone, and the hints below appear only when
-    // an option is missing.
+    // The caption naming the live mode is the ONLY standing text.
     expect(screen.getByText('settings.modeBluetooth')).toBeTruthy();
     expect(screen.getByLabelText('settings.modeOff')).toBeTruthy();
     expect(screen.getByLabelText('settings.modeBluetooth')).toBeTruthy();
-    expect(screen.getByLabelText('settings.modeWifiDirect')).toBeTruthy();
+    expect(screen.getByLabelText('settings.modeWifiHotspot')).toBeTruthy();
     expect(screen.getByLabelText('settings.modeWifiNetwork')).toBeTruthy();
     expect(screen.getByText('selected:bluetooth')).toBeTruthy();
     expect(screen.queryByText('settings.modeBluetoothUnavailable')).toBeNull();
     // Nothing is missing, so nothing needs explaining.
     expect(screen.queryByText('settings.modeWifiSwapHint')).toBeNull();
+  });
+
+  it('hides the hotspot mode where the phone cannot create one, and says why', () => {
+    // web / iOS / Android < 26. Hidden rather than disabled: a disabled control
+    // reads as "not yet", and this one is not reachable at all.
+    mockIsHotspotSupported.mockReturnValue(false);
+    render(<ConnectionModePicker device={makeLowDevice()} />);
+
+    expect(screen.queryByLabelText('settings.modeWifiHotspot')).toBeNull();
+    expect(screen.getByLabelText('settings.modeWifiNetwork')).toBeTruthy();
+    expect(screen.getByText('settings.modeWifiHotspotUnavailable')).toBeTruthy();
+  });
+
+  it('hides the OTHER Wi-Fi mode once on Wi-Fi, and states the Bluetooth detour', () => {
+    // A Wi-Fi change is a Bluetooth request, and Bluetooth is torn down while
+    // Wi-Fi is up — so the route between the two genuinely passes through it.
+    render(<ConnectionModePicker device={makeNetworkDevice()} />);
+
+    expect(screen.getByLabelText('settings.modeWifiNetwork')).toBeTruthy();
+    expect(screen.queryByLabelText('settings.modeWifiHotspot')).toBeNull();
+    expect(screen.getByText('settings.modeWifiSwapHint')).toBeTruthy();
   });
 
   it('shows the active Wi-Fi mode selected', () => {
@@ -149,61 +156,23 @@ describe('ConnectionModePicker — rendering', () => {
   });
 });
 
-// The rule that keeps the picker honest: a Wi-Fi change is a Bluetooth request,
-// and Bluetooth is torn down while Wi-Fi is up, so the OTHER Wi-Fi mode is not
-// reachable from here. It is hidden rather than disabled — a disabled control
-// would read as "not yet" — and the hint says how to get there.
-describe('ConnectionModePicker — the other Wi-Fi mode is unreachable', () => {
-  it('hides Direct while on the household network, and explains the absence', () => {
-    render(<ConnectionModePicker device={makeNetworkDevice()} />);
-
-    expect(screen.getByLabelText('settings.modeBluetooth')).toBeTruthy();
-    expect(screen.getByLabelText('settings.modeWifiNetwork')).toBeTruthy();
-    expect(screen.queryByLabelText('settings.modeWifiDirect')).toBeNull();
-    expect(screen.getByText('settings.modeWifiSwapHint')).toBeTruthy();
-  });
-
-  it('hides Rejoin network while on the device hotspot, and explains the absence', () => {
-    render(<ConnectionModePicker device={makeDirectDevice()} />);
-
-    expect(screen.getByLabelText('settings.modeBluetooth')).toBeTruthy();
-    expect(screen.getByLabelText('settings.modeWifiDirect')).toBeTruthy();
-    expect(screen.queryByLabelText('settings.modeWifiNetwork')).toBeNull();
-    expect(screen.getByText('settings.modeWifiSwapHint')).toBeTruthy();
-  });
-});
-
-describe('ConnectionModePicker — platforms that cannot join a hotspot', () => {
-  beforeEach(() => {
-    mockIsJoinSupported.mockReturnValue(false);
-  });
-
-  it('hides Direct entirely on web/iOS and says why', () => {
-    render(<ConnectionModePicker device={makeLowDevice()} />);
-
-    expect(screen.queryByLabelText('settings.modeWifiDirect')).toBeNull();
-    expect(screen.getByLabelText('settings.modeWifiNetwork')).toBeTruthy();
-    expect(screen.getByText('settings.modeWifiDirectUnavailable')).toBeTruthy();
-  });
-});
-
 describe('ConnectionModePicker — dispatch', () => {
   it('each Wi-Fi segment dispatches its OWN route — the mode is the choice', () => {
-    // There is no `preferHotspot` any more: picking the mode picks the route,
-    // rather than the orchestration inferring it from the platform.
     const device = makeLowDevice();
     render(<ConnectionModePicker device={device} />);
 
-    fireEvent.press(screen.getByLabelText('settings.modeWifiDirect'));
-    expect(mockSwitchToWifiDirect).toHaveBeenCalledWith(device, { updateDevice: mockUpdateDevice });
+    fireEvent.press(screen.getByLabelText('settings.modeWifiHotspot'));
+    expect(mockSwitchToWifiHotspot).toHaveBeenCalledWith(device, {
+      updateDevice: mockUpdateDevice,
+    });
     expect(mockSwitchToWifiNetwork).not.toHaveBeenCalled();
 
-    mockSwitchToWifiDirect.mockClear();
+    mockSwitchToWifiHotspot.mockClear();
     fireEvent.press(screen.getByLabelText('settings.modeWifiNetwork'));
     expect(mockSwitchToWifiNetwork).toHaveBeenCalledWith(device, {
       updateDevice: mockUpdateDevice,
     });
-    expect(mockSwitchToWifiDirect).not.toHaveBeenCalled();
+    expect(mockSwitchToWifiHotspot).not.toHaveBeenCalled();
   });
 
   it('selecting Bluetooth on a Wi-Fi-mode device dispatches switchToBluetooth', () => {
@@ -222,7 +191,6 @@ describe('ConnectionModePicker — dispatch', () => {
     fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
 
     expect(mockSwitchToBluetooth).not.toHaveBeenCalled();
-    expect(mockSwitchToWifiDirect).not.toHaveBeenCalled();
     expect(mockSwitchToWifiNetwork).not.toHaveBeenCalled();
   });
 });
@@ -246,11 +214,9 @@ describe('ConnectionModePicker — in-flight switch', () => {
   it('disables every segment while switching — the re-entrancy guard', () => {
     render(<ConnectionModePicker device={switchingDevice()} />);
 
-    fireEvent.press(screen.getByLabelText('settings.modeWifiDirect'));
     fireEvent.press(screen.getByLabelText('settings.modeWifiNetwork'));
     fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
 
-    expect(mockSwitchToWifiDirect).not.toHaveBeenCalled();
     expect(mockSwitchToWifiNetwork).not.toHaveBeenCalled();
     expect(mockSwitchToBluetooth).not.toHaveBeenCalled();
   });
@@ -325,7 +291,7 @@ describe('ConnectionModePicker — web cannot switch Wi-Fi → Bluetooth', () =>
 // opcode with no user affordance, and this is the affordance.
 describe('ConnectionModePicker — no connection (deep sleep)', () => {
   it('is offered from every live mode, because the live radio is what carries the request', () => {
-    for (const device of [makeLowDevice(), makeNetworkDevice(), makeDirectDevice()]) {
+    for (const device of [makeLowDevice(), makeNetworkDevice()]) {
       const view = render(<ConnectionModePicker device={device} />);
       expect(screen.getByLabelText('settings.modeOff')).toBeTruthy();
       view.unmount();
@@ -340,7 +306,6 @@ describe('ConnectionModePicker — no connection (deep sleep)', () => {
 
     expect(mockSwitchToOff).toHaveBeenCalledWith(device, { updateDevice: mockUpdateDevice });
     expect(mockSwitchToBluetooth).not.toHaveBeenCalled();
-    expect(mockSwitchToWifiDirect).not.toHaveBeenCalled();
     expect(mockSwitchToWifiNetwork).not.toHaveBeenCalled();
   });
 

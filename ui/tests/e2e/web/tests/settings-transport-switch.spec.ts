@@ -56,15 +56,13 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
     // …and no Wi-Fi surface: pairing over Bluetooth never offers provisioning.
     await expect(page.getByText('Set up Wi-Fi')).toHaveCount(0);
 
-    // Web is STA-only: a browser cannot join a SoftAP, so the hotspot row never
-    // exists here. The join itself is a provisioning run.
+    // Joining is a provisioning run — scan, pick, password.
     await joinHomeNetwork(page);
 
     // Stub: CONNECT: → CONNECTED:STA → WIFI_READY, and /status starts
     // answering. The switch resolves, the modal closes itself, and Settings
     // shows a single Wi-Fi glyph.
     await expect(page.getByText('Switching to Wi-Fi…')).toHaveCount(0, { timeout: 20000 });
-    await expect(page.getByText('Joining the device hotspot')).toHaveCount(0);
     await expect(page.getByLabel('Wi-Fi Connected').first()).toBeVisible({ timeout: 20000 });
     await expect(page.getByLabel('Bluetooth Connected')).toHaveCount(0);
     // Nothing was refused on the way: a regression that reinstated the
@@ -101,7 +99,6 @@ test.describe('Settings connection-mode switch (web, STA-only)', () => {
     // retry, and the device is still on Bluetooth behind it — the exclusivity
     // ledger must not have moved for a join that never happened.
     await expect(page.getByText('Set up Wi-Fi')).toBeVisible({ timeout: 20000 });
-    await expect(page.getByLabel('Retry hotspot')).toHaveCount(0);
     await expect(page.getByLabel('Wi-Fi Connected')).toHaveCount(0);
     await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible();
 

@@ -286,31 +286,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
-  /wifi/ap:
-    post:
-      operationId: startSoftAp
-      summary: Start the Wi-Fi SoftAP
-      description: >-
-        HTTP parity for the BLE `START_AP` opcode. Brings up the SoftAP. On
-        success returns `{mode: "AP", ip}` (parity with the BLE
-        `CONNECTED:<AP>` then `WIFI_READY:<ip>` double-notify). On failure
-        returns 503 (parity with the BLE `WIFI_FAILED` token).
-      tags:
-        - Control
-      responses:
-        '200':
-          description: SoftAP started
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WifiConnectResult'
-        '503':
-          description: SoftAP failed to start (parity with BLE WIFI_FAILED)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
   /wifi/hotspot:
     post:
       operationId: startHotspot
@@ -458,7 +433,7 @@ paths:
           MUST be ≥ the bounded wait.
         - If no central subscribes in time, the device drops BLE again and
           stays exactly where it was: this transport was never touched, no
-          rejoin or SoftAP recovery happens, `/status` never stops answering.
+          rejoin happens, `/status` never stops answering.
           The device emits `SWITCH_FAILED:ble` then `TRANSPORT:<old>` over
           BLE (fire-and-forget; nobody was listening by definition).
         - A second `POST /bluetooth` arriving while the device is
@@ -613,12 +588,12 @@ components:
       properties:
         mode:
           type: string
-          enum: [STA, AP, HOTSPOT, IDLE]
+          enum: [STA, HOTSPOT, IDLE]
           description: Current Wi-Fi connection mode
           example: STA
         current_transport:
           type: string
-          enum: [wifi_sta, wifi_ap, wifi_hotspot, ble, idle, ethernet_reserved]
+          enum: [wifi_sta, wifi_hotspot, ble, idle, ethernet_reserved]
           description: >-
             Device transport mirroring the BLE TRANSPORT:<kind> token.
             `ble` is reported when the BLE Baby Control service is the active
@@ -693,7 +668,7 @@ components:
       properties:
         mode:
           type: string
-          enum: [STA, AP, HOTSPOT]
+          enum: [STA, HOTSPOT]
           description: Connection mode established
           example: STA
         ip:

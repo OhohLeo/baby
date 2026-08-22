@@ -91,7 +91,7 @@ void setup() {
     // radio baseline the config exists to provide.
     const bool diagWifiBoot =
         bootConfig::active() && (bootConfig::get().mode == bootConfig::Mode::WifiSta ||
-                                 bootConfig::get().mode == bootConfig::Mode::WifiAp);
+                                 bootConfig::get().mode == bootConfig::Mode::Hotspot);
 
     // Before the Core-1 task exists, so the gate is wired the first time
     // usbMsc::update() can possibly take the card. No-op unless USB_MSC=1.
@@ -121,10 +121,10 @@ void setup() {
         // PS_NONE, mdns/http start, and the sleep guards. If it fails,
         // failActiveWifiOp falls back to the stock BLE boot.
         const bootConfig::Config& diag = bootConfig::get();
-        if (diag.mode == bootConfig::Mode::WifiSta) {
-            (void)transport::queueConnect(String(diag.ssid), String(diag.password));
+        if (diag.mode == bootConfig::Mode::Hotspot) {
+            (void)transport::queueHotspot(String(diag.ssid), String(diag.password));
         } else {
-            (void)transport::queueStartAp();
+            (void)transport::queueConnect(String(diag.ssid), String(diag.password));
         }
     }
 
@@ -135,7 +135,7 @@ void setup() {
     // transport in isolation. Absent file, everything below holds verbatim.
     //
     // The device always starts on Bluetooth, whatever woke it. Every Wi-Fi entry
-    // point is a request that arrives over that link — CONNECT:, START_AP,
+    // point is a request that arrives over that link — CONNECT:,
     // HOTSPOT: — and none of them can be anticipated at boot:
     //  - it cannot rejoin, because credentials are never stored (see
     //    WifiManager: nothing about a connection survives a power cycle, so that
@@ -240,7 +240,7 @@ void setup() {
         // on the board — announce a debug build every boot.
         LOG_WARNING(TAG_SYS,
                     "NO_SLEEP build: idle timeout, BLE advertising window and "
-                    "SoftAP idle timeout DISABLED (SLEEP command still sleeps)");
+                    "Wi-Fi surface idle timeout DISABLED (SLEEP command still sleeps)");
     }
 #endif
 }
@@ -259,7 +259,7 @@ void loop() {
     // BLE central left → drop Wi-Fi before processing a queued CONNECT that
     // belonged to the departed session.
     transport::processBleCentralDisconnect();
-    // Drain deferred CONNECT / START_AP / HOTSPOT / SCAN_WIFI off the NimBLE
+    // Drain deferred CONNECT / HOTSPOT / SCAN_WIFI off the NimBLE
     // host task (see PendingWifiOp). Must run before idle-timeout checks so a
     // just-queued provision is not raced by deep sleep.
     transport::processPendingWifiOp();
@@ -267,10 +267,10 @@ void loop() {
     // After processPendingSwitch so an in-flight switch owns the radio for the
     // whole tick, and before the shutdown/idle checks below so the deep-sleep
     // guard sees this tick's teardown decision.
-    transport::processSoftApLifetime();
+    transport::processWifiSurfaceLifetime();
     capture::processPending();
 
-    // Deferred shutdown first: an explicit request must bypass the SoftAP
+    // Deferred shutdown first: an explicit request must bypass the Wi-Fi
     // idle-sleep suppression below (handleHttpSleepRequest relies on this
     // ordering). Never returns if one is pending.
     power::processShutdownRequest();

@@ -19,7 +19,6 @@ export {
 // Idle → BleActive promotion).
 const DeviceTransportSchema = z.enum([
   'wifi_sta',
-  'wifi_ap',
   'wifi_hotspot',
   'ble',
   'idle',
@@ -30,7 +29,7 @@ const DeviceTransportSchema = z.enum([
 // model (older builds still emitted `provisioning_strategy` here) parses fine
 // — exactly the tolerance we want across firmware versions.
 const DeviceStatusSchema = z.object({
-  mode: z.enum(['STA', 'AP', 'HOTSPOT', 'IDLE']),
+  mode: z.enum(['STA', 'HOTSPOT', 'IDLE']),
   current_transport: DeviceTransportSchema,
   ip: z.string().optional(),
   ssid: z.string().optional(),
@@ -76,9 +75,9 @@ export type TransportSwitchOutcome =
   | { kind: 'failed' };
 
 /**
- * Outcome of `POST /capture` over the SoftAP HTTP path. `'captured'` carries
+ * Outcome of `POST /capture` over the Wi-Fi HTTP path. `'captured'` carries
  * the id straight from the response — there is no `PHOTO:<id>` BLE token on
- * this path, since BLE may be fully torn down while on `wifi_ap`.
+ * this path, since BLE is fully torn down while Wi-Fi is up.
  */
 export type CaptureOutcome =
   { kind: 'captured'; id: number } | { kind: 'in_progress' } | { kind: 'failed' };

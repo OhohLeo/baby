@@ -5,8 +5,8 @@ describe('applyDeviceTransport', () => {
     expect(applyDeviceTransport('wifi_sta')).toEqual({
       currentTransport: 'wifi_sta',
     });
-    expect(applyDeviceTransport('wifi_ap')).toEqual({
-      currentTransport: 'wifi_ap',
+    expect(applyDeviceTransport('wifi_hotspot')).toEqual({
+      currentTransport: 'wifi_hotspot',
     });
     expect(applyDeviceTransport('wifi_hotspot')).toEqual({
       currentTransport: 'wifi_hotspot',

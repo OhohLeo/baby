@@ -11,8 +11,7 @@ import {
  * WHY WEB CARRIES THIS. No phone is available for this feature, so Playwright is
  * the gate rather than a companion to Maestro. That is not a full substitute and
  * the boundary is worth stating: `isLocalNetworkJoinSupported()` is false in a
- * browser, so **Direct connection is unreachable here by construction** — a
- * browser cannot join a SoftAP. Web therefore covers the whole
+ * browser. Web therefore covers the whole
  * `no connection ⇄ Bluetooth ⇄ Rejoin network` triangle, which is every
  * transition the web app can perform, and the hotspot journeys stay hardware
  * territory (`tests/e2e/android/flows/wifi-ap-*.yaml`).

@@ -72,7 +72,7 @@ void onNegotiatedMtu(uint16_t mtu);
 
 // Public accessor for the cached negotiated MTU. Used by
 // `bleConnectivity::maxNotifyPayload()` (Wi-Fi provisioning `NETWORKS:<csv>`
-// truncation budget per gatt-profile.yaml lines 82-86) and by the existing
+// truncation budget per gatt-profile.yaml's Log Stream notes) and by the existing
 // refuse-below-256 START guard indirectly via this same cached value.
 uint16_t getNegotiatedMtu();
 

@@ -6,7 +6,7 @@ import {
   connectedDeviceUpdate,
   connectionModeWifiUpdate,
   connectionSwitchFailedUpdate,
-  softApLostUpdate,
+  wifiLostUpdate,
   statusSyncUpdate,
   wifiReachabilityErrorUpdate,
   WIFI_AUTO_RESCAN_MAX,
@@ -15,7 +15,7 @@ import { makeDevice } from '@/__tests__/test-support';
 
 describe('wifi-provisioning helpers', () => {
   it('connectedDeviceUpdate paints STA green with IP + transport (WIFI_READY)', () => {
-    expect(connectedDeviceUpdate('192.168.1.42', 'sta')).toEqual({
+    expect(connectedDeviceUpdate('192.168.1.42')).toEqual({
       ip: '192.168.1.42',
       wifiState: 'connected',
       connected: true,
@@ -23,20 +23,11 @@ describe('wifi-provisioning helpers', () => {
     });
   });
 
-  it('connectedDeviceUpdate can omit SoftAP transport so credentials stay mounted', () => {
-    expect(connectedDeviceUpdate('192.168.4.1', 'ap', { omitTransport: true })).toEqual({
-      ip: '192.168.4.1',
+  it('connectedDeviceUpdate can omit the transport latch so a caller stays mounted', () => {
+    expect(connectedDeviceUpdate('192.168.1.50', 'sta', { omitTransport: true })).toEqual({
+      ip: '192.168.1.50',
       wifiState: 'connected',
       connected: true,
-    });
-  });
-
-  it('connectedDeviceUpdate paints SoftAP with wifi_ap when transport is latched', () => {
-    expect(connectedDeviceUpdate('192.168.4.1', 'ap')).toEqual({
-      ip: '192.168.4.1',
-      wifiState: 'connected',
-      connected: true,
-      currentTransport: 'wifi_ap',
     });
   });
 
@@ -56,17 +47,16 @@ describe('wifi-provisioning helpers', () => {
     });
   });
 
-  it('softApLostUpdate moves the device back to BLE — which IS Bluetooth mode', () => {
+  it('wifiLostUpdate moves the device back to BLE — which IS Bluetooth mode', () => {
     // exclusive-energy-modes: `connectionMode: 'bluetooth'` rides along so every caller
     // (fallback edge, completed Bluetooth switch) flips the mode in the same patch
     // that drops the Wi-Fi paint. The `connectionSwitch` marker is deliberately
     // NOT included — callers decide (failure surfaced vs. switch completed).
-    expect(softApLostUpdate()).toEqual({
+    expect(wifiLostUpdate()).toEqual({
       ip: undefined,
       wifiState: 'disconnected',
       currentTransport: 'ble',
       httpRetrying: false,
-      apJoinState: undefined,
       connectionMode: 'bluetooth',
     });
   });
@@ -127,7 +117,7 @@ describe('wifi-provisioning helpers', () => {
     // `ble` must not lock the form out the way wifi_* does: it means "no Wi-Fi
     // to speak of", which is exactly when provisioning applies.
     expect(canProvisionWifi({ ...paired, currentTransport: 'ble' })).toBe(true);
-    // SoftAP mid-flow: green glyph + IP but transport still idle → still ours.
+    // Bring-up mid-flow: green glyph + IP but transport still idle → still ours.
     expect(
       canProvisionWifi({
         ...paired,
@@ -170,8 +160,8 @@ describe('wifi-provisioning helpers', () => {
   });
 
   it('applyBleV2StatusToken maps TRANSPORT without painting wifiState green', () => {
-    expect(applyBleV2StatusToken('TRANSPORT:wifi_ap')).toEqual({
-      currentTransport: 'wifi_ap',
+    expect(applyBleV2StatusToken('TRANSPORT:wifi_hotspot')).toEqual({
+      currentTransport: 'wifi_hotspot',
     });
     // The boot Wi-Fi policy is gone from the app: its token is now just
     // another unknown one.
@@ -185,7 +175,7 @@ describe('wifi-provisioning helpers', () => {
     // confirmation may land.
     const inFlight = { bluetoothSwitchInFlight: true };
     expect(applyBleV2StatusToken('TRANSPORT:wifi_sta', inFlight)).toBeNull();
-    expect(applyBleV2StatusToken('TRANSPORT:wifi_ap', inFlight)).toBeNull();
+    expect(applyBleV2StatusToken('TRANSPORT:wifi_hotspot', inFlight)).toBeNull();
     expect(applyBleV2StatusToken('TRANSPORT:ble', inFlight)).toEqual({
       currentTransport: 'ble',
       wifiState: 'disconnected',

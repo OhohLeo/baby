@@ -24,7 +24,8 @@ void testParseConnectCommandWithSpecialChars() {
 }
 
 void testParseConnectSplitsOnFirstColon() {
-    // NORMATIVE (gatt-profile.yaml lines 43-49): split on the FIRST ":" only.
+    // NORMATIVE (gatt-profile.yaml, CONNECT: parsing rules): split on the
+    // FIRST ":" only.
     // Passwords may contain ":"; SSIDs may not.
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("CONNECT:home:pa:ss");
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::CONNECT, cmd.type);
@@ -54,11 +55,11 @@ void testParseConnectLeadingColon() {
     TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
 }
 
-void testParseStartApCommand() {
+void testParseStartApIsNowUnknown() {
+    // START_AP was removed with the device-hosted AP (hotspot-mode feature). An
+    // old app writing it must be logged and ignored, not silently accepted.
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("START_AP");
-    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::START_AP, cmd.type);
-    TEST_ASSERT_EQUAL_STRING("", cmd.ssid.c_str());
-    TEST_ASSERT_EQUAL_STRING("", cmd.password.c_str());
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
 }
 
 void testParseScanWifiCommand() {
@@ -384,7 +385,7 @@ void setup() {
     RUN_TEST(testParseConnectSplitsOnFirstColon);
     RUN_TEST(testParseConnectNoPayload);
     RUN_TEST(testParseConnectLeadingColon);
-    RUN_TEST(testParseStartApCommand);
+    RUN_TEST(testParseStartApIsNowUnknown);
     RUN_TEST(testParseScanWifiCommand);
     RUN_TEST(testParseHotspotCommand);
     RUN_TEST(testParseTransferCompleteCommand);

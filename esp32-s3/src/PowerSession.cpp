@@ -354,7 +354,7 @@ static void shutdownRadiosAndDeepSleep() {
 }
 
 // Pre-sleep shutdown with notice (inactivity timeout + SLEEP command only,
-// per gatt-profile.yaml:50-55). Emits `GOING_TO_SLEEP` on the Status
+// per gatt-profile.yaml's GOING_TO_SLEEP rule). Emits `GOING_TO_SLEEP` on the Status
 // characteristic, then tears down and sleeps. The bounded flush window that
 // lets the notify reach the air (`cfg::BLE_NOTIFY_FLUSH_MS`) lives inside
 // bleConnectivity::teardown(), which the shutdown path below calls — one
@@ -405,12 +405,13 @@ void anchorAdvertisingWindow() { s_modeStartMs = millis() - cfg::BUTTON_LONG_PRE
 // single-threaded — `esp_deep_sleep_start()` never returns, so the "exactly
 // once" guarantee is structural rather than mutex-based. MUST run before
 // processIdleSleep(): handleHttpSleepRequest's contract relies on an explicit
-// request bypassing the SoftAP idle-sleep suppression.
+// request bypassing the Wi-Fi idle-sleep suppression.
 void processShutdownRequest() {
     switch (s_shutdownRequest) {
         case ShutdownRequest::TransferComplete:
             // No GOING_TO_SLEEP on this path (contract: the notice is only
-            // for inactivity-timeout + SLEEP, per gatt-profile.yaml:50-55).
+            // for inactivity-timeout + SLEEP, per the contract's
+            // GOING_TO_SLEEP rule).
             LOG_INFO(TAG_BLE, "Shutting down radios (TRANSFER_COMPLETE)");
             shutdownRadiosAndDeepSleep();
             return;  // never reached
@@ -428,20 +429,15 @@ void processShutdownRequest() {
 // Idle-timeout and advertising-window deep sleep. Either branch may never
 // return.
 void processIdleSleep() {
-    // A phone pulling photos is the device being USED, and under the
-    // exclusivity invariant there is no BLE heartbeat left to prove it — so a
-    // live SoftAP (or one inside its flush window) suppresses the sleep check.
-    // This cannot strand the device awake: the AP is itself bounded by
-    // SOFTAP_IDLE_TIMEOUT_MS, and shutdownSoftApSurface's lastActivityMs
+    // A LIVE Wi-Fi surface is already covered by `linkEstablished` below,
+    // which asks transport::isWifiTransport(). What that misses is the window
+    // AFTER the radio drops: WIFI_TEARDOWN_GRACE_MS of deliberate slack for
+    // final ACKs/FINs — never sleep in the same tick the surface came down.
+    // This cannot strand the device awake: the surface is itself bounded by
+    // WIFI_SURFACE_IDLE_TIMEOUT_MS, and shutdownWifiSurface's lastActivityMs
     // reset grants exactly one IDLE_TIMEOUT_MS reconnect window over the BLE
-    // advertising it restores (see there) before the idle branch below sleeps
-    // the device. The extra SOFTAP_TEARDOWN_GRACE_MS after the radio drops
-    // is deliberate slack for final ACKs/FINs — never sleep in the same tick the
-    // AP came down. Station count needs no term here: processSoftApLifetime()
-    // defers the AP's own idle deadline while a station is associated (a joined
-    // client IS presence — user decision reversing the earlier "associated but
-    // silent" rule), so isSoftApActive() stays true for as long as one is.
-    const bool apBusy = transport::softApSurfaceBusy();
+    // advertising it restores before the idle branch below sleeps the device.
+    const bool wifiTeardownBusy = transport::wifiSurfaceTeardownPending();
 
     // Same suppression for a USB host holding the card. Cutting power while the
     // host has the volume mounted (and dirty FAT cache) is the most likely
@@ -462,7 +458,7 @@ void processIdleSleep() {
     const bool linkEstablished =
         bleConnectivity::isCentralConnected() || transport::isWifiTransport();
 
-    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy && !linkEstablished &&
+    if (!cfg::SLEEP_DISABLED && !wifiTeardownBusy && !mscBusy && !linkEstablished &&
         millis() - lastActivityMs > cfg::IDLE_TIMEOUT_MS) {
         LOG_INFO(TAG_SYS, "Idle timeout reached, entering deep sleep with notice");
         enterDeepSleepWithNotice();
@@ -477,12 +473,13 @@ void processIdleSleep() {
     // reach this branch again, even after its central drops (it gets the full
     // IDLE_TIMEOUT_MS reconnect grace instead of an instant, notice-free sleep
     // on a stale window deadline).
-    // Same SoftAP suppression as the idle branch above: an advertising window
-    // that elapses while a phone is mid-transfer over the AP must not sleep.
+    // Same teardown-window suppression as the idle branch above: an
+    // advertising window that elapses while a phone is mid-transfer over
+    // Wi-Fi must not sleep.
     //
     // `linkEstablished` for the same reason as above: the window is time for
     // SOMEONE TO CONNECT. While they are connected it must never fire.
-    if (!cfg::SLEEP_DISABLED && !apBusy && !mscBusy && !linkEstablished &&
+    if (!cfg::SLEEP_DISABLED && !wifiTeardownBusy && !mscBusy && !linkEstablished &&
         s_connectivityMode == ConnectivityMode::LongPressWindow) {
         if (millis() - s_modeStartMs > cfg::BLE_ADVERTISING_WINDOW_MS) {
             LOG_INFO(TAG_SYS,

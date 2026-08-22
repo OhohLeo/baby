@@ -9,16 +9,10 @@ import { isWifiMode } from '@/utils/device-helpers';
 
 /**
  * The step sequences the connection modal walks. They are exported because the
- * modal picks between them from the path it actually took (hotspot vs station
- * vs the manual fallback), and the tests assert against the same lists rather
- * than re-typing them.
+ * modal picks between them from the path it actually took (station vs the
+ * manual fallback), and the tests assert against the same lists rather than
+ * re-typing them.
  */
-export const WIFI_HOTSPOT_STEPS: ConnectionSwitchStep[] = [
-  'requesting',
-  'bringUp',
-  'joining',
-  'verifying',
-];
 export const WIFI_STA_STEPS: ConnectionSwitchStep[] = ['requesting', 'bringUp', 'verifying'];
 export const BLUETOOTH_STEPS: ConnectionSwitchStep[] = ['requesting', 'bringUp', 'verifying'];
 /**
@@ -60,7 +54,6 @@ type StepLabelKey =
   | 'bringUpBluetooth'
   | 'verifyingWifi'
   | 'verifyingBluetooth'
-  | 'joining'
   | 'scanning'
   | 'selecting';
 
@@ -100,9 +93,9 @@ const ConnectionSteps: React.FC<ConnectionStepsProps> = ({
   const t = useThemeTokens();
   const { t: translate } = useLocale();
 
-  // A step the orchestration never reports for this path (a stale `joining`
-  // after the user fell back to home Wi-Fi, say) must not blank the list —
-  // treat it as "at the start" rather than -1.
+  // A step the orchestration never reports for this path (a stale one left
+  // over from a different route, say) must not blank the list — treat it as
+  // "at the start" rather than -1.
   const currentIndex = Math.max(steps.indexOf(current), 0);
 
   return (

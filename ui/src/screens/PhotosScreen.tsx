@@ -3,7 +3,6 @@ import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, View } fro
 import { Button, Text } from 'react-native-paper';
 import AppBar from '@/components/AppBar';
 import M3Card from '@/components/M3Card';
-import SoftApManualFallback from '@/components/SoftApManualFallback';
 import {
   HTTP_CAPTURE_RETRY_DELAYS_MS,
   HTTP_CAPTURE_TIMEOUT_MS,
@@ -13,7 +12,6 @@ import { mapIcon } from '@/constants/icons';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
-import { requestSoftApRejoin } from '@/hooks/useSoftApJoin';
 import * as ble from '@/services/ble';
 import { postCapture } from '@/services/http';
 import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
@@ -25,7 +23,7 @@ import { PHOTO_PREVIEW_TIMEOUT_MS, photoUrl } from '@/utils/photos';
  * to be in any state of, so it never renders the card and this union has no
  * "you need Wi-Fi mode" member.
  */
-type PreviewState = 'empty' | 'waitingForWifi' | 'rejoining' | 'loading' | 'photo' | 'error';
+type PreviewState = 'empty' | 'waitingForWifi' | 'loading' | 'photo' | 'error';
 
 const PhotosScreen = () => {
   const t = useThemeTokens();
@@ -48,7 +46,7 @@ const PhotosScreen = () => {
   const canCaptureBle = !isHigh && device?.btState === 'connected';
   const canCapture = canCaptureHttp || canCaptureBle;
   // Preview mounting tolerates wifiState 'error': one failed /health probe
-  // flips it (wifiReachabilityErrorUpdate) while the SoftAP route is usually
+  // flips it (wifiReachabilityErrorUpdate) while the route is usually
   // still fine, and unmounting the <Image> on that blip aborts an in-flight
   // download and throws away every byte it already had. Capture stays strict
   // ('connected' only) — POSTing into a link that just failed a probe would
@@ -198,12 +196,6 @@ const PhotosScreen = () => {
     if (latestId === undefined) {
       return 'empty';
     }
-    // A re-join is the app reattaching to a SoftAP the OS tore down (usually
-    // because we were backgrounded). It is transient and self-healing, so it
-    // must NOT fall through to the waiting copy as if nothing were happening.
-    if (device?.apJoinState === 'rejoining') {
-      return 'rejoining';
-    }
     if (!previewReachable) {
       return 'waitingForWifi';
     }
@@ -274,23 +266,6 @@ const PhotosScreen = () => {
       ? photoUrl(`http://${device.ip}`, latestId)
       : null;
 
-  // `useSoftApJoin` gave up on the automatic SoftAP join (declined, unsupported,
-  // or out of retries) — but it is mounted from `DeviceBleSession` at AppShell
-  // level, not from the connection modal, which unmounts the instant the user leaves
-  // Settings for Photos. Gated on `currentTransport === 'wifi_ap'` too: unlike
-  // the modal (reset by its own local state), `apJoinState` is never cleared
-  // when the device moves off SoftAP, so a stale 'manual'/'unsupported' must not
-  // be shown once the device is on a different transport.
-  const showApManualFallback =
-    device?.currentTransport === 'wifi_ap' &&
-    (device.apJoinState === 'manual' || device.apJoinState === 'unsupported');
-
-  const handleRetryApJoin = () => {
-    if (device) {
-      requestSoftApRejoin(device.id);
-    }
-  };
-
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: t.bg }]}
@@ -316,15 +291,6 @@ const PhotosScreen = () => {
         </M3Card>
       ) : (
         <>
-          {showApManualFallback && (
-            <M3Card elevated style={styles.card} contentStyle={styles.cardContent}>
-              <Text style={[styles.body, { color: t.onSurface }]}>
-                {translate('photos.hotspotJoinTitle')}
-              </Text>
-              <SoftApManualFallback onRetry={handleRetryApJoin} />
-            </M3Card>
-          )}
-
           {/* Preview is a Wi-Fi-mode capability (it is an HTTP GET on the
               device). In Bluetooth mode the whole card goes away rather than standing
               there explaining itself: the screen is then just the one action
@@ -340,14 +306,6 @@ const PhotosScreen = () => {
                 <Text style={[styles.body, { color: t.onSurfaceVar }]}>
                   {translate('photos.waitingForWifi')}
                 </Text>
-              )}
-              {previewState === 'rejoining' && (
-                <View style={styles.centered}>
-                  <ActivityIndicator />
-                  <Text style={[styles.body, { color: t.onSurfaceVar }]}>
-                    {translate('wifi.rejoiningHotspot')}
-                  </Text>
-                </View>
               )}
               {previewState === 'loading' && (
                 <View style={styles.centered}>
@@ -372,24 +330,18 @@ const PhotosScreen = () => {
                   </Pressable>
                 </View>
               )}
-              {imageUri !== null &&
-                imageKey !== null &&
-                previewState !== 'error' &&
-                // Dropped while re-joining so the notice is the only thing in the
-                // card; remounting when apJoinState leaves 'rejoining' reloads the
-                // photo over the restored route.
-                previewState !== 'rejoining' && (
-                  <Image
-                    key={imageKey}
-                    source={{ uri: imageUri }}
-                    style={[styles.image, previewState === 'loading' && styles.imageHidden]}
-                    resizeMode="contain"
-                    accessibilityLabel={translate('photos.previewLabel', { name: device.short })}
-                    onLoadStart={handlePreviewLoadStart}
-                    onLoad={handlePreviewLoad}
-                    onError={handlePreviewError}
-                  />
-                )}
+              {imageUri !== null && imageKey !== null && previewState !== 'error' && (
+                <Image
+                  key={imageKey}
+                  source={{ uri: imageUri }}
+                  style={[styles.image, previewState === 'loading' && styles.imageHidden]}
+                  resizeMode="contain"
+                  accessibilityLabel={translate('photos.previewLabel', { name: device.short })}
+                  onLoadStart={handlePreviewLoadStart}
+                  onLoad={handlePreviewLoad}
+                  onError={handlePreviewError}
+                />
+              )}
             </M3Card>
           )}
 

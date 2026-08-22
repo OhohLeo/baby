@@ -33,7 +33,7 @@ void notifyWifiFailed();
 void notifyWifiReady(const String& ip);
 // Wi-Fi scan result — emits `NETWORKS:<csv>` on the Status characteristic.
 // An empty `csv` produces the literal `"NETWORKS:"` (zero-networks sentinel
-// per gatt-profile.yaml lines 87-88 / feature.md §2).
+// per gatt-profile.yaml's NETWORKS:<csv> empty-tail rule / feature.md §2).
 void notifyNetworks(const String& csv);
 // TRANSPORT:<kind> — reply to STATUS (non-mutating).
 void notifyTransport(const String& kind);

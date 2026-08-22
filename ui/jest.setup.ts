@@ -52,18 +52,22 @@ jest.mock('react-native', () => ({
   },
 }));
 
-// The local Expo module (`ui/modules/local-network`) reaches for the JSI host
+// The local Expo module (`ui/modules/local-hotspot`) reaches for the JSI host
 // object at import time. Under `testEnvironment: 'node'` there is no native
-// runtime, so anything importing `@/services/network-binding` would explode.
+// runtime, so anything importing `@/services/hotspot` would explode.
 // Path is relative to THIS file (the project root), and resolves to the same
-// module as the service's `../../modules/local-network`.
-jest.mock('./modules/local-network', () => ({
+// module as the service's `../../modules/local-hotspot`.
+jest.mock('./modules/local-hotspot', () => ({
   __esModule: true,
   default: {
     isSupported: jest.fn(() => true),
-    joinedSsid: jest.fn(() => null),
-    joinLocalNetwork: jest.fn(async () => ({ kind: 'joined', ssid: 'baby' })),
-    releaseLocalNetwork: jest.fn(async () => undefined),
+    activeSsid: jest.fn(() => null),
+    startHotspot: jest.fn(async () => ({
+      kind: 'started',
+      ssid: 'AndroidShare_1234',
+      passphrase: 'hunter2hunter2',
+    })),
+    stopHotspot: jest.fn(async () => undefined),
     addListener: jest.fn(() => ({ remove: jest.fn() })),
   },
 }));

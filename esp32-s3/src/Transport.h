@@ -6,9 +6,9 @@
 //
 // This module answers one question — "which radio is the app talking to right
 // now?" — and owns everything that can change the answer: the deferred Wi-Fi op
-// queue (CONNECT / START_AP / HOTSPOT / SCAN_WIFI), the SWITCH:<kind> state
+// queue (CONNECT / HOTSPOT / SCAN_WIFI), the SWITCH:<kind> state
 // machine (coexistence window), the teardown that follows a BLE central
-// leaving, and the SoftAP surface lifetime.
+// leaving, and the Wi-Fi surface lifetime.
 //
 // The `ActiveTransport`, `PendingWifiOp` and `PendingSwitch`
 // enums are deliberately NOT exported: every legal transition has a named verb
@@ -16,7 +16,7 @@
 // be.
 namespace transport {
 
-// Active transport, as the contract spells it: ble | wifi_sta | wifi_ap |
+// Active transport, as the contract spells it: ble | wifi_sta |
 // wifi_hotspot | idle. Handed to httpServer::setTransportKindProvider() so
 // `GET /status` reports `current_transport` consistently with the BLE
 // TRANSPORT:<kind> emit — including the `ble` kind, which
@@ -55,14 +55,13 @@ void promoteIdleToBle(const char* reason);
 // queue.
 bool queueConnect(const String& ssid, const String& password);
 bool queueHotspot(const String& ssid, const String& password);
-bool queueStartAp();
 bool queueScan();
 
 // True while a Wi-Fi op is queued or running. The physical/bench BLE escape
 // hatch uses this to decide whether it has boot Wi-Fi work to cancel.
 bool wifiWorkPendingOrActive();
 
-// Drop queued AND in-flight Wi-Fi work (CONNECT / START_AP / HOTSPOT / scan).
+// Drop queued AND in-flight Wi-Fi work (CONNECT / HOTSPOT / scan).
 // The one definition of "abandon the Wi-Fi op": every caller that takes the
 // radio away from Wi-Fi goes through it, so the latch set can only ever be
 // cleared as a whole.
@@ -84,16 +83,16 @@ bool bleSwitchLinkReady();
 // WiFi/HTTP/mDNS itself.
 void noteBleCentralDisconnected();
 
-// True while a SoftAP is up, its teardown is armed, or it is inside the
-// post-teardown flush window. Suppresses the idle-sleep checks: a phone pulling
-// photos is the device being USED, and under the exclusivity invariant there is
-// no BLE heartbeat left to prove it.
-bool softApSurfaceBusy();
+// True while a Wi-Fi surface teardown is armed, or we are inside the
+// post-teardown flush window. Deliberately does NOT cover a live Wi-Fi surface
+// — PowerSession's `linkEstablished` already does, via isWifiTransport(). This
+// is only the "never sleep in the same tick the radio came down" slack.
+bool wifiSurfaceTeardownPending();
 
 // loop() pumps, in the order loop() must call them.
 void processBleCentralDisconnect();
 void processPendingWifiOp();
 void processPendingSwitch();
-void processSoftApLifetime();
+void processWifiSurfaceLifetime();
 
 }  // namespace transport

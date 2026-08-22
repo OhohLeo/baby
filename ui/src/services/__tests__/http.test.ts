@@ -1,12 +1,5 @@
 import { fetchWithTimeout, HttpTimeoutError, withHttpRetries } from '@/services/http-retry';
 import { fetchStatus, postBluetooth, postCapture } from '@/services/http';
-import {
-  SOFTAP_HEALTH_RETRY_DELAYS_MS,
-  SOFTAP_HEALTH_TIMEOUTS_MS,
-  SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS,
-  SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS,
-  SOFTAP_JOINED_HEALTH_TIMEOUTS_MS,
-} from '@/constants/ble';
 
 describe('withHttpRetries', () => {
   beforeEach(() => {
@@ -137,8 +130,8 @@ describe('isRetryableError coverage (via withHttpRetries)', () => {
 
   // React Native on Android rejects a connect failure with a PLAIN Error
   // carrying the Java cause — not the spec's TypeError. Matching only TypeError
-  // made every retry budget a no-op on device: the SoftAP health probe gave up
-  // after one attempt, so the app declared a perfectly good device unreachable.
+  // made every retry budget a no-op on device: the health probe gave up after
+  // one attempt, so the app declared a perfectly good device unreachable.
   it('retries the React Native Android connect failure', async () => {
     let calls = 0;
     const p = withHttpRetries(
@@ -215,7 +208,7 @@ describe('fetchStatus transport parsing', () => {
   // DeviceTransport union. When it lagged behind the firmware it did not
   // degrade — zod threw and the whole fetchStatus call failed, so a device on
   // BLE reported as unreachable rather than as "on BLE".
-  it.each(['wifi_sta', 'wifi_ap', 'wifi_hotspot', 'ble', 'idle', 'ethernet_reserved'])(
+  it.each(['wifi_sta', 'wifi_hotspot', 'ble', 'idle', 'ethernet_reserved'])(
     'parses current_transport=%s',
     async (kind) => {
       stubStatus(kind);
@@ -228,27 +221,6 @@ describe('fetchStatus transport parsing', () => {
   it('rejects an unknown transport kind', async () => {
     stubStatus('carrier_pigeon');
     await expect(fetchStatus('http://device')).rejects.toThrow();
-  });
-});
-
-describe('SoftAP health budget (manual join)', () => {
-  // withHttpRetries derives its attempt count from timeoutsMs and indexes
-  // retryDelaysMs by attempt, so a delays array that is not exactly one shorter
-  // silently truncates the budget — which is the bug these constants exist to
-  // fix (an unreachable SoftAP fails instantly, so the DELAYS are the whole
-  // wall clock, not the timeouts).
-  it('pairs one delay with every retry', () => {
-    expect(SOFTAP_HEALTH_RETRY_DELAYS_MS.length).toBe(SOFTAP_HEALTH_TIMEOUTS_MS.length - 1);
-  });
-
-  it('gives the user long enough to switch networks by hand', () => {
-    const wallClockMs = SOFTAP_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
-    expect(wallClockMs).toBeGreaterThanOrEqual(30_000);
-    // Must stay inside the firmware's SOFTAP_IDLE_TIMEOUT_MS (160 s) or the AP
-    // is torn down mid-probe. That bound — not the BLE heartbeat — is what
-    // matters now: the SoftAP owns its own lifetime and survives the BLE central
-    // leaving, and every /health attempt that lands resets its idle deadline.
-    expect(wallClockMs).toBeLessThan(160_000);
   });
 });
 
@@ -394,37 +366,5 @@ describe('postBluetooth', () => {
     await expect(postBluetooth('http://device', ONE_SHOT)).rejects.toThrow(
       'Unexpected /bluetooth response: 418',
     );
-  });
-});
-
-describe('SoftAP health budget (programmatic join)', () => {
-  // Same structural guard, deliberately different sizing: after `onAvailable`
-  // there is no human step left, so this budget must stay short enough that a
-  // join which nonetheless fails still falls back to the manual instructions
-  // while the device is awake — rather than burning the whole AP idle window.
-  it('pairs one delay with every retry', () => {
-    expect(SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.length).toBe(
-      SOFTAP_JOINED_HEALTH_TIMEOUTS_MS.length - 1,
-    );
-  });
-
-  it('spans enough wall clock to survive a slow DHCP lease, but stays inside the AP idle window', () => {
-    // Worst case with every attempt padded to the floor (the instant-reject
-    // collapse): floors + delays. Must be long enough that a slow specifier
-    // network bring-up does not fail the verify (>30 s), yet leave the AP idle
-    // timeout (160 s) room to do its job afterwards.
-    const worstCaseMs =
-      SOFTAP_JOINED_HEALTH_TIMEOUTS_MS.length * SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS +
-      SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
-    expect(worstCaseMs).toBeGreaterThan(30_000);
-    expect(worstCaseMs).toBeLessThan(80_000);
-  });
-
-  it('is shorter than the manual-join budget it falls back to', () => {
-    const joined =
-      SOFTAP_JOINED_HEALTH_TIMEOUTS_MS.length * SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS +
-      SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
-    const manual = SOFTAP_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
-    expect(joined).toBeLessThan(manual);
   });
 });

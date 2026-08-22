@@ -7,7 +7,6 @@ namespace bleCommandParser {
 
 enum class CommandType {
     CONNECT,
-    START_AP,
     SCAN_WIFI,
     HOTSPOT,
     TRANSFER_COMPLETE,

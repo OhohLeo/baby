@@ -15,7 +15,10 @@ dist/
 web-build/
 *.tsbuildinfo
 ui/examples
-ui/modules/local-network
+# Gradle output only — the module's SOURCE (index.ts, the Kotlin, the manifest,
+# build.gradle, expo-module.config.json) is tracked. Ignoring the whole module
+# would silently drop any new source file added to it.
+ui/modules/local-hotspot/android/build/
 
 # --- Yarn Berry ---
 .yarn/*

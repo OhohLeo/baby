@@ -7,6 +7,9 @@ expo-env.d.ts
 package-lock.json
 assets/
 
+# Gradle output for the local Expo module — generated, never hand-edited.
+modules/*/android/build/
+
 # Hand-maintained prose docs — Prettier mangles nested code fences.
 *.md
 
