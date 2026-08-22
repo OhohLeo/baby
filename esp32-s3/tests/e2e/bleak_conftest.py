@@ -255,7 +255,8 @@ def status_collector() -> StatusNotificationCollector:
 # ---------------------------------------------------------------------------
 # Shared retry helpers (exclusive-energy-modes tests). These originated in the
 # deleted test_softap_survives_ble_disconnect.py (whose premise — AP + BLE
-# central coexisting — is impossible under the exclusivity invariant); the
+# central coexisting as a steady state — is impossible under the exclusivity
+# invariant; the only sanctioned overlap is the SWITCH:ble window); the
 # retry rationale they encode is still load-bearing for every SoftAP/SWITCH
 # witness, so they live here now.
 # ---------------------------------------------------------------------------

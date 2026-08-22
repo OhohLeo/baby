@@ -37,7 +37,7 @@ export type ConnectionMode = 'off' | 'bluetooth' | 'wifi_direct' | 'wifi_network
  * Which leg of a switch is running. The modal renders one row per step, so
  * these are user-visible stages, not internal bookkeeping.
  * - `'requesting'` — the command is being written (`SWITCH:wifi` / `START_AP` /
- *   `CONNECT:` over BLE, or `POST /transport {"transport":"ble"}`).
+ *   `CONNECT:` over BLE, or `POST /bluetooth`).
  * - `'bringUp'` — the device is raising its radio: awaiting `WIFI_READY:<ip>`,
  *   or re-advertising after accepting a switch back to BLE.
  * - `'joining'` — this phone is joining the device hotspot (`useSoftApJoin`).

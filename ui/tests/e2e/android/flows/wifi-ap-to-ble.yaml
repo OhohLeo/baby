@@ -1,0 +1,39 @@
+# Wi-Fi SoftAP → Bluetooth: the explicit switch back (part 3 of the journey).
+#
+# Driven by tests.sh AFTER a green wifi-ap-journey.yaml (and after the optional
+# stability leg), in the SAME app process — a `launchApp` would force-stop the
+# process that holds the specifier network, and the whole point here is that
+# the switch is asked for OVER that network: the app sends `POST /bluetooth`
+# to 192.168.4.1 (bodiless — the HTTP counterpart of the BLE `SWITCH:ble`
+# opcode), the firmware answers 200 `switching` and advertises BLE BESIDE the
+# kept AP (`switch ble START — BLE advertising beside wifi_ap` in the serial
+# log), the app's bounded BLE reconnect + Status subscribe confirms the switch
+# (`transport wifi_ap -> ble`), and only then is the AP torn down
+# (`switch ble SUCCESS — Wi-Fi torn down after LINK_READY`). This is the transition the phone could not
+# prove before: `_fallback_to_ble_phase` ended on "verify interactively".
+#
+# Selectors (English, see wifi-ap-establish.yaml for the rules):
+#   "Settings"          - NavRail entry back to the picker
+#   "Connection mode"   - settings.connectionMode, the picker's SectionLabel
+#   "Bluetooth"         - settings.modeBluetooth, the segment driven here. Also
+#                         the discovery tab's label, but the devices sheet is
+#                         closed at this point so the segment is the only match.
+# Do NOT use clearState, do NOT launchApp.
+appId: com.anonymous.ui
+tags:
+  - wifi-ap
+---
+# The journey left the app on the Photos screen (or the reconnect leg did).
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 15000
+- tapOn: 'Settings'
+- extendedWaitUntil:
+    visible: 'Connection mode'
+    timeout: 15000
+- assertVisible: 'Wi-Fi Connected'
+
+- tapOn: 'Bluetooth'
+# The modal is the single progress surface for the whole attempt; it may be
+# too quick to catch on a good link, so only its ABSENCE is asserted (below).
+- runFlow: wifi-ap-ble-restored.yaml

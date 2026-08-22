@@ -46,7 +46,7 @@ const UploadResultSchema = z.object({
 const CaptureSuccessSchema = z.object({ id: z.number() });
 
 const TransportSwitchResultSchema = z.object({
-  transport: z.enum(['ble', 'wifi']),
+  transport: z.literal('ble'),
   state: z.enum(['switching', 'active']),
 });
 
@@ -56,22 +56,22 @@ const HttpErrorSchema = z.object({ error: z.string() });
 const SleepResultSchema = z.object({ status: z.literal('sleeping') });
 
 /**
- * Outcome of `POST /transport` (exclusive-energy-modes). Like `postCapture`,
+ * Outcome of `POST /bluetooth` (exclusive-energy-modes). Like `postCapture`,
  * the documented non-2xx answers are RETURNED, not thrown — `withHttpRetries`
  * only retries thrown (timeout/network) errors, so a 409
  * `SWITCH_IN_PROGRESS` / `CAPTURE_IN_PROGRESS` is never blind-retried.
- * - `'switching'` — accepted; for `transport:'ble'` the connection close that
- *   follows is the documented EXPECTED teardown (the body settles this call
- *   before the close, so no special casing is needed here).
- * - `'active'` — no-op switch to the already-active transport.
+ * - `'switching'` — accepted; the connection close that follows is the
+ *   documented EXPECTED teardown (the body settles this call before the
+ *   close, so no special casing is needed here).
+ * - `'active'` — no-op: BLE is already the active transport.
  * - `'rejected'` — 400 (unknown transport) or 409 (busy/lock); `error` carries
  *   the contract string (`SWITCH_IN_PROGRESS` / `CAPTURE_IN_PROGRESS` /
  *   `UPLOAD_IN_PROGRESS` / `UNKNOWN_TRANSPORT` fallback).
  * - `'failed'` — 503; the device reverted to the prior active transport.
  */
 export type TransportSwitchOutcome =
-  | { kind: 'switching'; transport: 'ble' | 'wifi' }
-  | { kind: 'active'; transport: 'ble' | 'wifi' }
+  | { kind: 'switching'; transport: 'ble' }
+  | { kind: 'active'; transport: 'ble' }
   | { kind: 'rejected'; error: string }
   | { kind: 'failed' };
 
@@ -155,25 +155,23 @@ export async function postCapture(
 }
 
 /**
- * `POST /transport {"transport": target}` — HTTP parity for the BLE
- * `SWITCH:<kind>` opcode. See {@link TransportSwitchOutcome} for the
- * returned-not-thrown mapping of the documented 200/400/409/503 answers.
+ * `POST /bluetooth` — HTTP parity for the BLE `SWITCH:ble` opcode, the
+ * Bluetooth counterpart of the `/wifi/*` routes. See
+ * {@link TransportSwitchOutcome} for the returned-not-thrown mapping of the
+ * documented 200/409/503 answers.
+ *
+ * DELIBERATELY BODILESS — no `Content-Type`, no JSON. On web that makes the
+ * request CORS-simple, so the browser sends it straight to the device instead
+ * of preflighting with `OPTIONS` first. The former `/transport` JSON request
+ * was preflighted, the firmware answered the preflight 404, and the switch
+ * back to Bluetooth never left the browser. Do not add headers here.
  */
-export async function postTransport(
-  target: 'ble' | 'wifi',
+export async function postBluetooth(
   baseUrl: string = API_BASE,
   options?: HttpRequestOptions,
 ): Promise<TransportSwitchOutcome> {
   return withHttpRetries(async (timeoutMs) => {
-    const response = await fetchWithTimeout(
-      `${baseUrl}/transport`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transport: target }),
-      },
-      timeoutMs,
-    );
+    const response = await fetchWithTimeout(`${baseUrl}/bluetooth`, { method: 'POST' }, timeoutMs);
     if (response.status === 400 || response.status === 409) {
       const parsed = HttpErrorSchema.safeParse(await response.json().catch(() => null));
       return {
@@ -186,7 +184,7 @@ export async function postTransport(
     }
     if (!response.ok) {
       // Out of contract — a genuine fault, not one of the documented outcomes.
-      throw new Error(`Unexpected /transport response: ${response.status}`);
+      throw new Error(`Unexpected /bluetooth response: ${response.status}`);
     }
     const data = await response.json();
     const { transport, state } = TransportSwitchResultSchema.parse(data);
@@ -203,7 +201,7 @@ export async function postTransport(
  *
  * THE CONNECTION DYING RIGHT AFTER THE 200 IS SUCCESS, NOT FAILURE. The device
  * answers first and only then tears its radios down, so the body settles this
- * call before the socket closes — the same shape as `postTransport('ble')`'s
+ * call before the socket closes — the same shape as `postBluetooth()`'s
  * documented expected teardown. A subsequent request failing is the *proof*
  * it worked, and nothing here should retry into that silence: `withHttpRetries`
  * only retries a thrown error, and a 200 never throws.

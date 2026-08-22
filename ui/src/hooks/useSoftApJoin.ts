@@ -18,7 +18,7 @@ import {
   SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES,
   SOFTAP_STATUS_POLL_TIMEOUT_MS,
 } from '@/constants/ble';
-import { fetchHealth, fetchStatus, postTransport } from '@/services/http';
+import { fetchHealth, fetchStatus, postBluetooth } from '@/services/http';
 import {
   addNetworkLostListener,
   ensureJoinPermission,
@@ -86,7 +86,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  *
  * TEARDOWN ORDERING (matters)
  * Anything that must talk HTTP to the device during teardown — a future "Stop
- * hotspot" issuing `POST /transport {"transport":"ble"}`, a last photo GET — has
+ * hotspot" issuing `POST /bluetooth`, a last photo GET — has
  * to run BEFORE `releaseLocalNetwork()`. After the unbind there is no route to
  * 192.168.4.1 at all. The firmware's `SOFTAP_TEARDOWN_GRACE_MS` is what makes
  * that ordering survivable on the device side (it keeps pumping
@@ -99,7 +99,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * DOWN — advertising and central — unconditionally (the exclusivity
  * invariant; no station-associated/HTTP-served handshake is involved), and
  * restores it only after `SOFTAP_IDLE_TIMEOUT_MS` of HTTP silence or a
- * `POST /transport {"transport":"ble"}`. That BLE drop is therefore EXPECTED
+ * `POST /bluetooth`. That BLE drop is therefore EXPECTED
  * and must not unbind the network out from under `wifi_ap` — the only
  * transport left at that point is this HTTP binding. The effect gates purely
  * on `currentTransport === 'wifi_ap'` + `ip`; see `useDeviceBleSession`'s
@@ -119,7 +119,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * The one refinement to that ordering: when the fallback fires while the
  * binding may STILL WORK (`health-verify-failed`, `status-poll-exhausted` —
  * the device may be reachable, just not proven), a best-effort
- * `POST /transport {"transport":"ble"}` goes out FIRST, over the still-bound
+ * `POST /bluetooth` goes out FIRST, over the still-bound
  * network, per the teardown-ordering rule above. Without it the device stays
  * in AP mode with BLE torn down until `SOFTAP_IDLE_TIMEOUT_MS` (160 s)
  * expires, and the BLE nudge below cannot possibly succeed — the app and the
@@ -279,12 +279,12 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
       const bindingMayStillRoute =
         trigger === 'health-verify-failed' || trigger === 'status-poll-exhausted';
       if (bindingMayStillRoute) {
-        void postTransport('ble', `http://${deviceIp}`, {
+        void postBluetooth(`http://${deviceIp}`, {
           timeoutMs: SOFTAP_FALLBACK_TRANSPORT_POST_TIMEOUT_MS,
           retryDelaysMs: [],
         })
           .catch((err: unknown) => {
-            console.warn('useSoftApJoin: pre-release POST /transport ble did not land', {
+            console.warn('useSoftApJoin: pre-release POST /bluetooth did not land', {
               deviceId,
               err,
             });
@@ -307,14 +307,20 @@ export function useSoftApJoin(device: Device | null, updateDevice: UpdateDevice)
             return;
           }
           statusPollFailures = 0;
+          // Coexistence window: the AP keeps answering `/status` as `wifi_ap`
+          // until the BLE link is confirmed. A poll landing mid-switch must
+          // not re-assert the transport the user is leaving.
+          if (bluetoothSwitchInFlight()) {
+            return;
+          }
           updateDevice(deviceId, statusSyncUpdate(status));
         })
         .catch((err: unknown) => {
           if (cancelled) {
             return;
           }
-          // Expected silence during a Wi-Fi→Bluetooth switch: `POST /transport` was
-          // accepted and the HTTP surface is going away by contract. Do not
+          // Expected silence during a Wi-Fi→Bluetooth switch: `POST /bluetooth` was
+          // accepted and the HTTP surface goes away once BLE is confirmed. Do not
           // count it toward the AP-lost verdict — `switchToBluetooth` owns this.
           if (bluetoothSwitchInFlight()) {
             return;

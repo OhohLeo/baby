@@ -179,6 +179,26 @@ describe('wifi-provisioning helpers', () => {
     expect(applyBleV2StatusToken('PONG')).toBeNull();
   });
 
+  it('applyBleV2StatusToken ignores TRANSPORT:wifi_* while a Bluetooth switch is in flight', () => {
+    // Coexistence window: the device still reports the Wi-Fi transport it is
+    // leaving until the app subscribes on the new link. Only the `ble`
+    // confirmation may land.
+    const inFlight = { bluetoothSwitchInFlight: true };
+    expect(applyBleV2StatusToken('TRANSPORT:wifi_sta', inFlight)).toBeNull();
+    expect(applyBleV2StatusToken('TRANSPORT:wifi_ap', inFlight)).toBeNull();
+    expect(applyBleV2StatusToken('TRANSPORT:ble', inFlight)).toEqual({
+      currentTransport: 'ble',
+      wifiState: 'disconnected',
+      connectionMode: 'bluetooth',
+    });
+    // Not in flight: the Wi-Fi kinds apply as before.
+    expect(applyBleV2StatusToken('TRANSPORT:wifi_sta', { bluetoothSwitchInFlight: false })).toEqual(
+      {
+        currentTransport: 'wifi_sta',
+      },
+    );
+  });
+
   it('applyBleV2StatusToken claims Bluetooth mode from TRANSPORT:ble', () => {
     // The device coming back on BLE by itself (long-press wake, switch revert)
     // has to clear a stale `'off'`, or the picker reads "No connection" for a

@@ -1,0 +1,33 @@
+# Wi-Fi SoftAP → Bluetooth: the app is back on BLE (assertion-only leg).
+#
+# Shared tail of two journeys that end the same way but get there differently:
+#   wifi-ap-to-ble.yaml   - the USER taps Bluetooth; the app POSTs /bluetooth
+#                           and reconnects over BLE (the explicit switch).
+#   tests.sh fallback     - WIFI_AP_FALLBACK=1: the AP idles out on its own, the
+#                           re-foregrounded app notices and nudges BLE back.
+# Either way the durable UI witness is the same: exactly one connection glyph,
+# and it is the Bluetooth one. The device-side witnesses (teardown armed,
+# advertising restored) live in the serial log asserted by tests.sh.
+#
+# Selectors (English, see wifi-ap-establish.yaml for the rules):
+#   "Switching to Bluetooth…"  - settings.modeSwitchingBluetooth, modal title
+#   "Could not switch connection mode" - settings.modeSwitchFailed (prefix)
+#   "Bluetooth Connected"      - ConnectionIcons glyph label (BLE link up)
+#   "Wi-Fi Connected"          - the glyph that must be GONE
+# Do NOT use clearState, do NOT launchApp (see wifi-ap-reconnect.yaml).
+appId: com.anonymous.ui
+tags:
+  - wifi-ap
+---
+# Budget: POST /bluetooth (≤ a few s over the AP) + firmware teardown grace +
+# BLE re-advertise + up to 3 reconnect attempts spaced a few seconds apart.
+- extendedWaitUntil:
+    notVisible: 'Switching to Bluetooth…'
+    timeout: 90000
+- assertNotVisible: 'Could not switch connection mode'
+- extendedWaitUntil:
+    visible: 'Bluetooth Connected'
+    timeout: 60000
+- assertNotVisible: 'Wi-Fi Connected'
+# The SoftAP lease is gone with the AP: the DeviceCard no longer shows it.
+- assertNotVisible: '192\.168\.4\.1'

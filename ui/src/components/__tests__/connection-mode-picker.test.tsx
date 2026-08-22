@@ -1,4 +1,5 @@
 import React from 'react';
+import { Platform } from 'react-native';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import { makeDevice } from '@/__tests__/test-support';
 import type { Device } from '@/types/device';
@@ -278,6 +279,45 @@ describe('ConnectionModePicker — Wi-Fi-added device (no BLE identity)', () => 
     render(<ConnectionModePicker device={wifiAdded()} />);
     fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
     expect(mockSwitchToBluetooth).not.toHaveBeenCalled();
+  });
+});
+
+describe('ConnectionModePicker — web cannot switch Wi-Fi → Bluetooth', () => {
+  // Web Bluetooth has no reconnect-by-address, so the switch back to Bluetooth
+  // cannot complete in the browser. The segment is disabled with a hint rather
+  // than failing after the firmware's 30 s window. Native is unaffected — the
+  // dispatch test above proves the switch still fires off web.
+  const originalOS = Platform.OS;
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  it('disables Bluetooth while on Wi-Fi and explains why', () => {
+    Platform.OS = 'web';
+    render(<ConnectionModePicker device={makeNetworkDevice()} />);
+
+    expect(screen.getByText('settings.modeBluetoothWebUnavailable')).toBeTruthy();
+    // The swap hint's advice ("switch to Bluetooth first") is impossible here,
+    // so it is suppressed in favour of the web hint.
+    expect(screen.queryByText('settings.modeWifiSwapHint')).toBeNull();
+  });
+
+  it('a Bluetooth tap never dispatches the switch on web', () => {
+    Platform.OS = 'web';
+    render(<ConnectionModePicker device={makeNetworkDevice()} />);
+
+    fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
+
+    expect(mockSwitchToBluetooth).not.toHaveBeenCalled();
+  });
+
+  it('leaves Bluetooth reachable from Wi-Fi on native', () => {
+    Platform.OS = 'ios';
+    render(<ConnectionModePicker device={makeNetworkDevice()} />);
+
+    expect(screen.queryByText('settings.modeBluetoothWebUnavailable')).toBeNull();
+    fireEvent.press(screen.getByLabelText('settings.modeBluetooth'));
+    expect(mockSwitchToBluetooth).toHaveBeenCalled();
   });
 });
 

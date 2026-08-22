@@ -148,7 +148,7 @@ stays single-shaped for both entry points, with no branch on which one asked.
 
 ### `contracts/mockoon-env.json` — deliberately NOT extended
 The stub was planned, then dropped on inspection: that file only carries `GET /health`,
-`GET /status`, `GET /revisions` and `POST /upload`. Neither `/transport` nor `/capture` has
+`GET /status`, `GET /revisions` and `POST /upload`. Neither `/bluetooth` (né `/transport`) nor `/capture` has
 an entry, and both work — the web E2E stack drives its HTTP surface from the Prism mock of
 `openapi.yaml` plus the hand-written page stub in
 `ui/tests/e2e/web/tests/helpers/provisioning-stub.ts`. Adding `/sleep` there alone would
@@ -253,7 +253,7 @@ connect", so with nothing stored it could only ever fail. Its consumers:
 | --- | --- |
 | boot | gone with A4 |
 | `SWITCH:wifi` over BLE | refused immediately with `SWITCH_FAILED:wifi`, no `SWITCHING:`, no state change |
-| `POST /transport {"transport":"wifi"}` | returns `Failed` directly |
+| `POST /transport {"transport":"wifi"}` | returns `Failed` directly *(route replaced by the bodiless `POST /bluetooth` in Amendment 6 — no Wi-Fi target exists over HTTP any more)* |
 | `SWITCH:ble` revert | raises SoftAP straight away; the 3 STA rejoins it used to try could not succeed, and `s_switchBleRevertAttempts` went with them |
 
 Both refusals log "Wi-Fi needs credentials, send CONNECT:" so the serial trace explains
@@ -451,7 +451,7 @@ After all commits run `./test.sh all` and record the result in `negotiation.log`
 - **Steps**: BLE pair → `CONNECT:<NETWORK_ID>:<NETWORK_PASS>` (credentials from the
   repo-root `.env`; skips when unset) → observe the exclusivity teardown of BLE →
   `GET /status`, `POST /capture`, `GET /photos/<id>` over the LAN. Sibling tests drive
-  `POST /transport {"transport":"ble"}` (wifi-join → Bluetooth) and `POST /sleep`
+  `POST /bluetooth` (wifi-join → Bluetooth; was `POST /transport {"transport":"ble"}` before Amendment 6) and `POST /sleep`
   (wifi-join → no connection) from the same established STA link.
 - **Assertions**: `current_transport` is `wifi_sta`; the capture returns an id and the
   JPEG bytes stream back; LINK_READY completes the switch back; the surface goes dark
@@ -459,7 +459,7 @@ After all commits run `./test.sh all` and record the result in `negotiation.log`
 
 ### 03_robustness_and_limits/test_switch_ble_reverts_to_origin.py  *(amendment 3)*
 - **User Story**: A mode change that nobody completes puts the link back where it was.
-- **Steps**: join the household network → `POST /transport {"transport":"ble"}` →
+- **Steps**: join the household network → `POST /bluetooth` →
   connect NO central → wait out the bounded LINK_READY window.
 - **Assertions**: the device answers `GET /status` on its previous STA lease again with
   `current_transport` `wifi_sta` and the origin SSID — the revert happened in the link
@@ -534,3 +534,110 @@ re-join → `/health`; the second join is the freed-slot witness. The Android su
 the `WIFI_AP_STABILITY=1` drop→re-join phase (tests.sh + `wifi-ap-reconnect.yaml`)
 asserting `SoftAP station left aid=` plus two `stations=1` epochs and the ABSENCE of the
 low-energy fallback line.
+
+### Amendment 6 — `POST /transport` → bodiless `POST /bluetooth`; the server answers CORS preflights
+
+**Bench finding (2026-08-22).** From the Expo **web** app, switching back from Wi-Fi to
+Bluetooth never reached the device. Chrome's devtools showed `OPTIONS /transport → 404`:
+`postTransport` sent a JSON body with `Content-Type: application/json`, which is not a
+CORS-simple request, so the browser preflighted it; `HttpServer.cpp` registered
+`/transport` for `HTTP_POST` only and the Arduino `WebServer` matches methods strictly, so
+the `OPTIONS` fell through to `handleNotFound` → 404. `enableCORS(true)` only decorates
+responses with `Access-Control-Allow-*` — it answers no preflight. A non-2xx preflight
+makes `fetch` reject with a `TypeError` before any POST goes out; native Android never
+preflights, which is why only the web app was affected, and why no web E2E (in-page
+`window.fetch` stub), Prism (auto-answers `OPTIONS` 204), or bleak test (urllib) ever saw it.
+
+**Contract.** `/transport` is gone. Its only reachable arm was `{"transport":"ble"}` (the
+`wifi` arm was an unconditional 503 since Amendment 3), so it is replaced by
+**`POST /bluetooth`** — the Bluetooth counterpart of the per-resource `/wifi/*` routes,
+**with no request body**. A bodiless POST has no `Content-Type`, is CORS-simple, and is
+never preflighted: the bug cannot recur on this route by construction. `TransportSwitchRequest`
+is dropped; `TransportSwitchResult.transport` narrows to `ble`. Responses are unchanged:
+200 `{transport:"ble", state:"switching"|"active"}`, 409 `SWITCH_IN_PROGRESS |
+CAPTURE_IN_PROGRESS | UPLOAD_IN_PROGRESS`, 503 `SWITCH_FAILED`. The contract now also states
+that every path answers `OPTIONS` with 204 + `Access-Control-Allow-*: *`.
+
+**Firmware.** `lib/HttpServer/HttpServer.cpp`: `handlePostTransport` → `handlePostBluetooth`
+(no body parse; calls the injected `s_transportSwitchHandler("ble")`, same outcome → status
+mapping); route `pServer->on("/bluetooth", HTTP_POST, …)`. `handleNotFound` answers
+`HTTP_OPTIONS` with `Access-Control-Max-Age: 600` + `send(204)` for any path before the 404
+(the three `Access-Control-Allow-*` headers ride along via `enableCORS`) — hardening so a
+future JSON body on `/capture` or `/sleep` cannot reintroduce the failure. The backend
+(`CommandSurface.cpp::handleTransportSwitchRequest`) keeps its `kind` parameter — the BLE
+`SWITCH:<kind>` arm still uses it — and its `wifi` branch is now reachable from BLE only.
+`Transport.cpp` arms the teardown with reason `POST /bluetooth`, so the serial witness is
+`SoftAP teardown armed (POST /bluetooth)`.
+
+**E2E.** `test_sta_join_capture.py` and `test_switch_ble_reverts_to_origin.py` send the bodiless
+`POST /bluetooth`. New `test_sta_bluetooth_preflight_answered`: a browser-shaped
+`OPTIONS /bluetooth` (`Origin`, `Access-Control-Request-Method: POST`,
+`Access-Control-Request-Headers: content-type`) must answer 2xx with
+`Access-Control-Allow-Origin: *` and `Access-Control-Allow-Headers`, must not touch the
+transport state (`/status` still `wifi_sta`), then the real POST re-advertises. Android:
+`tests.sh` gains a default closing `_return_to_ble_phase` (`WIFI_AP_RETURN=0` skips) that runs
+`wifi-ap-to-ble.yaml` and requires `SoftAP teardown armed (POST /bluetooth)` +
+`SoftAP down: BLE advertising restored (low energy fallback)` in the serial log; the
+`WIFI_AP_FALLBACK=1` phase now ends on the `wifi-ap-ble-restored.yaml` assertion instead of
+"verify interactively". *(Not run this round — no ESP32 serial port was attached.)*
+
+### Amendment 7 — Wi-Fi → BLE switch: coexistence until the new link is confirmed (no revert ladder)
+
+**Bench (2026-08-22, web app, STA origin).** `POST /bluetooth` → the firmware tore Wi-Fi down
+FIRST, re-advertised BLE, no central subscribed within 30 s → `SWITCH_FAILED:ble` → the
+Amendment 3 revert ladder rejoined the STA from the RAM snapshot **beside the advertising
+NimBLE** → `wifi_hw_start → coex_update_lpclk_interval → coex_core_disable → abort()` →
+reboot. Root cause of the abort: `disablePowerSave()` (Amendment 5) had put the Wi-Fi driver at
+`WIFI_PS_NONE` (legal, BT down); `esp_wifi_set_ps()` writes a static the Arduino `WIFI_OFF`
+path's `esp_wifi_deinit()` does not reset, so the rejoin started Wi-Fi at PS_NONE with the BT
+controller up — IDF's "modem sleep must be enabled when both are on" rule. The Arduino sticky
+`_sleepEnabled` is only re-applied on `STA_START`, after the hardware start that aborts, and
+`WiFi.setSleep()` never reaches the driver in AP-only mode, so the previous belt-and-braces in
+`bleConnectivity::init()` could not have caught it either.
+
+**Design change (requester).** The window in which the phone had NO transport at all was the
+fragility. Per the contract text that already existed ("the device does NOT tear Wi-Fi down until
+the new BLE link is confirmed") and the exclusivity spec's sanctioned overlap ("while a switch
+establishes the new link"), `PendingSwitch::BleWaiting` is now a **coexistence window**:
+
+- Entry (`processPendingSwitch`, loop): `wifiManager::enableModemSleepForBle()` (the renamed
+  `restoreModemSleepBeforeTeardown`: `esp_wifi_set_ps(MIN_MODEM)` in the DRIVER, public, also run
+  by every Wi-Fi teardown) → `bleConnectivity::init()` → `startAdvertising()`. **Wi-Fi is kept**:
+  HTTP keeps serving, `/status` / STATUS keep reporting the Wi-Fi kind, a re-POST is 409.
+  Serial: `switch ble START — BLE advertising beside <kind>, Wi-Fi kept up`.
+- Success on `isLinkReadyEmitted()` (the app's CCCD subscribe): `setActiveTransport(BleActive)`
+  emits `TRANSPORT:ble` over the NEW link first, then `httpServer::stop()`, `mdnsManager::stop()`,
+  `wifiManager::disconnect()` (AP or STA), `bleConnectivity::onWifiDown()`. Serial:
+  `transport <kind> -> ble`, `switch ble SUCCESS — Wi-Fi torn down after LINK_READY`. The LED
+  handover uses `rgbLed::onWifiIdle(isCentralConnected)`, NOT `onBleConnected()`:
+  the latter no-ops while `wifiOwnsLed()` (the RGB state is still `WifiConnected`
+  green at that instant), so it would leave the LED stuck green; `onWifiIdle` is
+  the ungated "Wi-Fi released the LED" transition → solid blue for the
+  subscribed central (advertising blink if it dropped in the same tick).
+- Timeout (`BLE_SWITCH_WAIT_LINK_READY_MS`, 30 s): `notifySwitchFailed("ble")` +
+  `notifyTransport(<old>)` (contract: `TRANSPORT:<old>` follows `SWITCH_FAILED`; reaches a
+  connected-but-unsubscribed central only), `bleConnectivity::teardown()`, then the new
+  `wifiManager::restoreLinkPowerAfterBle()` (= `disablePowerSave()` + STA
+  `reassertLinkPowerState()`). Serial: `switch ble timeout — BLE dropped, <kind> kept`. Nothing
+  to revert: the link was never left.
+- **Deleted**: `PendingSwitch::BleReverting`, `RevertStage`, `s_switchOriginMode`, the RAM
+  session snapshot (`s_sessionWifiSsid/Password/Mode`), both BleReverting arms, and the
+  AP-without-central shortcut (`requestSoftApStopToBle` / `s_pendingApStop` / `s_apStopToBle`,
+  step 3 of `processSoftApLifetime`) — one path for every origin.
+- Hazards closed: `processBleCentralDisconnect()` returns early during BleWaiting (a central that
+  connects and drops before subscribing neither cancels the switch nor costs the STA; NimBLE's
+  `onDisconnect` already resumes advertising); `processSoftApLifetime` calls
+  `wifiManager::noteApActivity()` while a switch is pending so the AP idle deadline cannot
+  expire underneath the window; the BLE `STATUS` handler answers `ble` when
+  `transport::bleSwitchLinkReady()` (subscribe seen, loop tick not yet run) so the app never
+  sees the departing Wi-Fi kind on the new link. `finalizeWifiBringUp` is untouched —
+  Wi-Fi bring-up still tears BLE down (`test_startap_tears_ble.py` stands).
+
+**E2E.** `test_switch_ble_reverts_to_origin.py` → `test_switch_ble_timeout_keeps_wifi.py`
+(STA answers `/status` throughout the window with no two consecutive misses, device discoverable
+over BLE during the window and NOT after it, same SSID/lease after — also the regression guard for
+the coex abort). `test_sta_to_ble_switch`: `/status` still answers right after the 200; after
+`LINK_READY` the central must receive `TRANSPORT:ble`, THEN HTTP dies within 10 s with the BLE
+link intact. `tests.sh` `_return_to_ble_phase` witnesses: `switch ble START — BLE advertising
+beside wifi_ap`, `transport wifi_ap -> ble`, `switch ble SUCCESS — Wi-Fi torn down after
+LINK_READY`. Not run this round (no ESP32 attached). `./test.sh all` green.

@@ -7,10 +7,10 @@
 // This module answers one question — "which radio is the app talking to right
 // now?" — and owns everything that can change the answer: the deferred Wi-Fi op
 // queue (CONNECT / START_AP / HOTSPOT / SCAN_WIFI), the SWITCH:<kind> state
-// machine and its revert ladder, the teardown that follows a BLE central
+// machine (coexistence window), the teardown that follows a BLE central
 // leaving, and the SoftAP surface lifetime.
 //
-// The `ActiveTransport`, `PendingWifiOp`, `PendingSwitch` and `RevertStage`
+// The `ActiveTransport`, `PendingWifiOp` and `PendingSwitch`
 // enums are deliberately NOT exported: every legal transition has a named verb
 // below, so no caller can put the state machine somewhere it does not expect to
 // be.
@@ -28,7 +28,7 @@ const char* activeTransportKind();
 bool isWifiTransport();
 
 // True iff a SWITCH is in flight. Used by the handleBleCommand SWITCH arm and
-// the HTTP `POST /transport` handler to reject a second switch mid-SWITCHING
+// the HTTP `POST /bluetooth` handler to reject a second switch mid-SWITCHING
 // without aborting the in-flight one (feature.md §2.3.1 re-entrancy — BLE emits
 // SWITCH_FAILED:<2nd-kind>; HTTP 409 {"error":"SWITCH_IN_PROGRESS"}).
 bool transportSwitchPending();
@@ -68,16 +68,17 @@ bool wifiWorkPendingOrActive();
 // cleared as a whole.
 void cancelPendingWifiWork();
 
-// Enter the SWITCH:ble state machine: emit SWITCHING:ble, snapshot the origin
-// mode for the revert-on-failure ladder, and arm the bounded LINK_READY wait
-// that processPendingSwitch() drives. Shared verbatim by the BLE SWITCH arm and
-// the HTTP `POST /transport` handler so the two cannot drift.
+// Enter the SWITCH:ble state machine: emit SWITCHING:ble and arm the bounded
+// LINK_READY wait that processPendingSwitch() drives — Wi-Fi is KEPT and BLE
+// comes up beside it until the app confirms on the new link. Shared verbatim
+// by the BLE SWITCH arm and the HTTP `POST /bluetooth` handler so the two
+// cannot drift.
 void beginBleSwitch();
 
-// `POST /transport {"transport":"ble"}` with a SoftAP up and no central
-// attached: schedule the AP surface teardown behind the flush grace window
-// rather than running the full LINK_READY wait, which no central could satisfy.
-void requestSoftApStopToBle();
+// True between the app's subscribe on the new BLE link and the loop() tick
+// that finalises the switch: a STATUS answered in that gap must already say
+// `ble` (the HTTP surface is on its way out), not the transport being left.
+bool bleSwitchLinkReady();
 
 // NimBLE onDisconnect hook — flags Wi-Fi teardown for loop(). Must not touch
 // WiFi/HTTP/mDNS itself.

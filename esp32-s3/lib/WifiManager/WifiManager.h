@@ -98,6 +98,13 @@ void disablePowerSave();
 // that associated under modem sleep while BLE was up. Same legality rule as
 // disablePowerSave(); no-op unless associated.
 void reassertLinkPowerState();
+// MIN_MODEM in the DRIVER (not just the Arduino sticky) while Wi-Fi is alive —
+// mandatory before bleConnectivity::init() beside a live STA/AP, and run by
+// every Wi-Fi teardown so a later bring-up never starts at PS_NONE beside BT.
+void enableModemSleepForBle();
+// disablePowerSave() + (STA) reassertLinkPowerState(): after BLE went down
+// again with the Wi-Fi link kept. Legal only with the BT controller deinited.
+void restoreLinkPowerAfterBle();
 // True while our mode says associated/AP and the driver agrees (STA/HOTSPOT).
 bool isLinkUp();
 

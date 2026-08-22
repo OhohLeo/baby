@@ -5,7 +5,7 @@ import {
   WIFI_CONNECT_TIMEOUT_MS,
 } from '@/constants/ble';
 import * as ble from '@/services/ble';
-import { fetchStatus, postSleep, postTransport } from '@/services/http';
+import { fetchStatus, postSleep, postBluetooth } from '@/services/http';
 import * as networkBinding from '@/services/network-binding';
 import {
   switchToBluetooth,
@@ -40,7 +40,7 @@ jest.mock('@/services/ble', () => ({
 jest.mock('@/services/http', () => ({
   __esModule: true,
   fetchStatus: jest.fn(),
-  postTransport: jest.fn(),
+  postBluetooth: jest.fn(),
   postSleep: jest.fn(),
 }));
 
@@ -62,7 +62,7 @@ const bleMock = ble as unknown as {
   subscribeWifiProvisioning: jest.Mock;
 };
 const statusMock = fetchStatus as unknown as jest.Mock;
-const postTransportMock = postTransport as unknown as jest.Mock;
+const postBluetoothMock = postBluetooth as unknown as jest.Mock;
 const joinSupportedMock = networkBinding.isLocalNetworkJoinSupported as unknown as jest.Mock;
 const connectDeviceMock = connectDevice as unknown as jest.Mock;
 
@@ -119,7 +119,7 @@ beforeEach(() => {
   mockProvisioningHandlers = null;
   joinSupportedMock.mockReturnValue(true);
   statusMock.mockResolvedValue(STA_STATUS);
-  postTransportMock.mockResolvedValue({ kind: 'switching', transport: 'ble' });
+  postBluetoothMock.mockResolvedValue({ kind: 'switching', transport: 'ble' });
   connectDeviceMock.mockResolvedValue(undefined);
 });
 
@@ -301,7 +301,7 @@ describe('switchToBluetooth', () => {
     await promise;
   }
 
-  it('POSTs /transport ble to the device IP, reconnects BLE, and lands on Bluetooth', async () => {
+  it('POSTs /bluetooth to the device IP, reconnects BLE, and lands on Bluetooth', async () => {
     const updateDevice = jest.fn();
 
     await runSwitchToLow(makeHighDevice(), updateDevice);
@@ -309,7 +309,7 @@ describe('switchToBluetooth', () => {
     expect(updateDevice).toHaveBeenNthCalledWith(1, 'device-1', {
       connectionSwitch: { target: 'bluetooth', state: 'switching', step: 'requesting' },
     });
-    expect(postTransportMock).toHaveBeenCalledWith('ble', 'http://192.168.4.1');
+    expect(postBluetoothMock).toHaveBeenCalledWith('http://192.168.4.1');
     // The reconnect is forced onto BLE (even though the live Device still says
     // 'wifi') with the U8 boot probe off — the old HTTP surface must not be
     // adopted as Wi-Fi mid-switch.
@@ -339,7 +339,7 @@ describe('switchToBluetooth', () => {
       updateDevice,
     });
 
-    expect(postTransportMock).not.toHaveBeenCalled();
+    expect(postBluetoothMock).not.toHaveBeenCalled();
     expect(connectDeviceMock).not.toHaveBeenCalled();
     expect(updateDevice).toHaveBeenCalledTimes(1);
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
@@ -349,7 +349,7 @@ describe('switchToBluetooth', () => {
   });
 
   it('treats a no-op "active" answer like an accepted switch (BLE reconnect still runs)', async () => {
-    postTransportMock.mockResolvedValue({ kind: 'active', transport: 'ble' });
+    postBluetoothMock.mockResolvedValue({ kind: 'active', transport: 'ble' });
     const updateDevice = jest.fn();
 
     await runSwitchToLow(makeHighDevice(), updateDevice);
@@ -365,7 +365,7 @@ describe('switchToBluetooth', () => {
     ['rejected (409 busy)', { kind: 'rejected', error: 'CAPTURE_IN_PROGRESS' }],
     ['failed (503 reverted)', { kind: 'failed' }],
   ])('surfaces a %s outcome as failed without touching BLE', async (_label, outcome) => {
-    postTransportMock.mockResolvedValue(outcome);
+    postBluetoothMock.mockResolvedValue(outcome);
     const updateDevice = jest.fn();
 
     await switchToBluetooth(makeHighDevice(), { updateDevice });
@@ -375,7 +375,7 @@ describe('switchToBluetooth', () => {
   });
 
   it('marks the switch failed when the POST itself throws', async () => {
-    postTransportMock.mockRejectedValue(new Error('network down'));
+    postBluetoothMock.mockRejectedValue(new Error('network down'));
     const updateDevice = jest.fn();
 
     await switchToBluetooth(makeHighDevice(), { updateDevice });
@@ -405,7 +405,7 @@ describe('switchToBluetooth', () => {
 
     await runSwitchToLow(makeHighDevice({ ip: undefined }), updateDevice);
 
-    expect(postTransportMock).toHaveBeenCalledWith('ble', undefined);
+    expect(postBluetoothMock).toHaveBeenCalledWith(undefined);
   });
 });
 

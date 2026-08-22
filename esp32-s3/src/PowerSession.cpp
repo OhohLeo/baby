@@ -188,7 +188,7 @@ void enterDeepSleep() {
 // Shared long-press action, also reachable from the serial bench escape
 // below: open/renew the BLE advertising window, or — when a Wi-Fi transport
 // is active — force Low energy through the same internal path as
-// `POST /transport {"ble"}` (exclusivity invariant: a bare
+// `POST /bluetooth` (exclusivity invariant: a bare
 // startAdvertising() would no-op against a deinit'd stack and leave a mixed
 // state). Safe from loopTask only — the same context the HTTP handler calls
 // it from; the NimBLE host task must not queue Wi-Fi work directly.
@@ -280,7 +280,7 @@ void handleSerialBenchWake() {
 // spinning like the wake-path classifier does.
 //   short press -> capture a photo
 //   long press  -> force Low energy: when a Wi-Fi transport is active, run the
-//                  same switch-to-BLE path as `POST /transport {"ble"}`
+//                  same switch-to-BLE path as `POST /bluetooth`
 //                  (physical escape hatch); otherwise start BLE advertising if
 //                  it isn't already running
 void handleButtonWhileAwake() {

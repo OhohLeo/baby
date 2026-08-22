@@ -240,7 +240,7 @@ constexpr uint16_t SOFTAP_STA_INACTIVE_TIMEOUT_S = 60;
 
 // Flush window between "the AP must go down" and actually dropping the radio.
 // httpServer::stop() DELETES the WebServer and with it the client socket, so an
-// explicit POST /transport {"ble"} teardown would otherwise race its own 200 OK
+// explicit POST /bluetooth teardown would otherwise race its own 200 OK
 // to the phone. loop() keeps pumping handleClient() through this window, and
 // deep sleep is held off for the same span afterwards so final ACKs/FINs get
 // out. Deliberately staggered from SOFTAP_IDLE_TIMEOUT_MS rather than
@@ -341,17 +341,17 @@ constexpr char BLE_PAYLOAD_PHOTO[] = "PHOTO";
 constexpr char BLE_PAYLOAD_PHOTO_FAILED[] = "PHOTO_FAILED";
 // Switchable transport (feature: switchable-transport / contracts/ble
 // gatt-profile.yaml). SWITCHING:<kind> is emitted mid-switch (the target
-// kind); SWITCH_FAILED:<kind> is emitted on a switch that fails and reverts
-// (the requested kind). Colon concatenated by bleConnectivity::notifySwitch{,
+// kind); SWITCH_FAILED:<kind> is emitted on a switch that fails, the device
+// staying on its prior transport (the requested kind). Colon concatenated by bleConnectivity::notifySwitch{,
 // Failed}, matching the NETWORKS / TRANSPORT style.
 constexpr char BLE_PAYLOAD_SWITCHING[] = "SWITCHING";
 constexpr char BLE_PAYLOAD_SWITCH_FAILED[] = "SWITCH_FAILED";
-// SWITCH:ble bounded wait for a BLE central to (re-)subscribe after the
-// device re-advertises (esp32_spec §4.3 / feature.md §2.3.1 R1 #2). Kept at
-// the contract's ≤ 30 s cap so the app's client-side switch timeout can
-// match (≥ this value). On timeout the device emits SWITCH_FAILED:ble and
-// reverts to Wi-Fi; if the STA revert itself also fails, after 3 attempts
-// the device falls back to SoftAP (esp32_spec §4.3).
+// SWITCH:ble bounded wait for a BLE central to (re-)subscribe on the link the
+// device advertises BESIDE its kept Wi-Fi transport (esp32_spec §4.3 /
+// Amendment 7 / feature.md §2.3.1 R1 #2). Kept at the contract's ≤ 30 s cap
+// so the app's client-side switch timeout can match (≥ this value). On
+// timeout the device emits SWITCH_FAILED:ble and drops BLE again; Wi-Fi never
+// went down, so the device is exactly where the switch started.
 constexpr uint32_t BLE_SWITCH_WAIT_LINK_READY_MS = 30000;
 
 // Photo capture FreeRTOS task (Core 1). Camera + SD write must not share the

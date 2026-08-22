@@ -223,12 +223,26 @@ function connectionTargetOf(kind: string): ConnectionMode | null {
 
 /**
  * Map a BLE Status token (`TRANSPORT:` / `SWITCHING:` /
- * `SWITCH_FAILED:`) onto Device field updates.
+ * `SWITCH_FAILED:`) onto Device field updates. `bluetoothSwitchInFlight`
+ * tells it a Wi-Fi → Bluetooth switch the app started is still running.
  */
-export function applyBleV2StatusToken(token: string): Partial<Device> | null {
+export function applyBleV2StatusToken(
+  token: string,
+  { bluetoothSwitchInFlight = false }: { bluetoothSwitchInFlight?: boolean } = {},
+): Partial<Device> | null {
   const transportPrefix = `${BLE_PAYLOAD_TOKENS.TRANSPORT}:`;
   if (token.startsWith(transportPrefix)) {
     const kind = token.slice(transportPrefix.length);
+    // Coexistence window: the device keeps its Wi-Fi transport up (and
+    // reports it) until the app has subscribed on the new BLE link. A
+    // `TRANSPORT:wifi_*` that lands on that link mid-switch — a STATUS
+    // answered before the firmware finalised — describes the transport being
+    // LEFT, not a change of heart; painting it would flip a device the user
+    // just moved to Bluetooth back to Wi-Fi. `TRANSPORT:ble` is the
+    // confirmation and always applies.
+    if (bluetoothSwitchInFlight && kind !== 'ble') {
+      return null;
+    }
     const update = applyDeviceTransport(kind);
     // `TRANSPORT:ble` is the wire saying BLE is the active control channel, and
     // under the exclusivity invariant that IS Bluetooth mode (the same rule

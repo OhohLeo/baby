@@ -4,7 +4,7 @@ import {
   WIFI_CONNECT_TIMEOUT_MS,
 } from '@/constants/ble';
 import * as ble from '@/services/ble';
-import { postSleep, postTransport, type TransportSwitchOutcome } from '@/services/http';
+import { postBluetooth, postSleep, type TransportSwitchOutcome } from '@/services/http';
 import type { Device, DevicePatch, ConnectionMode, ConnectionSwitchStep } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import {
@@ -192,13 +192,16 @@ export async function switchToWifiNetwork(device: Device, options: SwitchOptions
 }
 
 /**
- * Wi-Fi → Bluetooth: `POST /transport {"transport":"ble"}`, then a bounded BLE
- * reconnect (the firmware re-advertises and waits ≤30 s for a central before
- * reverting to Wi-Fi). The HTTP surface going away after an accepted request
- * is the documented expected teardown — `useSoftApJoin`'s status poll is
- * gated off while `connectionSwitch.target === 'bluetooth'` so the silence is not read
- * as the AP dying. Rejected (409 busy / 400) and failed (503) outcomes leave
- * the device on Wi-Fi and surface as `connectionSwitch: failed`.
+ * Wi-Fi → Bluetooth: `POST /bluetooth`, then a bounded BLE reconnect. The
+ * firmware KEEPS Wi-Fi up and advertises BLE beside it (coexistence window,
+ * ≤30 s); our GATT connect + Status subscribe is what confirms the switch —
+ * the device answers `LINK_READY` then `TRANSPORT:ble` on the new link and
+ * only then drops the Wi-Fi surface. If we never subscribe in time it drops
+ * BLE again and stays on Wi-Fi: a failed switch leaves the device exactly
+ * where it was. `useSoftApJoin`'s status poll is gated off (both the
+ * still-answering and the gone-away phases) while
+ * `connectionSwitch.target === 'bluetooth'`. Rejected (409 busy / 400) and
+ * failed (503) outcomes surface as `connectionSwitch: failed`.
  */
 export async function switchToBluetooth(
   device: Device,
@@ -221,7 +224,7 @@ export async function switchToBluetooth(
   const baseUrl = device.ip ? `http://${device.ip}` : undefined;
   let outcome: TransportSwitchOutcome;
   try {
-    outcome = await postTransport('ble', baseUrl);
+    outcome = await postBluetooth(baseUrl);
   } catch {
     markFailed(updateDevice, device.id, 'bluetooth', 'requesting');
     return;
@@ -245,8 +248,9 @@ export async function switchToBluetooth(
     markStep(updateDevice, device.id, 'bluetooth', 'verifying');
     try {
       await connectDevice(device, { updateDevice, via: 'ble', skipBootProbe: true });
-      // Paired: BLE is the live channel again (LINK_READY / TRANSPORT:ble
-      // from the session confirm the steady state). Clear the Wi-Fi paint in
+      // Paired: the session's CCCD subscribe is what the firmware takes as
+      // the confirmation — `LINK_READY` / `TRANSPORT:ble` follow on this link
+      // and the Wi-Fi surface goes away after them. Clear the Wi-Fi paint in
       // the same patch the mode flips in.
       updateDevice(device.id, { ...softApLostUpdate(), connectionSwitch: undefined });
       return;

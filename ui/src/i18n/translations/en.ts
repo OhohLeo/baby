@@ -72,6 +72,8 @@ const en = {
     modeSwitchFailed: 'Could not switch connection mode. The device kept its current mode.',
     modeBluetoothUnavailable:
       'Bluetooth is unavailable for devices added over Wi-Fi — the app has no Bluetooth identity for them.',
+    modeBluetoothWebUnavailable:
+      'Switching back to Bluetooth isn’t available in the web app. Open the mobile app to return the camera to Bluetooth.',
     // Shown while a Wi-Fi mode is active, where the OTHER Wi-Fi mode is absent
     // from the picker: changing the camera's Wi-Fi arrangement is a Bluetooth
     // request, and Bluetooth is off while Wi-Fi is up.
@@ -313,6 +315,7 @@ export type TranslationDictionary = {
     modeSwitchingWifi: string;
     modeSwitchFailed: string;
     modeBluetoothUnavailable: string;
+    modeBluetoothWebUnavailable: string;
     modeWifiSwapHint: string;
     modeWifiDirectUnavailable: string;
     hotspotFailedTitle: string;

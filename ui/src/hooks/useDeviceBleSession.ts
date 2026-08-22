@@ -69,6 +69,17 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
 
   const deviceId = device?.id ?? null;
   const btState = device?.btState ?? 'disconnected';
+  // Read at token time (the subscription effect must not re-run per render):
+  // is the app mid Wi-Fi → Bluetooth switch on this device? Synced in an effect
+  // rather than during render — a token can only arrive after the commit that
+  // set it, so the one-commit lag is immaterial.
+  const bluetoothSwitchInFlight =
+    device?.connectionSwitch?.target === 'bluetooth' &&
+    device.connectionSwitch.state === 'switching';
+  const bluetoothSwitchInFlightRef = useRef(false);
+  useEffect(() => {
+    bluetoothSwitchInFlightRef.current = bluetoothSwitchInFlight;
+  }, [bluetoothSwitchInFlight]);
   const isSoftAp = device?.currentTransport === 'wifi_ap';
   // Exclusive connection model: the firmware fully tears BLE down on EVERY Wi-Fi
   // bring-up, so a BLE drop is EXPECTED whenever a Bluetooth→Wi-Fi switch is in
@@ -250,7 +261,9 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
         console.warn('useDeviceBleSession: PHOTO_FAILED', { deviceId });
       }
 
-      const mapped = applyBleV2StatusToken(token);
+      const mapped = applyBleV2StatusToken(token, {
+        bluetoothSwitchInFlight: bluetoothSwitchInFlightRef.current,
+      });
       if (mapped) {
         updateDevice(deviceId, mapped);
       }

@@ -361,10 +361,55 @@ ApTick tickSoftAp() {
     return deadlineReached(millis(), s_apDeadlineMs) ? ApTick::Expired : ApTick::Alive;
 }
 
+// Undo disablePowerSave() while the driver is still alive — the ONE legal way
+// to bring Bluetooth (back) up beside a live Wi-Fi transport, and what every
+// Wi-Fi teardown runs first. The power-save mode is not a per-init setting:
+// esp_wifi_set_ps() writes a static inside the Wi-Fi library that
+// esp_wifi_deinit() does not reset, and the Arduino WIFI_OFF path deinits the
+// driver. So a STA that ran at PS_NONE (legal: BT was down) leaves PS_NONE
+// behind for the NEXT bring-up, and a bring-up beside an advertising NimBLE
+// then aborts in wifi_hw_start → coex_update_lpclk_interval →
+// coex_core_disable (hardware-observed 2026-08-22 on the old revert ladder;
+// the "Should enable WiFi modem sleep when both WiFi and Bluetooth are
+// enabled" rule). The Arduino sticky _sleepEnabled is only re-applied on
+// STA_START, which is after the hardware start that aborts, and WiFi.setSleep
+// never reaches the driver in AP-only mode — so the driver itself must be put
+// back at MIN_MODEM here. Legal in every state; no-op when the driver is not
+// initialised.
+void enableModemSleepForBle() {
+    wifi_ps_type_t prev = WIFI_PS_MIN_MODEM;
+    if (esp_wifi_get_ps(&prev) != ESP_OK) {
+        return;  // driver not initialised — nothing retained to undo
+    }
+    (void)WiFi.setSleep(WIFI_PS_MIN_MODEM);  // sticky wrapper state too
+    const esp_err_t err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    if (err != ESP_OK) {
+        LOG_WARNING(TAG_WIFI, "esp_wifi_set_ps(MIN_MODEM) before teardown failed: %d",
+                    static_cast<int>(err));
+        return;
+    }
+    if (prev == WIFI_PS_NONE) {
+        LOG_INFO(TAG_WIFI, "modem sleep re-enabled for BLE (ps=%d -> %d)", static_cast<int>(prev),
+                 static_cast<int>(WIFI_PS_MIN_MODEM));
+    }
+}
+
+// Mirror of enableModemSleepForBle(): once Bluetooth is fully deinited again
+// (a SWITCH:ble that timed out beside a kept Wi-Fi link), lift modem sleep
+// and, on a STA, re-announce PM=0 to the AP. Same legality rule as
+// disablePowerSave(): BT must be down.
+void restoreLinkPowerAfterBle() {
+    disablePowerSave();
+    if (currentMode == WifiMode::STA) {
+        reassertLinkPowerState();
+    }
+}
+
 bool stopSoftAp() {
     if (currentMode != WifiMode::AP) {
         return false;
     }
+    enableModemSleepForBle();
     WiFi.softAPdisconnect(true);
     currentMode = WifiMode::IDLE;
     s_apDeadlineMs = 0;
@@ -422,6 +467,7 @@ void disconnect() {
     // two teardown entry points cannot drift apart. It returns false when no AP
     // was up, which is the STA/HOTSPOT branch below.
     if (!stopSoftAp()) {
+        enableModemSleepForBle();
         WiFi.disconnect(true, true);
         currentMode = WifiMode::IDLE;
         preferBalanceCoex();

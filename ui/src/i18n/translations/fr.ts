@@ -65,6 +65,8 @@ const fr: TranslationDictionary = {
     modeSwitchFailed: 'Impossible de changer de mode de connexion. L’appareil a conservé son mode.',
     modeBluetoothUnavailable:
       'Le Bluetooth est indisponible pour les appareils ajoutés en Wi-Fi — l’application n’a pas d’identité Bluetooth pour eux.',
+    modeBluetoothWebUnavailable:
+      'Le retour au Bluetooth n’est pas disponible dans l’application web. Ouvrez l’application mobile pour repasser la caméra en Bluetooth.',
     modeWifiSwapHint:
       'Pour utiliser l’autre option Wi-Fi, passez d’abord en Bluetooth — la caméra n’accepte un changement de Wi-Fi qu’en Bluetooth.',
     modeWifiDirectUnavailable:

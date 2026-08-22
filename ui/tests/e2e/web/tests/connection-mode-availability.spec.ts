@@ -29,6 +29,8 @@ const networkSegment = (page: Page) => page.getByLabel('Rejoin network', { exact
 
 const SWAP_HINT =
   'To use the other Wi-Fi option, switch to Bluetooth first — the camera only accepts a Wi-Fi change over Bluetooth.';
+const BLUETOOTH_WEB_UNAVAILABLE =
+  'Switching back to Bluetooth isn’t available in the web app. Open the mobile app to return the camera to Bluetooth.';
 const DIRECT_UNAVAILABLE =
   'Direct connection is unavailable here — this app cannot join the camera’s Wi-Fi itself. Use Rejoin network instead.';
 
@@ -68,15 +70,18 @@ test.describe('Connection mode — which options exist', () => {
     await joinHomeNetwork(page);
     await expect(page.getByLabel('Wi-Fi Connected').first()).toBeVisible({ timeout: 30000 });
 
-    // Rule 2 (and rule 1 again — on web they agree). The active Wi-Fi mode
-    // stays listed because it is the current selection; leaving is still
-    // offered in both directions that work.
+    // The active Wi-Fi mode stays listed (current selection); No connection is
+    // still offered. Bluetooth stays VISIBLE but is disabled here: on web the
+    // switch back to Bluetooth cannot complete (no Web Bluetooth reconnect by
+    // address), so it is offered disabled with an explanation.
     await expect(networkSegment(page)).toBeVisible();
     await expect(offSegment(page)).toBeVisible();
     await expect(bluetoothSegment(page)).toBeVisible();
     await expect(directSegment(page)).toHaveCount(0);
 
-    // An option that silently vanishes reads as a bug, so it is explained.
-    await expect(page.getByText(SWAP_HINT)).toBeVisible();
+    // The web hint is shown; the swap hint's advice ("switch to Bluetooth
+    // first") is impossible on web, so it is suppressed in its favour.
+    await expect(page.getByText(BLUETOOTH_WEB_UNAVAILABLE)).toBeVisible();
+    await expect(page.getByText(SWAP_HINT)).toHaveCount(0);
   });
 });

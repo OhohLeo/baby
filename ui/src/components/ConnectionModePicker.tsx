@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { SegmentedButtons, Text } from 'react-native-paper';
 import type { IconSource } from 'react-native-paper/lib/typescript/components/Icon';
 import type { Device, ConnectionMode } from '@/types/device';
@@ -106,7 +106,11 @@ const MODE_ICON: Record<ConnectionMode, IconSource> = {
  * Beyond that: every segment is disabled mid-switch (re-entrancy guard —
  * mirrors the firmware's 409) and when the device is unreachable on every
  * channel; Bluetooth stays permanently disabled for Wi-Fi-added devices, which
- * have no BLE identity.
+ * have no BLE identity; and — on WEB only — Bluetooth is disabled while the
+ * device is on Wi-Fi, because Web Bluetooth cannot reconnect by address to
+ * complete the switch (the mobile app can, so it is unaffected). These use the
+ * disabled+hint treatment, not hiding, because Bluetooth is a core mode the
+ * user must still see.
  *
  * Once the device is asleep every segment is disabled, because there is no
  * radio left to ask. Waking it is the devices sheet's job, not this picker's.
@@ -122,6 +126,13 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
   const canEdit = isDeviceReachable(device);
   const hotspotCapable = isLocalNetworkJoinSupported();
   const onWifi = isWifiMode(mode);
+  // Web only: a Wi-Fi → Bluetooth switch cannot be completed in the browser.
+  // Web Bluetooth has no reconnect-by-address (unlike the mobile app's
+  // react-native-ble-plx), so once the device is on Wi-Fi and BLE was torn
+  // down, the page cannot re-open the GATT link the switch needs — it would
+  // just fail after the firmware's 30 s window. Offer it disabled with an
+  // explanation rather than letting it fail silently. Native is unaffected.
+  const bluetoothFromWifiUnsupported = onWifi && Platform.OS === 'web';
   // Optimistic: show the target while the switch runs (Paper SegmentedButtons
   // would otherwise snap back mid-flight).
   const shown: ConnectionMode =
@@ -131,7 +142,7 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
     if (switching || value === mode) {
       return;
     }
-    if (value === 'bluetooth' && bluetoothLocked) {
+    if (value === 'bluetooth' && (bluetoothLocked || bluetoothFromWifiUnsupported)) {
       return;
     }
     DISPATCH[value as ConnectionMode]?.(device, updateDevice);
@@ -162,7 +173,7 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
       value: 'bluetooth',
       icon: MODE_ICON.bluetooth,
       ...accent(t.bluetooth),
-      disabled: switching || bluetoothLocked || !canEdit,
+      disabled: switching || bluetoothLocked || bluetoothFromWifiUnsupported || !canEdit,
       accessibilityLabel: translate('settings.modeBluetooth'),
     },
     ...(showDirect
@@ -205,7 +216,14 @@ const ConnectionModePicker: React.FC<ConnectionModePickerProps> = ({ device }) =
           {translate('settings.modeBluetoothUnavailable')}
         </Text>
       ) : null}
-      {onWifi ? (
+      {bluetoothFromWifiUnsupported ? (
+        <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
+          {translate('settings.modeBluetoothWebUnavailable')}
+        </Text>
+      ) : null}
+      {/* Suppressed on web while on Wi-Fi: its advice ("switch to Bluetooth
+          first") is impossible there — the hint above says why instead. */}
+      {onWifi && !bluetoothFromWifiUnsupported ? (
         <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
           {translate('settings.modeWifiSwapHint')}
         </Text>

@@ -101,15 +101,21 @@ services:
       # network", and the device stores no credentials (nothing about a
       # connection survives a power cycle); joining a network is always a
       # fresh CONNECT:<ssid>:<password> after a SCAN_WIFI.
-      # SWITCH:ble emits SWITCHING:ble, brings the BLE link up (see §2.3 of
-      # feature.md), and on success emits the existing LINK_READY (BLE central
-      # connected) plus TRANSPORT:ble. On failure it emits SWITCH_FAILED:ble
-      # and returns the device to the mode the switch started from — in the
-      # link itself: a STA/hotspot origin is rejoined from credentials held in
-      # RAM for this power cycle, a SoftAP origin is re-raised, and a failed
-      # origin rejoin falls back to SoftAP (success re-emits the usual Wi-Fi
-      # bring-up tokens and TRANSPORT:wifi_*); if that too fails the ladder
-      # ends with a terminal SWITCH_FAILED:ble and BLE stays advertising.
+      # SWITCH:ble emits SWITCHING:ble and opens a COEXISTENCE window: the
+      # active Wi-Fi transport is KEPT (its HTTP surface keeps answering, and
+      # `GET /status` / STATUS still report the Wi-Fi kind) while the device
+      # brings BLE up beside it and advertises, for at most the bounded
+      # LINK_READY wait (≤ 30 s). The central's Status subscribe is the
+      # confirmation: the device emits LINK_READY then TRANSPORT:ble over the
+      # NEW link, and only after that tears the Wi-Fi transport down (the app
+      # sees the confirmation before the HTTP surface goes away). A STATUS
+      # written on the new link between the subscribe and that teardown
+      # already answers TRANSPORT:ble. If no central subscribes in time the
+      # device emits SWITCH_FAILED:ble then TRANSPORT:<old_kind> (reaching a
+      # central that connected without subscribing, if any), drops BLE again
+      # and stays exactly where it was — in the link itself, because the
+      # Wi-Fi transport was never dropped. A central that connects and
+      # disconnects again before subscribing does not end the window.
       # SWITCH:<kind> is a valid command and resets the inactivity timer,
       # consistent with every other opcode.
       #
@@ -118,8 +124,10 @@ services:
       # stack is fully torn down on EVERY Wi-Fi bring-up, not only on an
       # explicit SWITCH:wifi. While any wifi_* transport is active the BLE
       # stack is deinitialized (no central can connect, no advertising);
-      # while ble is active the HTTP surface is down. A short overlap exists
-      # only while a switch establishes the new link. Consequently a
+      # while ble is active the HTTP surface is down. The one sanctioned
+      # overlap is the SWITCH:ble window, from SWITCHING:ble until
+      # TRANSPORT:ble (or SWITCH_FAILED:ble): both radios are up, BLE only
+      # advertising/establishing, Wi-Fi still serving. Consequently a
       # successful CONNECT:/START_AP/HOTSPOT: also ends the BLE session — the
       # app MUST treat that disconnect as expected, exactly as for SWITCH:wifi.
       # (A boot rejoin used to belong in that list; the device no longer stores
@@ -175,7 +183,7 @@ services:
       # feature.md §2.3): after SWITCHING:<kind>, the new active transport is
       # reported via TRANSPORT:<new_kind> (the same vocabulary), and after a
       # SWITCH_FAILED:<kind> the device re-emits TRANSPORT:<old_kind> to
-      # signal it reverted to the prior active transport.
+      # signal it stayed on the prior active transport.
       #
       # NETWORKS:<csv> (NORMATIVE formatting):
       #  - The body is a single comma-joined list of SSIDs — no quoting,

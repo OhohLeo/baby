@@ -78,7 +78,7 @@ why this costs nothing on the wire:
 | Mode | `currentTransport` | Entry point |
 | --- | --- | --- |
 | `off` | — (deep sleep) | `ble.writeSleep()` / `postSleep()` |
-| `bluetooth` | `ble` \| `idle` | `POST /transport {"transport":"ble"}` |
+| `bluetooth` | `ble` \| `idle` | `POST /bluetooth` (bodiless — Amendment B16) |
 | `wifi_direct` | `wifi_ap` | `START_AP` over BLE → `useSoftApJoin` |
 | `wifi_network` | `wifi_sta` \| `wifi_hotspot` | `SWITCH:wifi` over BLE → STA confirm |
 
@@ -548,7 +548,7 @@ it, do not fork it):
 - `state.transport` gains `'wifi_ap'` and a `'sleeping'` terminal value.
 - BLE `SLEEP` → emit `GOING_TO_SLEEP`, then mark the link down.
 - `POST /sleep` → 200 `{"status":"sleeping"}` and kill the HTTP surface, exactly as
-  `POST /transport {"ble"}` already does at `:230-236`.
+  `POST /bluetooth` already does at `:230-236`.
 - `START_AP` must set `state.transport = 'wifi_ap'` (today it emits the tokens at `:121-123`
   but leaves the shared state on `idle`) so `wifi_ap` is expressible even though web
   cannot select it.
@@ -559,7 +559,7 @@ it, do not fork it):
   `bluetooth`.
 - **Cases**:
   - `bluetooth → wifi_network` — `SWITCH:wifi`, STA confirm, single Wi-Fi glyph, IP row.
-  - `wifi_network → bluetooth` — `POST /transport {"ble"}` + BLE reconnect, single
+  - `wifi_network → bluetooth` — `POST /bluetooth` + BLE reconnect, single
     Bluetooth glyph, device-name row.
   - `bluetooth → off` — BLE `SLEEP`; sleeping glyph; a `'sleeping'` notification entry
     appears in the rail panel.
@@ -626,7 +626,7 @@ compounding app-side causes, all in the `useSoftApJoin` orbit:
    (→ cleanup → `releaseLocalNetwork()`) and nudged ONE BLE connect 2 s later — but the
    firmware was still in AP mode with BLE fully torn down (exclusivity invariant), and only
    restores advertising after `SOFTAP_IDLE_TIMEOUT_MS` (160 s) or an explicit
-   `POST /transport {"transport":"ble"}` — which had just become unreachable because the
+   `POST /transport {"transport":"ble"}` (now `POST /bluetooth`, B16) — which had just become unreachable because the
    binding was released first, violating this file's own teardown-ordering rule. The nudge
    was additionally dead code in production: it was gated on `cancelled`, which the
    fallback's own transport flip sets before the 2 s delay elapses (only test mocks, which
@@ -645,7 +645,7 @@ compounding app-side causes, all in the `useSoftApJoin` orbit:
   `[2,3,5]` → `[2,3,5,5,5]` s, new `SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS = 4 000`.
   Worst-case wall clock ≈ 44 s — above any plausible DHCP, below the manual path's ~55 s,
   well inside the AP idle window (whose deadline an associated station defers anyway).
-- `fallBackToBle` now sends a best-effort `POST /transport {"transport":"ble"}` (3 s,
+- `fallBackToBle` now sends a best-effort `POST /bluetooth` (3 s,
   no retries — `SOFTAP_FALLBACK_TRANSPORT_POST_TIMEOUT_MS`) over the STILL-BOUND network
   BEFORE the transport flip, for the triggers where the link may still route
   (`health-verify-failed`, `status-poll-exhausted`); `rejoin-exhausted` skips it (the
@@ -670,3 +670,87 @@ gate, retry-while-joined, attempt-floor timing ×3, budget arithmetic reworked f
 floor). Web e2e is unaffected by design — Direct connection is unreachable in a browser
 (see connection-mode-transitions.spec.ts header); the hotspot regressions live in jest and
 on the bench (`wifi-ap-reconnect.yaml`, `WIFI_AP_STABILITY=1`).
+
+### Amendment B16 — `postBluetooth()`: the Wi-Fi → Bluetooth switch must stay CORS-simple
+
+**Symptom (web, 2026-08-22).** Tapping **Bluetooth** from Wi-Fi mode on the web app failed with
+`Could not switch connection mode` while devtools showed `OPTIONS /transport → 404`. Root
+cause on the app side: `postTransport` sent `Content-Type: application/json` + a JSON body, so
+Chromium preflighted the request; the firmware answered the preflight 404; `fetch` rejected with
+a `TypeError`, which `http-retry.ts` classifies as retryable, so the 4-attempt budget collapsed
+instantly (the `attemptFloorMs` doc describes exactly this) and `switchToBluetooth` ended in
+`markFailed(…, 'requesting')`. Native never preflights — web-only.
+
+**Change.** `services/http.ts`: `postTransport(target, baseUrl, options)` →
+`postBluetooth(baseUrl, options)`, `fetch(\`${baseUrl}/bluetooth\`, { method: 'POST' })` with
+**no headers and no body** (a loud comment says why — do not add either). Outcome union
+unchanged except `transport` narrows to `'ble'`. Callers: `transport-switch.ts::switchToBluetooth`
+and `useSoftApJoin.ts::fallBackToBle` (B15). Unit test pins `init.headers === undefined &&
+init.body === undefined`.
+
+**E2E (web).** The in-page `window.fetch` stub can never see a preflight, and neither can
+`page.route()` — a fulfilled route is handed to the renderer without the CORS dance (verified:
+a JSON POST sails through a 404-`OPTIONS` route). So `provisioning-stub.ts` gains
+`httpVia: 'network'` + `staIp`, and `startDeviceHttpServer({ preflight: 'ok' | 'not-found' })`
+runs the device surface as a real Node `http` server on the Playwright host; the stub's
+`WIFI_READY:` announces `127.0.0.1:<port>`, which the app uses verbatim as the URL host, so the
+browser makes a genuinely cross-origin request. `bluetooth-switch-network.spec.ts`:
+(1) the full Rejoin network → Bluetooth journey against a device that 404s `OPTIONS` (the
+pre-fix firmware) — must succeed with `POST /bluetooth` seen and **zero** `OPTIONS`; verified to
+fail if a JSON body is re-added to `postBluetooth`; (2) negative control proving the harness
+observes preflights: a JSON POST is blocked by the 404 `OPTIONS` and allowed by a 204 one.
+Existing specs keep the default `httpVia: 'fetch'`.
+
+**E2E (android).** New `wifi-ap-to-ble.yaml` (tap Bluetooth from the picker in the same
+process, then the shared `wifi-ap-ble-restored.yaml` assertion: no switching/failure copy,
+`Bluetooth Connected`, no `Wi-Fi Connected`, no `192.168.4.1`), driven by `tests.sh` as the
+default closing leg of `e2e android wifi-ap`. Android `fetch` never preflights, so this covers
+the switch itself, not CORS. *(Not run this round — no ESP32 was attached.)*
+
+### Amendment B17 — coexistence window on the Wi-Fi → Bluetooth switch (app side)
+
+Firmware Amendment 7 keeps Wi-Fi up after `POST /bluetooth` until the app's BLE Status subscribe,
+and confirms with `LINK_READY` + `TRANSPORT:ble` on the new link before the HTTP surface goes
+away. `switchToBluetooth` keeps GATT-connect-as-success (the session's subscribe is the firmware's
+trigger, and `TRANSPORT:ble` lands through `applyBleV2StatusToken`); a failed switch now leaves
+the device on Wi-Fi with nothing to revert. Two guards against the overlap:
+
+- `applyBleV2StatusToken(token, { bluetoothSwitchInFlight })` ignores `TRANSPORT:wifi_*` while a
+  Bluetooth switch the app started is `switching` — a STATUS answered on the new link before the
+  firmware finalises describes the transport being LEFT. `useDeviceBleSession` passes the flag
+  through a ref read at token time. Unit-pinned in `wifi-provisioning.test.ts`.
+- `useSoftApJoin::pollStatusOnce` success path is gated on `!bluetoothSwitchInFlight()` like the
+  catch path already was: a `/status` landing mid-window (the AP still answers `wifi_ap`) must
+  not re-assert the transport the user is leaving. Unit-pinned in `useSoftApJoin.test.ts`.
+
+**Web E2E.** `provisioning-stub.ts` models the window: `POST /bluetooth` sets
+`state.switchPending` (transport unchanged, HTTP keeps answering under `exclusiveHttp`); the
+Status characteristic's `startNotifications` with `switchPending` emits `LINK_READY` +
+`TRANSPORT:ble` and only then flips `state.transport = 'ble'`. `startDeviceHttpServer` keeps
+serving after the POST. `stubState(page)` exposes the device side (`window.__babyStub`);
+`connection-mode-transitions.spec.ts` asserts `{transport:'ble', switchPending:false}` after the
+switch — the journey completes through the subscribe, not just the POST. Full web suite green.
+Android: `wifi-ap-to-ble.yaml` unchanged in steps; header + README describe the new serial path.
+
+### Amendment B18 — web disables the Wi-Fi → Bluetooth switch
+
+Web Bluetooth has no reconnect-by-address (unlike the mobile app's ble-plx), so
+once the device is on Wi-Fi and BLE was torn down, the browser cannot re-open
+the GATT link the switch needs — it fails after the firmware's 30 s window
+every time (bench: never succeeds on web, works on mobile). So on **web only**,
+`ConnectionModePicker` disables the Bluetooth segment while the device is on
+Wi-Fi (`bluetoothFromWifiUnsupported = onWifi && Platform.OS === 'web'`), with a
+new hint `settings.modeBluetoothWebUnavailable` ("Open the mobile app…"); the
+`modeWifiSwapHint` ("switch to Bluetooth first") is suppressed there since its
+advice is impossible. Native is unchanged — the round-trip still works and is
+covered by the Android/bleak e2e. Disabled+hint (not hidden), matching the
+existing `bluetoothLocked` treatment, because Bluetooth is a core mode.
+
+**Tests.** Jest `connection-mode-picker.test.tsx`: web disables + no dispatch,
+native still dispatches (Platform.OS mocked). Web e2e: `bluetooth-switch-network`
+repurposed to a real-server regression guard (selecting Bluetooth from Wi-Fi is
+inert and issues **no** `/bluetooth` request); `connection-mode-availability`,
+`connection-mode-transitions` and `settings-transport-switch` updated to assert
+the disabled state + web hint instead of performing the (now impossible) return
+switch. The unused `stubState` stub helper was removed. Full web suite 44 green,
+366 jest, lint/typecheck/dup clean.

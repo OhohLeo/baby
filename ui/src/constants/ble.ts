@@ -132,6 +132,25 @@ export const BLE_PAYLOAD_TOKENS = {
 export const WIFI_CONNECT_TIMEOUT_MS = 70_000;
 
 /**
+ * How long the manual Wi-Fi form waits for a `NETWORKS:` reply after writing
+ * `SCAN_WIFI` before it assumes the notify was lost and re-sends. The device's
+ * scan settles in ~4 s, and the `NETWORKS:` notify fires inside the coex
+ * -degraded window right after `SCAN_DONE` — where a single notify is "often
+ * dropped; app never sees it" (firmware `finishScanNotify`), which the
+ * firmware already retransmits 3× to mitigate. When even that burst is lost
+ * the write was fire-and-forget with no re-arm, so the form hung on
+ * "Looking for networks" forever. 8 s clears a healthy scan with margin.
+ */
+export const WIFI_SCAN_RESPONSE_TIMEOUT_MS = 8_000;
+
+/**
+ * Total `SCAN_WIFI` writes (initial + retries) before the form gives up and
+ * shows its failure surface with the manual Rescan button. Independent of
+ * `WIFI_AUTO_RESCAN_MAX`, which counts association (`WIFI_FAILED`) retries.
+ */
+export const WIFI_SCAN_MAX_ATTEMPTS = 3;
+
+/**
  * Health-probe budget for the MANUAL SoftAP join — the fallback path where the
  * automatic join was declined, unsupported or refused a permission, so the user
  * really does have to leave the app and join `baby` from OS settings.
@@ -313,8 +332,8 @@ export const SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES = 2;
 export const SOFTAP_BLE_RECONNECT_DELAY_MS = 2_000;
 
 /**
- * Single-attempt budget for the best-effort `POST /transport {"transport":
- * "ble"}` a SoftAP fallback sends over the STILL-BOUND network before the
+ * Single-attempt budget for the best-effort `POST /bluetooth` a SoftAP
+ * fallback sends over the STILL-BOUND network before the
  * unbind (the teardown-ordering rule in `useSoftApJoin`'s header). Short and
  * retry-free: a link that answers does so quickly, and a dead one must not
  * stall the fallback the user is already watching.
@@ -322,10 +341,11 @@ export const SOFTAP_BLE_RECONNECT_DELAY_MS = 2_000;
 export const SOFTAP_FALLBACK_TRANSPORT_POST_TIMEOUT_MS = 3_000;
 
 /**
- * BLE reconnect attempts after a Wi-Fi→Bluetooth `POST /transport` was accepted. The
- * firmware re-advertises and waits ≤30 s for a central before reverting to
- * Wi-Fi; 3 attempts spaced `SOFTAP_BLE_RECONNECT_DELAY_MS` apart (plus the
- * pair attempts' own duration) stay inside that window.
+ * BLE reconnect attempts after a Wi-Fi→Bluetooth `POST /bluetooth` was
+ * accepted. The firmware advertises BLE beside the kept Wi-Fi link for ≤30 s
+ * and drops BLE again if no central subscribes (Wi-Fi untouched — no revert);
+ * 3 attempts spaced `SOFTAP_BLE_RECONNECT_DELAY_MS` apart (plus the pair
+ * attempts' own duration) stay inside that window.
  */
 export const ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS = 3;
 

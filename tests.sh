@@ -14,7 +14,11 @@
 #                                                 background the app and prove the
 #                                                 AP idle timeout restores BLE
 #                                                 advertising (adds ~3-10 min;
-#                                                 app-join mode only)
+#                                                 app-join mode only; replaces the
+#                                                 default return-to-Bluetooth leg)
+#   WIFI_AP_RETURN=0 ./tests.sh e2e android wifi-ap - skip the default closing leg
+#                                                 where the app switches back to
+#                                                 Bluetooth via POST /bluetooth
 #   ./tests.sh e2e esp32                        - run ESP32-S3 E2E tests (Wokwi + bleak)
 #   ./tests.sh e2e esp32 simulate               - Wokwi-serial E2E only (no hardware)
 #   ./tests.sh e2e esp32 real                   - bleak real-hardware E2E only
@@ -492,8 +496,16 @@ _e2e_android_wifi_ap_run() {
         if [[ "${WIFI_AP_STABILITY:-0}" == "1" && $jcode -eq 0 ]]; then
             _wifi_ap_stability_phase "$flows_dir" "$serial_log" || jcode=1
         fi
-        if [[ "${WIFI_AP_FALLBACK:-0}" == "1" && $jcode -eq 0 ]]; then
-            _fallback_to_ble_phase "$serial_log" || jcode=1
+        # The way back to Bluetooth. Two mutually exclusive endings, both of
+        # which must leave the app on BLE: the explicit switch (default — the
+        # user taps Bluetooth and the app POSTs /bluetooth over the AP), or the
+        # opt-in idle fallback (the AP dies on its own and the app follows).
+        if [[ $jcode -eq 0 ]]; then
+            if [[ "${WIFI_AP_FALLBACK:-0}" == "1" ]]; then
+                _fallback_to_ble_phase "$flows_dir" "$serial_log" || jcode=1
+            elif [[ "${WIFI_AP_RETURN:-1}" == "1" ]]; then
+                _return_to_ble_phase "$flows_dir" "$serial_log" || jcode=1
+            fi
         fi
         return $jcode
     fi
@@ -773,7 +785,8 @@ _assert_serial_stability() {
 # nudging BLE back up) has no pinned serial witness yet: verify it interactively
 # after this phase by checking the app reconnects once the device re-advertises.
 _fallback_to_ble_phase() {
-    local log_file="$1"
+    local flows_dir="$1"
+    local log_file="$2"
     if [[ ! -s "$log_file" ]]; then
         info "No serial captured — cannot run the fallback phase"
         return 0
@@ -807,8 +820,57 @@ _fallback_to_ble_phase() {
     # would): the app's own fallback path should now notice the AP is gone,
     # flip the device off wifi_ap, and nudge the BLE session back up.
     adb shell monkey -p com.anonymous.ui -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-    info "App foregrounded — verify the BLE re-connect interactively (device card back on Bluetooth)"
-    return 0
+    info "App foregrounded — expecting the device card back on Bluetooth"
+    local fcode=0
+    maestro test "$flows_dir/wifi-ap-ble-restored.yaml" || fcode=$?
+    if (( fcode == 0 )); then
+        success "app: back on Bluetooth after the low energy fallback"
+    fi
+    return $fcode
+}
+
+# Default closing phase (app-join mode; WIFI_AP_RETURN=0 skips it): the USER
+# switches back to Bluetooth from the picker. The app asks for it over the AP
+# it is still bound to — `POST /bluetooth`, bodiless, the HTTP twin of the BLE
+# `SWITCH:ble` opcode — and the firmware advertises BLE BESIDE the kept AP
+# (coexistence window), confirms TRANSPORT:ble on the app's subscribe, and only
+# then tears the AP down. Maestro proves the app side (glyph back on Bluetooth,
+# no failure copy); the serial log proves the device walked exactly that path
+# rather than idling out.
+_return_to_ble_phase() {
+    local flows_dir="$1"
+    local log_file="$2"
+    info "Return phase: switching back to Bluetooth from the Connection mode picker"
+    local rcode=0
+    maestro test "$flows_dir/wifi-ap-to-ble.yaml" || rcode=$?
+    sleep 2
+    if [[ ! -s "$log_file" ]]; then
+        info "No serial captured — skipping the return-phase device-side assertions"
+        return $rcode
+    fi
+    local missing=0 pattern
+    for pattern in \
+        'switch ble START — BLE advertising beside wifi_ap, Wi-Fi kept up' \
+        'transport wifi_ap -> ble' \
+        'switch ble SUCCESS — Wi-Fi torn down after LINK_READY'
+    do
+        if grep -qE "$pattern" "$log_file"; then
+            success "serial: found '$pattern'"
+        else
+            error "serial: MISSING '$pattern'"
+            missing=1
+        fi
+    done
+    if (( missing )); then
+        error "  The app reported Bluetooth but the device never logged the explicit"
+        error "  switch: either the POST never reached 192.168.4.1 (binding released"
+        error "  too early — see useSoftApJoin's teardown ordering), the app never"
+        error "  subscribed on the new BLE link inside the 30 s window ('switch ble"
+        error "  timeout'), or the AP went down for another reason (check"
+        error "  'SoftAP teardown armed (…)')."
+        rcode=1
+    fi
+    return $rcode
 }
 
 # Grep the captured serial for the firmware lines that prove the device side of
@@ -1001,6 +1063,12 @@ case "$MODE" in
         echo "                        background the app (drops the specifier net),"
         echo "                        re-foreground, and prove the automatic re-join"
         echo "                        with a second capture (wifi-ap-reconnect.yaml)."
+        echo "  WIFI_AP_RETURN=0    - app-join mode only: skip the default closing leg"
+        echo "                        that switches back to Bluetooth from the picker"
+        echo "                        (POST /bluetooth over the AP, wifi-ap-to-ble.yaml)."
+        echo "  WIFI_AP_FALLBACK=1  - app-join mode only: instead of the return leg,"
+        echo "                        let the AP idle out and prove the app lands back"
+        echo "                        on Bluetooth by itself (wifi-ap-ble-restored.yaml)."
         echo "  ANDROID_SERIAL=...  - pick the ADB device when several are attached"
         echo "                        (required then; exported automatically when one)."
         echo "  ALLOW_NO_SERIAL=1   - waive the mandatory ESP32 serial capture in"

@@ -121,8 +121,13 @@ void handleBleCommand(const String& command) {
             // Reports the active transport including the `ble` kind
             // (activeTransportKind) — `wifiManager::transportKind()` only
             // emits `wifi_*|idle` and never `ble` (esp32_spec §4.1 gap).
-            LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s", transport::activeTransportKind());
-            bleConnectivity::notifyTransport(transport::activeTransportKind());
+            // Mid-switch, after the app subscribed on the new link but before
+            // loop() finalised: answer `ble` — that is the transport this
+            // central is about to own, and the Wi-Fi one is on its way out.
+            const char* kind =
+                transport::bleSwitchLinkReady() ? "ble" : transport::activeTransportKind();
+            LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s", kind);
+            bleConnectivity::notifyTransport(kind);
             break;
         }
 
@@ -226,8 +231,8 @@ void handleBleCommand(const String& command) {
     }
 }
 
-// `POST /transport` backend — HTTP parity for the BLE SWITCH:<kind> opcode
-// (contracts/http/openapi.yaml `/transport`, feature.md §2.3.1 / §5 #12).
+// `POST /bluetooth` backend — HTTP parity for the BLE SWITCH:<kind> opcode
+// (contracts/http/openapi.yaml `/bluetooth`, feature.md §2.3.1 / §5 #12).
 // Runs on loopTask via WebServer::handleClient, so it may queue Wi-Fi work
 // directly. The rejection ORDER mirrors the BLE SWITCH arm exactly — unknown
 // kind, then no-op, then in-flight work, then re-entrancy — so the two
@@ -259,23 +264,17 @@ httpServer::TransportSwitchOutcome handleTransportSwitchRequest(const String& ki
     }
 
     if (wantBle) {
-        // AP up with no central attached — the case A4 created. The normal
-        // SWITCH:ble path is actively harmful here: it waits
-        // BLE_SWITCH_WAIT_LINK_READY_MS (30 s) for a LINK_READY that no central
-        // can emit, then reverts by raising a brand-new SoftAP — i.e. right
-        // back where it started, half a minute later. With a live central the
-        // existing path is correct (linkReadyEmitted is already true from the
-        // original CCCD subscribe, so it completes on the next tick).
-        if (wifiManager::isSoftApActive() && !bleConnectivity::isCentralConnected()) {
-            transport::requestSoftApStopToBle();
-            return httpServer::TransportSwitchOutcome::Switching;
-        }
+        // One path for every origin (STA, hotspot, SoftAP with or without a
+        // central): BLE comes up beside the kept Wi-Fi and the switch completes
+        // on the app's subscribe — or times out leaving Wi-Fi untouched. The
+        // old AP-without-central shortcut existed only because the switch used
+        // to drop the AP first and a timeout then had to re-raise it.
         transport::beginBleSwitch();
         return httpServer::TransportSwitchOutcome::Switching;
     }
     // Same as the BLE arm above: there is no stored network to return to, and
     // this surface has no way to carry credentials. Fail the request outright.
-    LOG_INFO(TAG_SYS, "POST /transport wifi refused — Wi-Fi needs credentials, send CONNECT:");
+    LOG_INFO(TAG_SYS, "transport switch to wifi refused — Wi-Fi needs credentials, send CONNECT:");
     return httpServer::TransportSwitchOutcome::Failed;
 }
 

@@ -8,6 +8,7 @@ import {
 import type { Device, ConnectionSwitchStep } from '@/types/device';
 
 import ConnectionModal from '@/components/ConnectionModal';
+import { WIFI_SCAN_MAX_ATTEMPTS, WIFI_SCAN_RESPONSE_TIMEOUT_MS } from '@/constants/ble';
 
 type ProvisioningHandlers = {
   onNetworks: (list: string[]) => void;
@@ -451,6 +452,66 @@ describe('ConnectionModal — manual Wi-Fi fallback', () => {
 
     expect(screen.queryByText('wifi.setUp')).toBeNull();
     expect(mockScanWifi).not.toHaveBeenCalled();
+  });
+
+  it('re-sends SCAN_WIFI when NETWORKS: never arrives, then surfaces failure', async () => {
+    // The device notifies NETWORKS: inside the coex-degraded window after
+    // SCAN_DONE, where it is often dropped (firmware retransmits, but even that
+    // can be lost). SCAN_WIFI is fire-and-forget, so without a response timeout
+    // the form hangs on "Looking for networks" forever. It must re-send a
+    // bounded number of times, then fall to its Rescan surface.
+    jest.useFakeTimers();
+    try {
+      renderModal(switchingHigh('scanning'));
+      // Let the mount effect await `ready` and fire the first SCAN_WIFI.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockScanWifi).toHaveBeenCalledTimes(1);
+
+      // No onNetworks. Each expiry re-sends, up to WIFI_SCAN_MAX_ATTEMPTS.
+      for (let sent = 1; sent < WIFI_SCAN_MAX_ATTEMPTS; sent += 1) {
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(WIFI_SCAN_RESPONSE_TIMEOUT_MS);
+        });
+        expect(mockScanWifi).toHaveBeenCalledTimes(sent + 1);
+      }
+
+      // The last expiry gives up rather than sending an unbounded stream.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(WIFI_SCAN_RESPONSE_TIMEOUT_MS);
+      });
+      expect(mockScanWifi).toHaveBeenCalledTimes(WIFI_SCAN_MAX_ATTEMPTS);
+      expect(screen.getByText('wifi.failed')).toBeTruthy();
+      expect(screen.getByLabelText('common.rescan')).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a NETWORKS: reply cancels the scan-response timeout — no needless re-send', async () => {
+    jest.useFakeTimers();
+    try {
+      renderModal(switchingHigh('scanning'));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockScanWifi).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        mockHandlers?.onNetworks(['home-wifi']);
+      });
+      // Well past the timeout: the answer arrived, so nothing re-sends.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(WIFI_SCAN_RESPONSE_TIMEOUT_MS * 2);
+      });
+      expect(mockScanWifi).toHaveBeenCalledTimes(1);
+      expect(screen.getByLabelText('wifi.selectNetwork')).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('writes CONNECT: and takes over the step list on submit', async () => {

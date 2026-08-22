@@ -17,7 +17,7 @@ import {
   SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES,
 } from '@/constants/ble';
 import * as networkBinding from '@/services/network-binding';
-import { fetchHealth, fetchStatus, postTransport } from '@/services/http';
+import { fetchHealth, fetchStatus, postBluetooth } from '@/services/http';
 import type { Device } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import { requestSoftApRejoin, useSoftApJoin } from '@/hooks/useSoftApJoin';
@@ -40,7 +40,7 @@ jest.mock('@/services/http', () => ({
     current_transport: 'wifi_ap',
     storage_free: 1024,
   })),
-  postTransport: jest.fn(async () => ({ kind: 'switching', transport: 'ble' })),
+  postBluetooth: jest.fn(async () => ({ kind: 'switching', transport: 'ble' })),
 }));
 
 // `@/utils/connect-device` transitively imports `@/services/ble` →
@@ -63,7 +63,7 @@ type BindingMock = {
 const binding = networkBinding as unknown as BindingMock;
 const healthMock = fetchHealth as unknown as jest.Mock;
 const statusMock = fetchStatus as unknown as jest.Mock;
-const postTransportMock = postTransport as unknown as jest.Mock;
+const postBluetoothMock = postBluetooth as unknown as jest.Mock;
 const connectDeviceMock = connectDevice as unknown as jest.Mock;
 
 const DEVICE_IP = '192.168.4.1';
@@ -682,7 +682,7 @@ describe('useSoftApJoin — connection switch interplay (exclusive-energy-modes)
   });
 
   it('poll misses stand down during a Bluetooth switch — the AP vanishing IS the switch', async () => {
-    // `POST /transport {"transport":"ble"}` was accepted: the HTTP surface is
+    // `POST /bluetooth` was accepted: the HTTP surface is
     // going away by contract. Counting the silence toward the AP-lost verdict
     // would clobber `switchToBluetooth`'s outcome with failed(high).
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -705,6 +705,24 @@ describe('useSoftApJoin — connection switch interplay (exclusive-energy-modes)
       expect.objectContaining({ connectionSwitch: { target: 'wifi_direct', state: 'failed' } }),
     );
     warn.mockRestore();
+  });
+
+  it('a poll that still answers wifi_ap mid Bluetooth switch does not repaint the transport', async () => {
+    // Coexistence window: the device keeps the AP (and `/status` → wifi_ap)
+    // until the app has subscribed over BLE. Syncing that answer would flip
+    // the device back onto the transport the user is leaving.
+    const { updateDevice } = await mountJoin(LOW_SWITCH);
+    updateDevice.mockClear();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(SOFTAP_STATUS_POLL_INTERVAL_MS);
+    });
+
+    expect(statusMock).toHaveBeenCalled();
+    expect(updateDevice).not.toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ currentTransport: 'wifi_ap' }),
+    );
   });
 
   it('onNetworkLost during a Bluetooth switch does not chase the deliberately-dropped AP', async () => {
@@ -775,7 +793,7 @@ describe('useSoftApJoin — flap resilience (lost while in flight, budget reset)
 });
 
 describe('useSoftApJoin — fallback ordering (release the device before the network)', () => {
-  it('POSTs /transport ble over the still-bound network BEFORE the transport flip releases it', async () => {
+  it('POSTs /bluetooth over the still-bound network BEFORE the transport flip releases it', async () => {
     // The teardown-ordering rule: after the flip the effect cleanup unbinds,
     // and 192.168.4.1 is unreachable forever. The POST is the only chance to
     // ask the device back onto BLE instead of stranding it in AP mode (BLE
@@ -787,12 +805,11 @@ describe('useSoftApJoin — fallback ordering (release the device before the net
       connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'joining' },
     });
 
-    expect(postTransportMock).toHaveBeenCalledWith(
-      'ble',
+    expect(postBluetoothMock).toHaveBeenCalledWith(
       DEVICE_URL,
       expect.objectContaining({ retryDelaysMs: [] }),
     );
-    const postOrder = postTransportMock.mock.invocationCallOrder[0]!;
+    const postOrder = postBluetoothMock.mock.invocationCallOrder[0]!;
     const flipIndex = updateDevice.mock.calls.findIndex(
       (call) => (call[1] as { currentTransport?: string }).currentTransport === 'ble',
     );
@@ -803,7 +820,7 @@ describe('useSoftApJoin — fallback ordering (release the device before the net
 
   it('still falls back when the transport POST itself fails', async () => {
     healthMock.mockResolvedValue(false);
-    postTransportMock.mockRejectedValue(new Error('link is actually dead'));
+    postBluetoothMock.mockRejectedValue(new Error('link is actually dead'));
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const { updateDevice } = await mountJoin({
@@ -823,7 +840,7 @@ describe('useSoftApJoin — fallback ordering (release the device before the net
 
     await overrunRejoinBudget();
 
-    expect(postTransportMock).not.toHaveBeenCalled();
+    expect(postBluetoothMock).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 

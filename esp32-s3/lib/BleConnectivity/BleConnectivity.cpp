@@ -285,9 +285,12 @@ void init() {
     // wifiManager::disablePowerSave() runs under the exclusivity invariant and
     // any future path that re-raises BLE beside a live radio would otherwise
     // hard-abort the firmware.
+    // esp_wifi_set_ps directly: WiFi.setSleep() only reaches the driver when
+    // the STA bit is set, so it would leave an AP-only radio at PS_NONE.
     wifi_mode_t wifiMode = WIFI_MODE_NULL;
     if (esp_wifi_get_mode(&wifiMode) == ESP_OK && wifiMode != WIFI_MODE_NULL) {
         (void)WiFi.setSleep(WIFI_PS_MIN_MODEM);
+        (void)esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     }
     NimBLEDevice::init(cfg::BLE_DEVICE_NAME);
     // Bump the negotiated MTU to the contract-pinned target (512) before

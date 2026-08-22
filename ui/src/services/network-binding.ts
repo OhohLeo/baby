@@ -95,7 +95,7 @@ export async function joinLocalNetwork(options: {
 }
 
 /**
- * Idempotent. Anything that must talk HTTP to the device (a `POST /transport`
+ * Idempotent. Anything that must talk HTTP to the device (a `POST /bluetooth`
  * teardown, a final photo GET) has to run BEFORE this — once the process is
  * unbound there is no route to 192.168.4.1 at all.
  */

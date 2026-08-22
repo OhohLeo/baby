@@ -189,6 +189,9 @@ This requires **Android 13+ (API 33)**. When running Maestro directly (not via
 | `wifi-ap-establish.yaml` | *(tag `wifi-ap`)* BLE connect → SoftAP → consent dialog → device IP |
 | `wifi-ap-dialog.yaml` | *(tag `wifi-ap`)* conditional taps on the platform local-network consent dialog; `runFlow`-ed from *inside* establish, because the dialog pops while establish is still polling for the IP |
 | `wifi-ap-photo.yaml` | *(tag `wifi-ap`)* capture + preview over the AP (`POST /capture` — BLE is already torn down by the exclusivity invariant) |
+| `wifi-ap-reconnect.yaml` | *(tag `wifi-ap`)* `WIFI_AP_STABILITY=1` leg: after tests.sh backgrounds/re-foregrounds the app, prove the automatic AP re-join with a second capture |
+| `wifi-ap-to-ble.yaml` | *(tag `wifi-ap`)* default closing leg, run by tests.sh in the same process: tap **Bluetooth** in the picker → the app sends the bodiless `POST /bluetooth` over the AP → firmware advertises BLE beside the kept AP, confirms `TRANSPORT:ble` on the app's subscribe, then tears the AP down → BLE session back (`WIFI_AP_RETURN=0` skips it) |
+| `wifi-ap-ble-restored.yaml` | *(tag `wifi-ap`)* assertion-only tail shared by `wifi-ap-to-ble.yaml` and the `WIFI_AP_FALLBACK=1` phase: no "Switching to Bluetooth…"/failure copy, `Bluetooth Connected` glyph, no `Wi-Fi Connected`, no `192.168.4.1` |
 
 `bluetooth-permission.yaml` expects the runtime permissions to still be
 ungranted (i.e. a fresh install). Re-running it on a device that already
