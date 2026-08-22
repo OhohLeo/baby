@@ -4,7 +4,10 @@ import { bluetoothTab, closeSheet, openAddView } from './devices-sheet';
 export type ProvisioningStubOptions = {
   /** First `CONNECT:` answers `WIFI_FAILED` instead of associating. */
   failConnect?: boolean;
-  /** `SWITCH:<kind>` answers `SWITCH_FAILED:<kind>` and the device stays put. */
+  /**
+   * `SWITCH:ble` answers `SWITCH_FAILED:ble` and the device stays put.
+   * `SWITCH:wifi` is refused unconditionally — see the Command handler.
+   */
   failSwitch?: boolean;
   /**
    * Model the exclusivity invariant: `/health`, `/status` and `/transport` only
@@ -13,6 +16,11 @@ export type ProvisioningStubOptions = {
    * specs never take BLE down and expect HTTP to answer throughout.
    */
   exclusiveHttp?: boolean;
+  /**
+   * `POST /sleep` answers 500 and the device stays awake — the contract's only
+   * documented sleep failure (e.g. a USB host holding the SD volume).
+   */
+  failSleep?: boolean;
 };
 
 /**
@@ -24,24 +32,40 @@ export type ProvisioningStubOptions = {
  * the OpenAPI contract and Prism would serve it, but Prism replays static
  * examples with no state, and these journeys are all state.
  *
- * Commands handled: STATUS → `TRANSPORT:<state>`, GET_PREF, SCAN_WIFI →
+ * Commands handled: STATUS → `TRANSPORT:<state>`, SCAN_WIFI →
  * `NETWORKS:`, `CONNECT:` → `CONNECTED:STA` + `WIFI_READY:<ip>` (or
- * `WIFI_FAILED` when `failConnect`), START_AP, PING, and `SWITCH:<kind>` →
- * the exclusive-energy-modes ack sequence.
+ * `WIFI_FAILED` when `failConnect`), START_AP, PING, `SLEEP` →
+ * `GOING_TO_SLEEP`, `CAPTURE` → `PHOTO:<id>`, and `SWITCH:<kind>` → the
+ * transport-switch ack sequence. (GET_PREF/SET_PREF are gone from the
+ * contract with the provisioning_strategy preference — the stub no longer
+ * answers them, like the firmware.)
+ *
+ * HTTP: `/health`, `/status`, `POST /transport`, `POST /sleep` and
+ * `POST /capture`, all gated on the same shared transport under
+ * `exclusiveHttp`. `GET /photos/<id>` is NOT here: the preview is an `<img>`
+ * element whose load bypasses `window.fetch`, so capture specs serve it with
+ * `page.route()` instead.
  */
 export async function installProvisioningBluetoothStub(
   page: Page,
-  { failConnect = false, failSwitch = false, exclusiveHttp = false }: ProvisioningStubOptions = {},
+  {
+    failConnect = false,
+    failSwitch = false,
+    exclusiveHttp = false,
+    failSleep = false,
+  }: ProvisioningStubOptions = {},
 ) {
   await page.addInitScript(
     ({
       failConnect,
       failSwitch,
       exclusiveHttp,
+      failSleep,
     }: {
       failConnect: boolean;
       failSwitch: boolean;
       exclusiveHttp: boolean;
+      failSleep: boolean;
     }) => {
       const SERVICE = 'a1b2c3d4-1234-5678-9abc-def012345678';
       const DEVICE_INFO = '0000180a-0000-1000-8000-00805f9b34fb';
@@ -52,15 +76,30 @@ export async function installProvisioningBluetoothStub(
       const LOG_STREAM = 'a1b2c3d4-1234-5678-9abc-def01234567c';
 
       const STA_IP = '192.168.4.42';
+      // One full bunyan record as `Logger.cpp` emits it, one short internal
+      // variant (no name/hostname/pid), and one truncated line.
+      const logLines = [
+        '{"name":"esp32","hostname":"esp32-s3","pid":1,"level":30,"tag":"WIFI",' +
+          '"msg":"connected to HomeWiFi","time":123456,"v":0}\n',
+        '{"level":50,"tag":"LOGGER","msg":"SD write incomplete: 12/512 bytes","time":42}\n',
+        '{"level":30,"tag":"CAM","msg":"capturing fra\n',
+      ];
       const encoder = new TextEncoder();
       const decoder = new TextDecoder();
       let connectAttempts = 0;
+      // Shared by the BLE CAPTURE opcode and POST /capture — one id sequence,
+      // like the firmware's single durable photo counter.
+      let capturedIds = 0;
 
       // Single source of truth for BOTH wire surfaces: the device's active
       // transport. Only a `SWITCH:` moves it — the provisioning `CONNECT:`
       // flow reports association over its own tokens and leaves the device on
       // `idle` until the app latches a transport of its own.
-      const state = { transport: 'idle' as 'idle' | 'ble' | 'wifi_sta' };
+      // `sleeping` is terminal: once the device has gone down nothing answers
+      // on either surface, which is exactly what the app has to cope with.
+      const state = {
+        transport: 'idle' as 'idle' | 'ble' | 'wifi_sta' | 'wifi_ap' | 'sleeping',
+      };
 
       const mkChar = (uuid: string, value?: Uint8Array) => {
         const listeners: ((ev: Event) => void)[] = [];
@@ -92,6 +131,28 @@ export async function installProvisioningBluetoothStub(
                     (v as ArrayBufferView).byteOffset + (v as ArrayBufferView).byteLength,
                   );
             dataview = new DataView(ab);
+            if (uuid === LOG_CONTROL) {
+              // 0x01 = START, 0x00 = STOP. On START the device pushes lines on
+              // the Log Stream characteristic — including the two shapes a real
+              // reader has to survive: the Logger's short internal variant, and
+              // a truncated line (the framing contract is explicitly
+              // lossy-but-never-corrupt).
+              const opcode = new Uint8Array(ab)[0];
+              if (opcode === 0x01) {
+                // Deliberately NOT a microtask: `start()` writes the opcode and
+                // only installs the Log Stream subscription after that write
+                // resolves. A real device takes milliseconds to answer; emitting
+                // in the same tick would beat the subscriber and drop the lines.
+                setTimeout(() => {
+                  const stream = chars[LOG_STREAM];
+                  if (!stream) return;
+                  for (const payload of logLines) {
+                    stream.__emit(payload);
+                  }
+                }, 100);
+              }
+              return;
+            }
             if (uuid === COMMAND) {
               const cmd = decoder.decode(new Uint8Array(ab));
               const emit = (payload: string) => {
@@ -101,8 +162,6 @@ export async function installProvisioningBluetoothStub(
               queueMicrotask(() => {
                 if (cmd === 'STATUS') {
                   emit('TRANSPORT:' + state.transport);
-                } else if (cmd === 'GET_PREF') {
-                  emit('PREF:rejoin_first');
                 } else if (cmd === 'SCAN_WIFI') {
                   emit('NETWORKS:HomeNet,GuestNet');
                 } else if (cmd.startsWith('CONNECT:')) {
@@ -119,27 +178,48 @@ export async function installProvisioningBluetoothStub(
                     emit('WIFI_READY:' + STA_IP);
                   }
                 } else if (cmd === 'START_AP') {
+                  // Moves the SHARED transport, like the real bring-up does —
+                  // without this the hotspot mode was unexpressible even though
+                  // the tokens were emitted.
+                  state.transport = 'wifi_ap';
                   emit('CONNECTED:AP');
                   emit('WIFI_READY:192.168.4.1');
+                } else if (cmd === 'SLEEP') {
+                  // Device announces, then the link is gone. The app's session
+                  // hook turns this into the sleeping presentation.
+                  state.transport = 'sleeping';
+                  emit('GOING_TO_SLEEP');
                 } else if (cmd.startsWith('SWITCH:')) {
-                  // Accepted-switch ack sequence (gatt-profile Command block):
-                  // SWITCHING:<kind>, then either the new transport (the STA
-                  // join brings HTTP alive) or SWITCH_FAILED:<kind>, after
-                  // which the device reverts and re-reports where it still is.
                   const kind = cmd.slice('SWITCH:'.length);
-                  emit('SWITCHING:' + kind);
-                  if (failSwitch) {
-                    emit('SWITCH_FAILED:' + kind);
+                  if (kind === 'wifi') {
+                    // The device REFUSES this outright now: it meant "rejoin the
+                    // network you already know", and credentials are never
+                    // stored. Answered without a preceding SWITCHING:, like the
+                    // contract's unknown-<kind> branch, and with no state
+                    // change. The app reaches Wi-Fi with SCAN_WIFI + CONNECT:
+                    // instead — nothing should send this any more, and this arm
+                    // is what makes a regression to it visible.
+                    emit('SWITCH_FAILED:wifi');
                     emit('TRANSPORT:' + state.transport);
-                  } else if (kind === 'wifi') {
-                    state.transport = 'wifi_sta';
-                    emit('CONNECTED:STA');
-                    emit('WIFI_READY:' + STA_IP);
-                    emit('TRANSPORT:wifi_sta');
                   } else {
-                    state.transport = 'ble';
-                    emit('TRANSPORT:ble');
+                    // Accepted-switch ack sequence (gatt-profile Command block):
+                    // SWITCHING:<kind>, then either the new transport or
+                    // SWITCH_FAILED:<kind>, after which the device reverts and
+                    // re-reports where it still is.
+                    emit('SWITCHING:' + kind);
+                    if (failSwitch) {
+                      emit('SWITCH_FAILED:' + kind);
+                      emit('TRANSPORT:' + state.transport);
+                    } else {
+                      state.transport = 'ble';
+                      emit('TRANSPORT:ble');
+                    }
                   }
+                } else if (cmd === 'CAPTURE') {
+                  // Result is a Status token, not a write response — exactly one
+                  // PHOTO:<id> per attempt (gatt-profile Command block).
+                  capturedIds += 1;
+                  emit('PHOTO:' + capturedIds);
                 } else if (cmd === 'PING') {
                   emit('PONG');
                 }
@@ -221,7 +301,27 @@ export async function installProvisioningBluetoothStub(
         // Under `exclusiveHttp` the surface exists only while Wi-Fi is the
         // active transport; a request outside that window must fail like there
         // is no route, because there isn't one.
-        const httpUp = !exclusiveHttp || state.transport === 'wifi_sta';
+        const httpUp =
+          !exclusiveHttp || state.transport === 'wifi_sta' || state.transport === 'wifi_ap';
+
+        if (url.includes('/sleep') && init?.method === 'POST') {
+          // HTTP parity for the BLE SLEEP opcode: what makes "no connection"
+          // reachable from Wi-Fi without first walking back to Bluetooth.
+          if (!httpUp) throw new TypeError('Network request failed');
+          if (failSleep) {
+            return new Response(JSON.stringify({ error: 'SLEEP_REFUSED' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          // The device answers BEFORE tearing its radios down, so the body
+          // settles this call and only then does the surface go away.
+          state.transport = 'sleeping';
+          return new Response(JSON.stringify({ status: 'sleeping' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
 
         if (url.includes('/transport') && init?.method === 'POST') {
           // POST /transport {"transport":"ble"} — High→Low over HTTP.
@@ -239,6 +339,16 @@ export async function installProvisioningBluetoothStub(
             headers: { 'Content-Type': 'application/json' },
           });
         }
+        if (url.includes('/capture') && init?.method === 'POST') {
+          // Synchronous on this surface: the response IS the result, id
+          // included (no PHOTO: token on Wi-Fi — there is no BLE central).
+          if (!httpUp) throw new TypeError('Network request failed');
+          capturedIds += 1;
+          return new Response(JSON.stringify({ id: capturedIds }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
         if (url.includes('/health')) {
           if (!httpUp) throw new TypeError('Network request failed');
           return new Response(JSON.stringify({ status: 'ok' }), {
@@ -252,7 +362,6 @@ export async function installProvisioningBluetoothStub(
             JSON.stringify({
               mode: 'STA',
               current_transport: 'wifi_sta',
-              provisioning_strategy: 'rejoin_first',
               ip: STA_IP,
               storage_free: 1073741824,
             }),
@@ -262,7 +371,7 @@ export async function installProvisioningBluetoothStub(
         return originalFetch(input, init);
       };
     },
-    { failConnect, failSwitch, exclusiveHttp },
+    { failConnect, failSwitch, exclusiveHttp, failSleep },
   );
 }
 
@@ -279,4 +388,27 @@ export async function addBleDeviceAndOpenSettings(page: Page) {
   await page.getByRole('button', { name: 'Add' }).first().click();
   await expect(page.getByText('baby-001').first()).toBeVisible({ timeout: 5000 });
   await closeSheet(page);
+}
+
+/**
+ * Drive "Rejoin network" from the picker all the way onto the household network.
+ *
+ * Joining is a full provisioning run now — the device stores no credentials, so
+ * every join is scan, pick, password. Several specs used to reach Wi-Fi with a
+ * single click on the segment; they all need these three interactions instead,
+ * and duplicating them would trip `yarn dup`.
+ *
+ * Leaves the app on Settings with the device on Wi-Fi.
+ */
+export async function joinHomeNetwork(page: Page, ssid = 'HomeNet') {
+  await page.getByLabel('Rejoin network', { exact: true }).click();
+
+  // The form scans on mount; the dropdown appears once NETWORKS: lands.
+  await expect(page.getByLabel('Select a network')).toBeVisible({ timeout: 20000 });
+  await page.getByLabel('Select a network').click();
+  await page.getByLabel(ssid, { exact: true }).click();
+  await page.getByLabel('Password', { exact: true }).fill('hunter2');
+  // `exact` matters: a substring match also hits the picker's "No connection"
+  // segment, which is on screen behind the modal.
+  await page.getByLabel('Connect', { exact: true }).click();
 }

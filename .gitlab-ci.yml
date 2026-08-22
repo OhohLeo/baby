@@ -52,3 +52,13 @@ ui:check:
   rules:
     - changes:
         - ui/**/*
+
+ui:test:
+  stage: test
+  image: docker:24
+  script:
+    - docker build -t ui-ci ui/
+    - docker run --rm ui-ci yarn run test
+  rules:
+    - changes:
+        - ui/**/*

@@ -23,6 +23,10 @@ void teardown();
 // isn't already" without re-entering startAdvertising(), whose payload setup is
 // additive (see the comment on startAdvertising's implementation).
 bool isAdvertising();
+// True between init() and teardown() — i.e. while the NimBLE controller is
+// alive. Guards operations that are only legal with BT down, such as
+// WiFi.setSleep(WIFI_PS_NONE) (see finalizeWifiBringUp in src/main.cpp).
+bool isInitialized();
 void notifyStatus(const String& payload);
 void notifyConnected(const String& mode);
 void notifyWifiFailed();
@@ -42,8 +46,6 @@ void notifySwitching(const String& kind);
 // device reverts to the prior active transport and re-emits TRANSPORT:<old>.
 // feature.md §2.3 step 5 / §2.3.1.
 void notifySwitchFailed(const String& kind);
-// PREF:<value> — reply to GET_PREF / echo for SET_PREF.
-void notifyPref(const String& value);
 // PHOTO:<id> — unpadded decimal identifier after a durable capture.
 void notifyPhoto(uint32_t id);
 // PHOTO_FAILED — capture attempt failed; no identifier exists.

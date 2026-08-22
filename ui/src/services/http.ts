@@ -26,9 +26,9 @@ const DeviceTransportSchema = z.enum([
   'ethernet_reserved',
 ]);
 
-// `provisioning_strategy` is still on the wire (the firmware keeps its boot
-// policy) but the app has no say in it any more, so it is not modelled here —
-// zod strips unknown keys, which is exactly the tolerance we want.
+// zod strips unknown keys, so a firmware reporting fields this app does not
+// model (older builds still emitted `provisioning_strategy` here) parses fine
+// — exactly the tolerance we want across firmware versions.
 const DeviceStatusSchema = z.object({
   mode: z.enum(['STA', 'AP', 'HOTSPOT', 'IDLE']),
   current_transport: DeviceTransportSchema,
@@ -51,6 +51,9 @@ const TransportSwitchResultSchema = z.object({
 });
 
 const HttpErrorSchema = z.object({ error: z.string() });
+
+/** `POST /sleep` 200 body — parity for the BLE `GOING_TO_SLEEP` Status token. */
+const SleepResultSchema = z.object({ status: z.literal('sleeping') });
 
 /**
  * Outcome of `POST /transport` (exclusive-energy-modes). Like `postCapture`,
@@ -111,8 +114,12 @@ export async function fetchHealth(
       const data = await response.json();
       return data.status === 'ok';
     }, options);
-  } catch {
-    // Exhausted retries (timeout / network) or unexpected throw.
+  } catch (error) {
+    // Exhausted retries (timeout / network) or unexpected throw. The cause is
+    // deliberately kept visible: release builds retain console.warn, so a
+    // policy-level rejection (e.g. Android cleartext) shows up in logcat
+    // instead of dying as a bare "not reachable".
+    console.warn(`[http] health check failed for ${baseUrl}:`, error);
     return false;
   }
 }
@@ -184,6 +191,40 @@ export async function postTransport(
     const data = await response.json();
     const { transport, state } = TransportSwitchResultSchema.parse(data);
     return state === 'active' ? { kind: 'active', transport } : { kind: 'switching', transport };
+  }, options);
+}
+
+/**
+ * `POST /sleep` — HTTP parity for the BLE `SLEEP` opcode
+ * (contracts/http/openapi.yaml `/sleep`). What makes "no connection" reachable
+ * from Wi-Fi without first walking the device back to Bluetooth.
+ *
+ * Returns `true` when the device acknowledged and is going down.
+ *
+ * THE CONNECTION DYING RIGHT AFTER THE 200 IS SUCCESS, NOT FAILURE. The device
+ * answers first and only then tears its radios down, so the body settles this
+ * call before the socket closes — the same shape as `postTransport('ble')`'s
+ * documented expected teardown. A subsequent request failing is the *proof*
+ * it worked, and nothing here should retry into that silence: `withHttpRetries`
+ * only retries a thrown error, and a 200 never throws.
+ */
+export async function postSleep(
+  baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
+): Promise<boolean> {
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(`${baseUrl}/sleep`, { method: 'POST' }, timeoutMs);
+    if (response.status === 500) {
+      // Contract's only documented failure: the device could not begin the
+      // sleep sequence (e.g. a USB host holds the card). It stays awake.
+      return false;
+    }
+    if (!response.ok) {
+      // Out of contract — a genuine fault, not a documented outcome.
+      throw new Error(`Unexpected /sleep response: ${response.status}`);
+    }
+    const data = await response.json().catch(() => null);
+    return SleepResultSchema.safeParse(data).success;
   }, options);
 }
 

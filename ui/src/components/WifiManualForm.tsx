@@ -14,8 +14,8 @@ import {
   autoRescanDelayMs,
   clearedProvisionedState,
   connectedDeviceUpdate,
-  energyModeHighUpdate,
-  energySwitchFailedUpdate,
+  connectionModeWifiUpdate,
+  connectionSwitchFailedUpdate,
   httpRetryDeviceHooks,
   statusSyncUpdate,
   wifiReachabilityErrorUpdate,
@@ -31,18 +31,18 @@ type WifiManualFormProps = {
 
 /**
  * Manual Wi-Fi provisioning over BLE — the last resort inside the connection
- * modal, reached only when an automatic switch to High has already failed.
+ * modal, reached only when an automatic switch to Wi-Fi has already failed.
  * Extracted from the former standalone `WifiSetup` Settings section, which was
- * a second, parallel way to establish the very connection the energy picker
+ * a second, parallel way to establish the very connection the connection picker
  * owns.
  *
  * One-shot `SCAN_WIFI`, the `NETWORKS:` SSIDs in an inline dropdown, a
  * password, then `CONNECT:`. The two automatic routes are NOT reimplemented
  * here — "Retry hotspot" and "Use home Wi-Fi" in the modal both go through
- * `switchToHigh`, so this component owns exactly the one thing that
+ * `switchToWifi`, so this component owns exactly the one thing that
  * orchestration cannot do: ask the user which network.
  *
- * Progress is reported onto `device.energySwitch` like every other leg, so the
+ * Progress is reported onto `device.connectionSwitch` like every other leg, so the
  * modal's step list narrates the manual path too. The component stays MOUNTED
  * across the submit (rendering only the scan/select UI, nothing while the
  * switch runs) because it owns the BLE subscription that `WIFI_READY:<ip>`
@@ -119,7 +119,10 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
       // failure surface with this form on screen, which is where a retry starts.
       updateDevice(device.id, {
         ...clearedProvisionedState(),
-        ...energySwitchFailedUpdate('high', submittedRef.current ? 'bringUp' : 'scanning'),
+        ...connectionSwitchFailedUpdate(
+          'wifi_network',
+          submittedRef.current ? 'bringUp' : 'scanning',
+        ),
       });
       submittedRef.current = false;
       if (notify) {
@@ -157,7 +160,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
 
   /**
    * `WIFI_READY:<ip>` — the device is associated. Deliberately does NOT declare
-   * High yet: the modal closes on that, and a device that associated but whose
+   * Wi-Fi mode yet: the modal closes on that, and a device that associated but whose
    * HTTP surface never answers is exactly the failure this flow exists to
    * surface. Paint the association, move to the verify row, and let `/health`
    * decide.
@@ -168,7 +171,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
       updateDevice(device.id, {
         ...connectedDeviceUpdate(ip, 'sta'),
         ssid: selectedSsidRef.current || undefined,
-        energySwitch: { target: 'high', state: 'switching', step: 'verifying' },
+        connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'verifying' },
       });
 
       const retryHooks = httpRetryDeviceHooks(device.id, updateDevice);
@@ -177,7 +180,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
         console.warn('WifiManualForm: GET /health failed after WIFI_READY retries', { ip });
         updateDevice(device.id, {
           ...wifiReachabilityErrorUpdate(),
-          ...energySwitchFailedUpdate('high', 'verifying'),
+          ...connectionSwitchFailedUpdate('wifi_network', 'verifying'),
         });
         onNotify({
           kind: 'connection_failed',
@@ -195,9 +198,9 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
         console.warn('WifiManualForm: GET /status failed after health', { ip });
       }
 
-      // Proven reachable ⇒ High. Clearing `energySwitch` is what resolves the
+      // Proven reachable ⇒ Wi-Fi. Clearing `connectionSwitch` is what resolves the
       // switch and lets the modal run its success hold.
-      updateDevice(device.id, energyModeHighUpdate());
+      updateDevice(device.id, connectionModeWifiUpdate('wifi_network'));
       onNotify({
         kind: 'connected',
         message: translate('wifi.connectedWithIp', { name: device.short, ip }),
@@ -217,6 +220,22 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
         setScanning(false);
         setScanFailed(false);
         setSsids(list);
+        // The scan is done and the choice is now the user's — advance the
+        // modal's step list off `scanning`, which otherwise sits spinning on a
+        // row that has already finished. `selecting` had no writer before this;
+        // it was declared for exactly this moment.
+        updateDevice(device.id, (current) =>
+          current.connectionSwitch?.state === 'switching' &&
+          current.connectionSwitch.step === 'scanning'
+            ? {
+                connectionSwitch: {
+                  target: 'wifi_network',
+                  state: 'switching',
+                  step: 'selecting',
+                },
+              }
+            : {},
+        );
       },
       onReady: (ip) => {
         void handleReady(ip);
@@ -251,7 +270,7 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
     submittedRef.current = true;
     onSubmit();
     updateDevice(device.id, {
-      energySwitch: { target: 'high', state: 'switching', step: 'requesting' },
+      connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'requesting' },
     });
     clearConnectTimeout();
     timeoutRef.current = setTimeout(() => handleFailed(true), WIFI_CONNECT_TIMEOUT_MS);
@@ -265,9 +284,18 @@ const WifiManualForm: React.FC<WifiManualFormProps> = ({ device, onNotify, onSub
     startScan();
   };
 
-  // While the switch this form started is running, the modal's step list is the
-  // progress surface — the inputs would only offer a second, conflicting one.
-  if (device.energySwitch?.state === 'switching') {
+  // Once the credentials are on their way to the device, the modal's step list
+  // is the progress surface — leaving the inputs up would offer a second,
+  // conflicting one.
+  //
+  // Gated on the STEP, not merely on `switching`: a household-network switch is
+  // now `switching` from its very first moment (scanning is its first step), so
+  // hiding on the state alone would hide the form for the whole flow it exists
+  // to drive. `scanning` and `selecting` are the two steps the user is inside
+  // this form for; everything after them belongs to the list.
+  const sw = device.connectionSwitch;
+  const userIsChoosing = sw?.step === 'scanning' || sw?.step === 'selecting';
+  if (sw?.state === 'switching' && !userIsChoosing) {
     return null;
   }
 

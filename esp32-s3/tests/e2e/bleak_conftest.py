@@ -14,6 +14,7 @@ The `bleak` marker itself is registered in `conftest.py` (top-level
 import asyncio
 import glob
 import time
+from pathlib import Path
 from typing import List, Tuple
 
 import pytest
@@ -276,10 +277,9 @@ async def raise_softap(client, collector):
     """Write START_AP until the device actually brings the AP up. Returns the IP.
 
     Retried rather than asserted once: the firmware serialises radio work, so
-    queueWifiOp refuses START_AP while the boot scan it queued at startup
-    (provisioning_strategy=scan_first) is still in flight, answering WIFI_FAILED
-    with no retry of its own. That is the same race wifi-ap-establish.yaml waits
-    out by gating on the scan spinner.
+    queueWifiOp refuses START_AP while another radio op is still in flight,
+    answering WIFI_FAILED with no retry of its own. That is the same race
+    wifi-ap-establish.yaml waits out by gating on the scan spinner.
     """
     for _ in range(4):
         await client.write_gatt_char(CHAR_COMMAND, b"START_AP", response=True)
@@ -310,5 +310,76 @@ async def query_transport(client, collector):
             return token
     pytest.fail(
         f"No TRANSPORT: notification after 4 STATUS queries; "
+        f"saw {collector.notifications!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Real external network (STA) helpers. The device stores no credentials, so
+# every STA witness provisions the bench's household network fresh from the
+# repo-root `.env` (`NETWORK_ID` / `NETWORK_PASS`) — the same no-memory
+# contract the app follows. The host must sit on that same LAN for the HTTP
+# phase of these tests to be routable.
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _read_dotenv(path: Path) -> dict:
+    """Minimal `.env` parser: KEY=VALUE lines, `#` comments, optional quotes.
+
+    Hand-rolled on purpose — python-dotenv is not in requirements.txt, and the
+    two keys these tests need do not justify a dependency.
+    """
+    values: dict = {}
+    try:
+        text = path.read_text()
+    except OSError:
+        return values
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip().strip("'\"")
+        values[key.strip()] = value
+    return values
+
+
+@pytest.fixture
+def home_network_credentials():
+    """(ssid, password) of the bench's household network, from the root .env.
+
+    Skips — rather than fails — when the keys are absent, so the real-hardware
+    suite stays runnable on a bench without a provisionable network.
+    """
+    env = _read_dotenv(_REPO_ROOT / ".env")
+    ssid = env.get("NETWORK_ID", "")
+    password = env.get("NETWORK_PASS", "")
+    if not ssid or not password:
+        pytest.skip(
+            "NETWORK_ID / NETWORK_PASS not set in the repo-root .env — "
+            "cannot provision a real external network on this bench."
+        )
+    return ssid, password
+
+
+async def join_home_network(client, collector, ssid, password):
+    """Write CONNECT:<ssid>:<password> and return the device's STA IP.
+
+    Mirrors raise_softap's retry shape: the firmware serialises radio work,
+    so a CONNECT landing while another op drains is refused with WIFI_FAILED
+    and deserves one more attempt before the test gives up. WIFI_READY:<ip>
+    is the success tail (double-notify after CONNECTED:STA).
+    """
+    payload = f"CONNECT:{ssid}:{password}".encode()
+    for _ in range(3):
+        await client.write_gatt_char(CHAR_COMMAND, payload, response=True)
+        token = await await_token(collector, ("WIFI_READY:", "WIFI_FAILED"), 60.0)
+        if token is not None and token.startswith("WIFI_READY:"):
+            return token.split(":", 1)[1]
+        await asyncio.sleep(5.0)  # let the in-flight radio op drain
+    pytest.fail(
+        f"CONNECT:{ssid}:*** never produced WIFI_READY in 3 attempts; "
         f"saw {collector.notifications!r}"
     )

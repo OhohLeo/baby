@@ -3,13 +3,13 @@ import { View, StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { DevicesProvider } from '@/contexts/DevicesContext';
+import { LogStreamingProvider } from '@/contexts/LogStreamingContext';
 import { useDevices } from '@/hooks/use-devices';
 import { useNotificationsStore } from '@/stores/notifications-store';
+import { useLogsStore } from '@/stores/logs-store';
 import NavRail from './NavRail';
 import DevicesSheet from './DevicesSheet';
 import DeviceBleSession from './DeviceBleSession';
-import NotificationBell from './NotificationBell';
-import NotificationCenter from './NotificationCenter';
 
 type AppShellProps = {
   children: React.ReactNode;
@@ -19,38 +19,24 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
   const t = useThemeTokens();
   const insets = useSafeAreaInsets();
   const [devicesOpen, setDevicesOpen] = useState(false);
-  const [centerOpen, setCenterOpen] = useState(false);
-  const markAllRead = useNotificationsStore((state) => state.markAllRead);
   const hasNotifications = useNotificationsStore((state) => state.items.length > 0);
+  const hasLogStream = useLogsStore((state) => state.streamingDeviceId !== null);
   const { devices, selectedDevice, setSelectedDevice, addDevice, removeDevice, updateDevice } =
     useDevices();
 
   const topInset = Platform.OS !== 'web' ? insets.top : 0;
   const mainStyle = [styles.main, { paddingTop: topInset }];
 
-  // The bell and the panel only exist while there is something to show. Clearing
-  // the last notification from an open panel unmounts it with `centerOpen` still
-  // true, so the next notification would pop the panel open on its own — and
-  // unread, since `markAllRead` only runs on an explicit toggle. Adjusted during
-  // render rather than in an effect (https://react.dev/learn/you-might-not-need-an-effect)
-  // so the panel never renders open against an empty list.
-  const [hadNotifications, setHadNotifications] = useState(hasNotifications);
-  if (hadNotifications !== hasNotifications) {
-    setHadNotifications(hasNotifications);
-    if (!hasNotifications) {
-      setCenterOpen(false);
-    }
-  }
+  // The device the log session belongs to. Resolved exactly as `SettingsScreen`
+  // resolves the device it renders the streaming switch for — the switch and the
+  // session it drives must never disagree about which device they mean.
+  const logDevice = selectedDevice ?? devices[0] ?? null;
 
-  const handleToggleCenter = () => {
-    setCenterOpen((open) => {
-      const next = !open;
-      if (next) {
-        markAllRead();
-      }
-      return next;
-    });
-  };
+  // Both feeds are routed pages now, so the shell owns no open/close state for
+  // them and no mark-read rules: each page marks its own on mount. The pair of
+  // adjust-during-render guards that used to live here — closing a panel whose
+  // rail button had just vanished — went with them. A page whose rail entry
+  // disappears simply stays on screen and stays readable.
 
   return (
     <DevicesProvider
@@ -67,26 +53,27 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
       {/* Heartbeat + GOING_TO_SLEEP for every bluetooth device — not only the
           selected tile — so idle PING keeps the link alive and sleep notices
           still land when another device is focused. The BLE half is gated on
-          energyMode INSIDE DeviceBleSession (High mounts no BLE session, but
-          the SoftAP join/poll session must stay mounted for High-via-hotspot). */}
+          connectionMode INSIDE DeviceBleSession (Wi-Fi mode mounts no BLE session, but
+          the SoftAP join/poll session must stay mounted for Wi-Fi-via-hotspot). */}
       {devices
         .filter((device) => device.transport === 'bluetooth')
         .map((device) => (
           <DeviceBleSession key={device.id} device={device} updateDevice={updateDevice} />
         ))}
-      <View style={[styles.root, { backgroundColor: t.bg }]}>
-        <NavRail devicesOpen={devicesOpen} onDevicesPress={() => setDevicesOpen(true)} />
-        <View style={mainStyle}>
-          {hasNotifications && (
-            <View style={styles.notifAnchor}>
-              <NotificationBell open={centerOpen} onPress={handleToggleCenter} />
-              <NotificationCenter visible={centerOpen} onClose={() => setCenterOpen(false)} />
-            </View>
-          )}
-          {children}
+      {/* Above the router, so walking from Settings to the Logs page neither
+          stops the stream nor wipes the buffer the user went there to read. */}
+      <LogStreamingProvider device={logDevice}>
+        <View style={[styles.root, { backgroundColor: t.bg }]}>
+          <NavRail
+            devicesOpen={devicesOpen}
+            onDevicesPress={() => setDevicesOpen(true)}
+            hasNotifications={hasNotifications}
+            hasLogStream={hasLogStream}
+          />
+          <View style={mainStyle}>{children}</View>
+          <DevicesSheet visible={devicesOpen} onClose={() => setDevicesOpen(false)} />
         </View>
-        <DevicesSheet visible={devicesOpen} onClose={() => setDevicesOpen(false)} />
-      </View>
+      </LogStreamingProvider>
     </DevicesProvider>
   );
 };
@@ -99,14 +86,6 @@ const styles = StyleSheet.create({
   main: {
     flex: 1,
     position: 'relative',
-  },
-  notifAnchor: {
-    position: 'absolute',
-    top: 8,
-    right: 12,
-    zIndex: 30,
-    alignItems: 'flex-end',
-    overflow: 'visible',
   },
 });
 

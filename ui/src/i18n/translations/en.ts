@@ -36,7 +36,6 @@ const en = {
     openDevices: 'Open devices',
     closeDevices: 'Close devices',
     toggleTheme: 'Toggle theme',
-    switchLanguage: 'Switch language',
     disconnectDevice: 'Disconnect {{name}}',
     connectDevice: 'Connect {{name}}',
     deleteDevice: 'Delete {{name}}',
@@ -44,23 +43,42 @@ const en = {
     yourDevices: 'Your devices',
     addDevice: 'Add new devices',
     toggleLogStreaming: 'Toggle log streaming for {{name}}',
+    openLogs: 'Open device logs',
   },
   settings: {
     selectedDevice: 'Selected device',
     noDeviceSelected: 'No device selected',
     openDevicesHint: 'Open Devices from the sidebar to add or select equipment.',
     appVersion: 'App version',
-    // Exclusive energy modes (Low = BLE-only, High = Wi-Fi/HTTP-only).
-    energyMode: 'Energy mode',
-    energyModeHint:
-      'Low energy talks over Bluetooth only (capture). High energy talks over Wi-Fi only (capture and view photos).',
-    energyLow: 'Low energy',
-    energyHigh: 'High energy',
-    energySwitchingLow: 'Switching to Low energy…',
-    energySwitchingHigh: 'Switching to High energy…',
-    energySwitchFailed: 'Could not switch energy mode. The device kept its current mode.',
-    energyLowUnavailable:
-      'Low energy is unavailable for devices added over Wi-Fi — the app has no Bluetooth identity for them.',
+    // Language moved out of the nav rail: picking a language is a preference,
+    // not a destination, and a rail icon that silently cycled locales gave no
+    // way to see which ones existed.
+    language: 'Language',
+    // Autonyms, deliberately NOT translated — a French speaker looking for
+    // French looks for "Français", not "French".
+    languageEnglish: 'English',
+    languageFrench: 'Français',
+    // Exclusive connection modes. Bluetooth = BLE-only; both Wi-Fi modes are
+    // HTTP-only and differ in WHOSE network is used — the device's own hotspot
+    // (Direct) or the household one (Rejoin).
+    connectionMode: 'Connection mode',
+    modeOff: 'No connection',
+    modeBluetooth: 'Bluetooth',
+    modeWifiDirect: 'Direct connection',
+    modeWifiNetwork: 'Rejoin network',
+    modeSwitchingOff: 'Putting the camera to sleep…',
+    modeSwitchingBluetooth: 'Switching to Bluetooth…',
+    modeSwitchingWifi: 'Switching to Wi-Fi…',
+    modeSwitchFailed: 'Could not switch connection mode. The device kept its current mode.',
+    modeBluetoothUnavailable:
+      'Bluetooth is unavailable for devices added over Wi-Fi — the app has no Bluetooth identity for them.',
+    // Shown while a Wi-Fi mode is active, where the OTHER Wi-Fi mode is absent
+    // from the picker: changing the camera's Wi-Fi arrangement is a Bluetooth
+    // request, and Bluetooth is off while Wi-Fi is up.
+    modeWifiSwapHint:
+      'To use the other Wi-Fi option, switch to Bluetooth first — the camera only accepts a Wi-Fi change over Bluetooth.',
+    modeWifiDirectUnavailable:
+      'Direct connection is unavailable here — this app cannot join the camera’s Wi-Fi itself. Use Rejoin network instead.',
     hotspotFailedTitle: 'Device hotspot failed',
     hotspotFailedBody:
       'The app could not reach the device over its hotspot. Retry the hotspot, or switch using your home Wi-Fi instead.',
@@ -77,14 +95,14 @@ const en = {
   },
   logs: {
     sectionTitle: 'Logs',
-    startStreaming: 'Start streaming',
-    stopStreaming: 'Stop streaming',
     streaming: 'Streaming…',
     idle: 'Idle',
     empty: 'No log lines yet.',
     stopped: 'Streaming stopped',
     bufferTruncated: 'Buffer full — oldest lines evicted',
-    viewLabel: 'Log view for {{name}}',
+    closeLabel: 'Close logs',
+    export: 'Export',
+    exportFailed: 'Could not export the log file.',
   },
   wifi: {
     // Heading of the manual fallback form INSIDE the connection modal — it is
@@ -150,31 +168,35 @@ const en = {
     blePrefix: 'BLE',
     httpSuffix: 'HTTP',
   },
-  // One row per `EnergySwitchStep` in the connection modal. The request,
+  // One row per `ConnectionSwitchStep` in the connection modal. The request,
   // bring-up and verify legs read differently in each direction, so they carry
-  // a High / Low variant; joining and the manual fallback exist in one
-  // direction only.
+  // a Wi-Fi / Bluetooth variant; joining and the manual fallback exist in one
+  // direction only. Both Wi-Fi modes share the Wi-Fi variant — the steps are
+  // the same, only the route differs.
   connectSteps: {
-    requestingHigh: 'Asking the device to switch',
-    requestingHighSub: 'Sending the request over Bluetooth',
-    requestingLow: 'Asking the device to switch',
-    requestingLowSub: 'Sending the request over Wi-Fi',
-    bringUpHigh: 'Starting Wi-Fi on the device',
-    bringUpHighSub: 'Bluetooth shuts down as Wi-Fi comes up',
-    bringUpLow: 'Restarting Bluetooth on the device',
-    bringUpLowSub: 'Waiting for the device to advertise again',
+    requestingWifi: 'Asking the device to switch',
+    requestingWifiSub: 'Sending the request over Bluetooth',
+    requestingBluetooth: 'Asking the device to switch',
+    requestingBluetoothSub: 'Sending the request over Wi-Fi',
+    bringUpWifi: 'Starting Wi-Fi on the device',
+    bringUpWifiSub: 'Bluetooth shuts down as Wi-Fi comes up',
+    bringUpBluetooth: 'Restarting Bluetooth on the device',
+    bringUpBluetoothSub: 'Waiting for the device to advertise again',
     joining: 'Joining the device hotspot',
     joiningSub: 'Connecting this phone to the device network',
-    verifyingHigh: 'Checking the connection',
-    verifyingHighSub: 'Confirming the device answers over Wi-Fi',
-    verifyingLow: 'Reconnecting over Bluetooth',
-    verifyingLowSub: 'Pairing with the device again',
+    verifyingWifi: 'Checking the connection',
+    verifyingWifiSub: 'Confirming the device answers over Wi-Fi',
+    verifyingBluetooth: 'Reconnecting over Bluetooth',
+    verifyingBluetoothSub: 'Pairing with the device again',
     scanning: 'Looking for networks',
     scanningSub: 'The device is scanning nearby Wi-Fi',
     selecting: 'Choose a network',
     selectingSub: 'Pick a network and enter its password',
-    doneHigh: 'Connected over Wi-Fi',
-    doneLow: 'Connected over Bluetooth',
+    requestingOff: 'Asking the camera to sleep',
+    requestingOffSub: 'Sending the request over the live connection',
+    doneOff: 'Camera asleep',
+    doneWifi: 'Connected over Wi-Fi',
+    doneBluetooth: 'Connected over Bluetooth',
   },
   permissions: {
     message: 'Bluetooth and location permissions are required to discover and connect to devices.',
@@ -264,7 +286,6 @@ export type TranslationDictionary = {
     openDevices: string;
     closeDevices: string;
     toggleTheme: string;
-    switchLanguage: string;
     disconnectDevice: string;
     connectDevice: string;
     deleteDevice: string;
@@ -272,20 +293,28 @@ export type TranslationDictionary = {
     yourDevices: string;
     addDevice: string;
     toggleLogStreaming: string;
+    openLogs: string;
   };
   settings: {
     selectedDevice: string;
     noDeviceSelected: string;
     openDevicesHint: string;
     appVersion: string;
-    energyMode: string;
-    energyModeHint: string;
-    energyLow: string;
-    energyHigh: string;
-    energySwitchingLow: string;
-    energySwitchingHigh: string;
-    energySwitchFailed: string;
-    energyLowUnavailable: string;
+    language: string;
+    languageEnglish: string;
+    languageFrench: string;
+    connectionMode: string;
+    modeOff: string;
+    modeBluetooth: string;
+    modeWifiDirect: string;
+    modeWifiNetwork: string;
+    modeSwitchingOff: string;
+    modeSwitchingBluetooth: string;
+    modeSwitchingWifi: string;
+    modeSwitchFailed: string;
+    modeBluetoothUnavailable: string;
+    modeWifiSwapHint: string;
+    modeWifiDirectUnavailable: string;
     hotspotFailedTitle: string;
     hotspotFailedBody: string;
     retryHotspot: string;
@@ -301,14 +330,14 @@ export type TranslationDictionary = {
   };
   logs: {
     sectionTitle: string;
-    startStreaming: string;
-    stopStreaming: string;
     streaming: string;
     idle: string;
     empty: string;
     stopped: string;
     bufferTruncated: string;
-    viewLabel: string;
+    closeLabel: string;
+    export: string;
+    exportFailed: string;
   };
   wifi: {
     setUp: string;
@@ -360,26 +389,29 @@ export type TranslationDictionary = {
     httpSuffix: string;
   };
   connectSteps: {
-    requestingHigh: string;
-    requestingHighSub: string;
-    requestingLow: string;
-    requestingLowSub: string;
-    bringUpHigh: string;
-    bringUpHighSub: string;
-    bringUpLow: string;
-    bringUpLowSub: string;
+    requestingWifi: string;
+    requestingWifiSub: string;
+    requestingBluetooth: string;
+    requestingBluetoothSub: string;
+    bringUpWifi: string;
+    bringUpWifiSub: string;
+    bringUpBluetooth: string;
+    bringUpBluetoothSub: string;
     joining: string;
     joiningSub: string;
-    verifyingHigh: string;
-    verifyingHighSub: string;
-    verifyingLow: string;
-    verifyingLowSub: string;
+    verifyingWifi: string;
+    verifyingWifiSub: string;
+    verifyingBluetooth: string;
+    verifyingBluetoothSub: string;
     scanning: string;
     scanningSub: string;
     selecting: string;
     selectingSub: string;
-    doneHigh: string;
-    doneLow: string;
+    requestingOff: string;
+    requestingOffSub: string;
+    doneOff: string;
+    doneWifi: string;
+    doneBluetooth: string;
   };
   permissions: {
     message: string;

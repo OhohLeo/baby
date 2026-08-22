@@ -9,13 +9,29 @@ export type Transport = 'bluetooth' | 'wifi';
 export type DeviceTransport = 'wifi_sta' | 'wifi_ap' | 'wifi_hotspot' | 'ble' | 'idle';
 
 /**
- * Exclusive energy modes (feature: exclusive-energy-modes).
- * - `'low'` — BLE-only: capture + status notifications; no photo preview.
- * - `'high'` — HTTP-only: capture + preview; BLE fully torn down.
- * App-side label over the wire `TRANSPORT:<kind>` / `current_transport`
- * reporting; no new wire concept.
+ * Exclusive connection modes. App-side labels over the wire `TRANSPORT:<kind>` /
+ * `current_transport` reporting — no new wire concept.
+ * - `'off'` — no link at all: the device is asked to enter deep sleep, over
+ *   whichever radio is currently live (BLE `SLEEP`, or `POST /sleep`). Terminal
+ *   for the session — the device is woken by its own wake source, and the app
+ *   reconnects from the devices sheet, not from this picker.
+ * - `'bluetooth'` — BLE-only: capture + status notifications; no photo preview.
+ * - `'wifi_direct'` — the DEVICE's own hotspot (`wifi_ap`): this phone joins it.
+ *   HTTP-only, capture + preview. Needs in-app hotspot joining, so it does not
+ *   exist on web/iOS (see `isLocalNetworkJoinSupported`).
+ * - `'wifi_network'` — the device joins the HOUSEHOLD Wi-Fi (`wifi_sta`) and is
+ *   reachable normally. HTTP-only, capture + preview. Available everywhere.
+ *
+ * NOT REACHABLE FROM ONE ANOTHER: both Wi-Fi modes are entered by a BLE write
+ * (`START_AP` / `SWITCH:wifi`), and the exclusivity invariant means BLE is torn
+ * down while either is active. Going between them necessarily passes through
+ * `'bluetooth'` — which is why `ConnectionModePicker` HIDES the other Wi-Fi
+ * option rather than offering a control that could never work.
+ *
+ * Distinct from {@link Transport}, which shares the `'bluetooth'` spelling but
+ * means *how the device was added* — see `DevicesList.handleSelect`.
  */
-export type EnergyMode = 'low' | 'high';
+export type ConnectionMode = 'off' | 'bluetooth' | 'wifi_direct' | 'wifi_network';
 
 /**
  * Which leg of a switch is running. The modal renders one row per step, so
@@ -30,21 +46,21 @@ export type EnergyMode = 'low' | 'high';
  * - `'scanning'` / `'selecting'` — the manual fallback only: `SCAN_WIFI` in
  *   flight, then waiting for the user to pick a network and type a password.
  */
-export type EnergySwitchStep =
+export type ConnectionSwitchStep =
   'requesting' | 'bringUp' | 'joining' | 'verifying' | 'scanning' | 'selecting';
 
 /**
- * In-flight or failed energy-mode switch. Cleared (set `undefined`) once the
+ * In-flight or failed connection-mode switch. Cleared (set `undefined`) once the
  * target mode is confirmed. Its presence is what opens the connection modal,
  * and `step` is what the modal's progress list reads; `state: 'failed'` turns
  * that list into the failure surface — a failed switch is never silent. Also
- * doubles as the `expectingBleTeardown` flag: while `{target:'high',
- * state:'switching'}` the BLE central drop is EXPECTED.
+ * doubles as the `expectingBleTeardown` flag: while the target is either Wi-Fi
+ * mode and `state: 'switching'`, the BLE central drop is EXPECTED.
  */
-export type EnergySwitch = {
-  target: EnergyMode;
+export type ConnectionSwitch = {
+  target: ConnectionMode;
   state: 'switching' | 'failed';
-  step: EnergySwitchStep;
+  step: ConnectionSwitchStep;
 };
 
 /** In-app SoftAP join progress — see `Device.apJoinState`. */
@@ -77,13 +93,15 @@ export interface Device {
    */
   currentTransport?: DeviceTransport;
   /**
-   * Exclusive energy mode. Always populated by `normalizeDevice` (defaults:
-   * Wi-Fi-added devices are `'high'` from the start — and can never go
-   * `'low'`, they have no BLE identity — BLE-added devices start `'low'`).
+   * Exclusive connection mode. Always populated by `normalizeDevice` (defaults:
+   * Wi-Fi-added devices are `'wifi_network'` from the start — and can never go
+   * `'bluetooth'`, they have no BLE identity — BLE-added devices start
+   * `'bluetooth'`). Legacy `'low'`/`'high'` records are remapped on load; see
+   * `connectionModeOf`.
    */
-  energyMode?: EnergyMode;
-  /** In-flight/failed mode switch — see {@link EnergySwitch}. Per-session. */
-  energySwitch?: EnergySwitch;
+  connectionMode?: ConnectionMode;
+  /** In-flight/failed mode switch — see {@link ConnectionSwitch}. Per-session. */
+  connectionSwitch?: ConnectionSwitch;
   /**
    * Progress of the in-app SoftAP join (`useSoftApJoin`), independent of the
    * device-side `currentTransport`.

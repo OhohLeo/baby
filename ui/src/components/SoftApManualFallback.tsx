@@ -16,7 +16,7 @@ type SoftApManualFallbackProps = {
  * (`apJoinState` is `'manual'` or `'unsupported'`).
  *
  * Shared by two mount points on purpose, rather than duplicated:
- * - `ConnectionModal`, while a switch to High over the device hotspot
+ * - `ConnectionModal`, while a switch to Wi-Fi over the device hotspot
  *   is on screen.
  * - `PhotosScreen`, which — unlike the modal — stays mounted after
  *   `TRANSPORT:wifi_ap` lands, so it is where the fallback actually needs to

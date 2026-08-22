@@ -1,13 +1,56 @@
-import { Device, EnergyMode, Transport, ConnectionState } from '@/types/device';
+import { Device, ConnectionMode, Transport, ConnectionState } from '@/types/device';
 
 /**
- * Resolved energy mode with the migration default applied (Wi-Fi-added ⇒
- * High, BLE-added ⇒ Low). `normalizeDevice` always populates `energyMode`,
- * but the field stays optional in the type — every predicate goes through
- * this single helper instead of re-deriving the default.
+ * Resolved connection mode, with the migration default applied (Wi-Fi-added ⇒
+ * `wifi_network`, BLE-added ⇒ `bluetooth`). `normalizeDevice` always populates
+ * `connectionMode`, but the field stays optional in the type — every predicate
+ * goes through this single helper instead of re-deriving the default.
+ *
+ * ALSO THE STORAGE MIGRATION. Devices persist to AsyncStorage (`@devices`), so
+ * records written before this feature carry the old two-mode vocabulary. Both
+ * the pre-rename `'low'`/`'high'` and the intermediate `'wifi'` are remapped
+ * here rather than in a one-shot migration step, because `normalizeDevice` is
+ * the single choke point every load, add and update already passes through.
+ *
+ * A legacy Wi-Fi record splits on the transport the device last reported:
+ * `wifi_ap` was the hotspot, anything else the household network. When there is
+ * nothing to split on, `wifi_network` wins — it is the only Wi-Fi mode every
+ * platform can actually reach.
  */
-export function energyModeOf(device: Pick<Device, 'energyMode' | 'transport'>): EnergyMode {
-  return device.energyMode ?? (device.transport === 'wifi' ? 'high' : 'low');
+export function connectionModeOf(
+  device: Pick<Device, 'connectionMode' | 'transport' | 'currentTransport'>,
+): ConnectionMode {
+  const stored = device.connectionMode as ConnectionMode | LegacyConnectionMode | undefined;
+  if (
+    stored === 'off' ||
+    stored === 'bluetooth' ||
+    stored === 'wifi_direct' ||
+    stored === 'wifi_network'
+  ) {
+    return stored;
+  }
+  if (stored === 'low') {
+    return 'bluetooth';
+  }
+  if (stored === 'high' || stored === 'wifi') {
+    return device.currentTransport === 'wifi_ap' ? 'wifi_direct' : 'wifi_network';
+  }
+  return device.transport === 'wifi' ? 'wifi_network' : 'bluetooth';
+}
+
+/** Values `connectionModeOf` still accepts off disk but never writes back. */
+type LegacyConnectionMode = 'low' | 'high' | 'wifi';
+
+/**
+ * Is this mode one of the two Wi-Fi modes?
+ *
+ * Most consumers only care "Wi-Fi or Bluetooth" — the direct/network
+ * distinction matters to the switch orchestration, the connection-details
+ * readout and the picker, and nowhere else. Spelling the union out at every
+ * call site is how a third Wi-Fi shape would later get missed in half of them.
+ */
+export function isWifiMode(mode: ConnectionMode): boolean {
+  return mode === 'wifi_direct' || mode === 'wifi_network';
 }
 
 /**
@@ -16,7 +59,7 @@ export function energyModeOf(device: Pick<Device, 'energyMode' | 'transport'>): 
  * Deliberately an OR across both radios rather than the mode-keyed channel:
  * switching mode has to stay offered whenever ANY link is up, since a stale
  * mode is exactly what the user would be trying to correct. Shared by the
- * energy picker's edit gate and the Settings connection-details section so the
+ * connection picker's edit gate and the Settings connection-details section so the
  * control and the readout can never disagree about being connected.
  */
 export function isDeviceReachable(device: Pick<Device, 'ip' | 'wifiState' | 'btState'>): boolean {
@@ -72,14 +115,14 @@ export function normalizeDevice(
     // v2 transport — must survive updateDevice → normalizeDevice or the
     // connection-details section and the SoftAP join lose track of the link.
     currentTransport: raw.currentTransport,
-    // Exclusive energy mode — the migration default lives HERE so it covers
+    // Exclusive connection mode — the migration default lives HERE so it covers
     // storage load, addDevice and every updateDevice in one place: Wi-Fi-added
-    // devices are High from the start; BLE-added devices start Low.
-    energyMode: energyModeOf(raw),
+    // devices are on Wi-Fi from the start; BLE-added devices start on Bluetooth.
+    connectionMode: connectionModeOf(raw),
     // Same silent-drop rule as apJoinState below: an unlisted field vanishes
-    // on the first updateDevice, and a dropped energySwitch would freeze the
+    // on the first updateDevice, and a dropped connectionSwitch would freeze the
     // switching blink / failure dialog logic with no error anywhere.
-    energySwitch: raw.energySwitch,
+    connectionSwitch: raw.connectionSwitch,
     // Same rule, and the reason it is called out again: this function rebuilds
     // the Device field by field, so an unlisted field is silently DROPPED. Leave
     // apJoinState out and the entire SoftAP-join UI (spinner, re-join notice,

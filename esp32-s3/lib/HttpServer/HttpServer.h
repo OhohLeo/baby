@@ -15,6 +15,17 @@ void handleClient();
 using ActivityCallback = void (*)();
 void setActivityCallback(ActivityCallback callback);
 
+// Invoked at the top of GET /photos/{id}, before the JPEG stream starts.
+// Lets main.cpp re-assert WIFI_PS_NONE for the bulk transfer: the SoftAP is
+// first raised under WIFI_PS_MIN_MODEM (preferWifiCoex) and one bring-up
+// path can reach a running server without ever lifting it — modem naps
+// throttle exactly this endpoint's throughput. Injected (not called direct)
+// because only main.cpp can apply the BLE-down guard: WiFi.setSleep with BT
+// enabled is illegal, and this library must not link BleConnectivity.
+// Unset → no-op.
+using TransferPowerHook = void (*)();
+void setTransferPowerHook(TransferPowerHook hook);
+
 // Reports the active transport for `GET /status`.`current_transport`,
 // including the `ble` kind that `wifiManager::transportKind()` cannot produce
 // (esp32_spec §4.1). Injected rather than resolved via an `extern` to
@@ -63,6 +74,24 @@ enum class CaptureOutcome : uint8_t { Ok, InFlight, Failed };
 // (src/ is not compiled into `pio test`). Unset → the route answers 503.
 using CaptureHandler = CaptureOutcome (*)(uint32_t& outId);
 void setCaptureHandler(CaptureHandler handler);
+
+// Outcome of a `POST /sleep` request: 200 `{"status":"sleeping"}` or 500.
+// `Refused` exists because a sleep request is not always safe to honour — a
+// USB host holding the SD volume is the one case the device must not sleep
+// through (dirty FAT cache + power cut = the corruption path we can control).
+enum class SleepOutcome : uint8_t { Accepted, Refused };
+
+// Backend for `POST /sleep` — HTTP parity for the BLE `SLEEP` opcode, so a
+// phone on Wi-Fi can put the device to sleep without first walking it back to
+// BLE. Injected by main.cpp for the same link-time reason as the handlers
+// above (src/ is not compiled into `pio test`). Unset → the route answers 500.
+//
+// The backend only RECORDS the request — it must not sleep inline. See the
+// deferred-shutdown note in src/main.cpp: tearing the radios down from inside
+// a request callback would free the stack the callback is running on, and the
+// response would never reach the wire.
+using SleepHandler = SleepOutcome (*)();
+void setSleepHandler(SleepHandler handler);
 
 // True while a `POST /upload` is in flight (set on UPLOAD_FILE_START, cleared
 // on UPLOAD_FILE_END / UPLOAD_FILE_ABORTED, and on stop() so a server torn

@@ -135,7 +135,13 @@ constexpr bool SLEEP_DISABLED = (BABY_NO_SLEEP != 0);
 
 // Long-press threshold: hold >= this many ms to enter the BLE advertising
 // window instead of capturing a photo. Coarse timing; polled, no ISR.
-constexpr uint32_t BUTTON_LONG_PRESS_MS = 2000;
+//
+// 3 s rather than the original 2 s: the short press is now radio-silent and
+// sleeps immediately after the capture, so the two gestures have genuinely
+// different outcomes and the long one has to be hard to trigger by accident.
+// `classifyWakePress()` busy-polls up to this budget at the top of setup(), so
+// raising it also lengthens a long-press boot by the same amount.
+constexpr uint32_t BUTTON_LONG_PRESS_MS = 3000;
 
 // Button debounce sample period used by ButtonPress::poll() to qualify a
 // release (sustained !held for this many ms flips Pressing -> Short).
@@ -148,20 +154,32 @@ constexpr uint32_t BLE_ADVERTISING_WINDOW_MS = 120000;
 
 constexpr size_t HTTP_CHUNK_SIZE = 1460;
 
+// SD read granularity for GET /photos/{id}. Each chunk is one SdLock
+// acquisition + one file.read + one client.write, so 16 KB cuts the mutex
+// round-trips ~11x versus HTTP_CHUNK_SIZE and lets SD_MMC (1-bit on this
+// board) run long sequential reads. Backed by a static buffer in
+// handleGetPhoto — NOT the loopTask stack.
+constexpr size_t HTTP_PHOTO_TX_CHUNK_SIZE = 16384;
+
+// Hard ceiling on one bulk HTTP transfer (photo / perftest). The sync
+// WebServer serves ONE connection at a time on loopTask, so a wedged client
+// dribbling at kbit/s rates (hardware-observed: 34 KB in 45 s) starves every
+// other request — capture POSTs included — for as long as its writes keep
+// making token progress. Healthy transfers finish in a few seconds; anything
+// hitting this ceiling is a diagnosis (logged as a short send), not a
+// download worth saving.
+constexpr uint32_t HTTP_TRANSFER_DEADLINE_MS = 30000;
+
 constexpr char BLE_DEVICE_NAME[] = "baby";
 
-constexpr char NVS_WIFI_NAMESPACE[] = "wifi_creds";
-constexpr char NVS_WIFI_SSID_KEY[] = "ssid";
-constexpr char NVS_WIFI_PASS_KEY[] = "password";
-// Boot Wi-Fi provisioning policy (feature v2). Values: "rejoin_first" (default)
-// or "scan_first". Stored in the same NVS namespace as the credentials.
-constexpr char NVS_WIFI_STRATEGY_KEY[] = "prov_strat";
-constexpr char WIFI_STRATEGY_REJOIN_FIRST[] = "rejoin_first";
-constexpr char WIFI_STRATEGY_SCAN_FIRST[] = "scan_first";
+// NO Wi-Fi NVS namespace any more. The `wifi_creds` namespace (credentials,
+// then the `provisioning_strategy` preference) is gone: nothing about a
+// connection survives a power cycle, and there is no stored network for a
+// strategy to choose between (see WifiManager.cpp).
 
 // Durable per-photo identifier counter (feature.md §2 Uniqueness/Durability).
-// Its own NVS namespace so an erase of the Wi-Fi credentials never resets the
-// photo counter (and vice versa). Key length is within the 15-char NVS limit.
+// Its own NVS namespace so nothing else in NVS can reset the photo counter
+// (and vice versa). Key length is within the 15-char NVS limit.
 constexpr char NVS_PHOTO_NAMESPACE[] = "photos";
 constexpr char NVS_PHOTO_NEXT_ID_KEY[] = "next_id";
 
@@ -209,6 +227,16 @@ constexpr uint8_t SOFTAP_MAX_CLIENTS = 1;
 #define SOFTAP_IDLE_TIMEOUT_MS_DEFAULT 160000
 #endif
 constexpr uint32_t SOFTAP_IDLE_TIMEOUT_MS = SOFTAP_IDLE_TIMEOUT_MS_DEFAULT;
+
+// AP-side station inactivity timeout. A client that vanishes without deauthing
+// (battery pull, out of range, Android releasing a specifier network
+// uncleanly) sits in the driver's station table for the IDF default of 300 s.
+// With SOFTAP_MAX_CLIENTS=1 that ghost BLOCKS the real re-join, and because an
+// associated station defers SOFTAP_IDLE_TIMEOUT_MS ("station is presence"), it
+// also pins the AP up indefinitely. 60 s frees the slot well before the idle
+// window closes, while a live-but-quiet phone keeps its slot (the driver
+// probes the peer before evicting it).
+constexpr uint16_t SOFTAP_STA_INACTIVE_TIMEOUT_S = 60;
 
 // Flush window between "the AP must go down" and actually dropping the radio.
 // httpServer::stop() DELETES the WebServer and with it the client socket, so an
@@ -289,9 +317,8 @@ constexpr char BLE_PAYLOAD_PONG[] = "PONG";
 constexpr char BLE_PAYLOAD_WIFI_READY[] = "WIFI_READY";
 constexpr char BLE_PAYLOAD_WIFI_FAILED[] = "WIFI_FAILED";
 constexpr char BLE_PAYLOAD_NETWORKS[] = "NETWORKS";
-// v2 transport / preference tokens (colon concatenated by notify helpers).
+// v2 transport token (colon concatenated by notify helpers).
 constexpr char BLE_PAYLOAD_TRANSPORT[] = "TRANSPORT";
-constexpr char BLE_PAYLOAD_PREF[] = "PREF";
 // New heartbeat / sleep-vocabulary tokens (feature.md §2). Carried by the
 // existing Command (write) and Status (notify) characteristics — no new
 // characteristics. `SLEEP` is the app→device manual sleep request; the device
@@ -307,7 +334,7 @@ constexpr char BLE_PAYLOAD_GOING_TO_SLEEP[] = "GOING_TO_SLEEP";
 // started.
 constexpr char BLE_PAYLOAD_LOG_REFUSED_MTU[] = "LOG_REFUSED_MTU";
 // Status tokens (colon concatenated by the notify helpers, matching the
-// NETWORKS / TRANSPORT / PREF style). PHOTO:<id> / PHOTO_FAILED — remote
+// NETWORKS / TRANSPORT style). PHOTO:<id> / PHOTO_FAILED — remote
 // photo capture (feature.md §2). Command-side CAPTURE is matched by string
 // literal in the parser (only Status-side tokens live in cfg::).
 constexpr char BLE_PAYLOAD_PHOTO[] = "PHOTO";
@@ -316,7 +343,7 @@ constexpr char BLE_PAYLOAD_PHOTO_FAILED[] = "PHOTO_FAILED";
 // gatt-profile.yaml). SWITCHING:<kind> is emitted mid-switch (the target
 // kind); SWITCH_FAILED:<kind> is emitted on a switch that fails and reverts
 // (the requested kind). Colon concatenated by bleConnectivity::notifySwitch{,
-// Failed}, matching the NETWORKS / TRANSPORT / PREF style.
+// Failed}, matching the NETWORKS / TRANSPORT style.
 constexpr char BLE_PAYLOAD_SWITCHING[] = "SWITCHING";
 constexpr char BLE_PAYLOAD_SWITCH_FAILED[] = "SWITCH_FAILED";
 // SWITCH:ble bounded wait for a BLE central to (re-)subscribe after the
@@ -370,6 +397,18 @@ constexpr uint32_t SD_LOCK_TIMEOUT_MS = 10000;
 // Covers camera::capture() + a full-resolution SD write with headroom; on
 // expiry the caller gives up rather than blocking loopTask forever.
 constexpr uint32_t CAPTURE_WAIT_TIMEOUT_MS = 20000;
+
+// Tighter wait for the HTTP `POST /capture` path specifically. The wait runs
+// INSIDE WebServer::handleClient() on loopTask, so for its whole duration no
+// other TCP request is served and processSoftApLifetime() does not run — a
+// wedged capture at the full 20 s budget also starves the app's 4 s status
+// poll into a false AP-lost verdict. The app's own per-attempt budget is
+// HTTP_CAPTURE_TIMEOUT_MS = 8 s: answering a truthful 500 inside that window
+// (the capture keeps finishing in the background; a blind retry then gets an
+// honest 409 CAPTURE_IN_PROGRESS) beats letting the app time out against a
+// still-blocked server. Typical captures are ~400 ms — this only bites when
+// the camera or SD genuinely wedges.
+constexpr uint32_t HTTP_CAPTURE_WAIT_TIMEOUT_MS = 6000;
 
 // Task-watchdog budget for loopTask while in connectivity mode. loopTask is
 // pinned to Core 0 with the WiFi/BLE stacks, so the IDLE0 subscription is

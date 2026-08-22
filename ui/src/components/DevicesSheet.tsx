@@ -118,7 +118,7 @@ const DevicesSheet: React.FC<DevicesSheetProps> = ({ visible, onClose }) => {
           >
             {/* No Wi-Fi surface here: adding a device over Bluetooth must not
                 lead anywhere near Wi-Fi. Provisioning lives in Settings, under
-                the energy picker that is the only thing allowed to ask for it. */}
+                the connection picker that is the only thing allowed to ask for it. */}
             {effectiveView === 'list' && (
               <DevicesList onSelect={handleSelect} onNotify={handleNotify} />
             )}

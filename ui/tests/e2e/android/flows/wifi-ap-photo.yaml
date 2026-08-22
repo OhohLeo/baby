@@ -1,14 +1,14 @@
 # Wi-Fi SoftAP: capture a photo and preview it over the AP (last part).
 #
-# Runs AFTER `wifi-ap-establish.yaml` has switched the device to High energy
+# Runs AFTER `wifi-ap-establish.yaml` has switched the device to Wi-Fi mode
 # over the hotspot and the phone is on the `baby` AP — joined by the app itself
 # in the default `WIFI_AP_JOIN=app` mode (see wifi-ap-journey.yaml /
 # wifi-ap-dialog.yaml), or by tests.sh over adb under `WIFI_AP_JOIN=adb`.
-# Captures a photo over HTTP (POST /capture — High energy is HTTP-ONLY, and by
+# Captures a photo over HTTP (POST /capture — Wi-Fi mode is HTTP-ONLY, and by
 # this point the firmware has torn BLE down entirely: `wifi active: BLE torn
 # down (exclusive)` in the serial log) and asserts the preview renders, which
 # can only happen by fetching GET http://192.168.4.1/photos/<id> over the AP. A
-# rendered preview is therefore the end-to-end proof of the High-energy
+# rendered preview is therefore the end-to-end proof of the Wi-Fi-mode
 # pipeline: capture command in, JPEG back, no BLE involved.
 #
 #     ./tests.sh e2e android wifi-ap
@@ -27,7 +27,7 @@
 #                               enables on WIFI_READY but the phone may still be
 #                               associating, so a first capture can lose the race
 #   "Latest photo from baby"  - photos.previewLabel, the <Image> a11y label.
-#                               In LOW energy the preview card does not render
+#                               In BLUETOOTH mode the preview card does not render
 #                               at all, so this label's presence is itself the
 #                               proof that the app is in High.
 #   "Waiting for the Wi-Fi connection…"
@@ -48,7 +48,7 @@ tags:
 - assertVisible: 'Settings'
 - tapOn: 'Photos'
 
-# Capture AND preview are HTTP: the device is in High energy and BLE is gone.
+# Capture AND preview are HTTP: the device is in Wi-Fi mode and BLE is gone.
 - extendedWaitUntil:
     visible: 'Take a photo'
     timeout: 15000
@@ -107,7 +107,7 @@ tags:
 
 # Preview: previewState 'photo' is the ONLY state that shows none of these, so
 # asserting their absence pins it by elimination. Each names a different failed
-# leg. (Low energy needs no member here: it renders no preview card whatsoever,
+# leg. (Bluetooth mode needs no member here: it renders no preview card whatsoever,
 # so the "Latest photo from baby" assertion at the end already excludes it.)
 #   waitingForWifi  -> High but no reachable IP (AP join or health failed)
 #   captureFailed   -> POST /capture answered 409/503, or never answered inside

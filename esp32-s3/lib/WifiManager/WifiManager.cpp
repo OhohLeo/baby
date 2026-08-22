@@ -1,8 +1,8 @@
 #include "WifiManager.h"
 
-#include <Preferences.h>
 #include <WiFi.h>
 #include <esp_coexist.h>
+#include <esp_wifi.h>
 
 #include "Config.h"
 #include "Logger.h"
@@ -11,17 +11,20 @@ static wifiManager::WifiMode currentMode = wifiManager::WifiMode::IDLE;
 
 namespace wifiManager {
 
-// Bias the ESP32-S3 RF arbiter toward Wi-Fi once STA/AP is up. Without this,
-// an active BLE central (short conn interval + MTU 512) starves the Wi-Fi
-// time slice: association + DHCP still succeed, but ARP/ICMP/HTTP from the
-// LAN never get airtime ("Destination Host Unreachable" while STATUS still
-// reports wifi_sta). Balance is restored on disconnect().
+// HISTORY / TRUTH ON ESP32-S3: these prefer*Coex() helpers were written to
+// bias the RF arbiter via esp_coex_preference_set(). Disassembly of the
+// framework's libcoexist.a (S3 build) shows coex_preference_set is a STUB —
+// `movi a2, 0; retw` — it returns ESP_OK and does nothing; the preference API
+// is only real on the original ESP32. The mitigations that actually work on
+// this chip are (a) the BLE conn-interval stretch in
+// bleConnectivity::onWifiUp() giving DHCP its RF window, and (b) modem-sleep
+// management below. The stub calls are kept for the (unlikely) case of a
+// future framework wiring them up, but the log lines must not claim the
+// arbiter moved.
 //
 // Modem sleep MUST stay enabled whenever Bluetooth is also on — ESP-IDF aborts
 // on WIFI_PS_NONE ("Should enable WiFi modem sleep when both WiFi and
-// Bluetooth are enabled"). MIN_MODEM is the lightest legal mode; BLE conn
-// interval stretch in bleConnectivity::onWifiUp() gives DHCP the RF window
-// that PS_NONE used to try (illegally) to buy.
+// Bluetooth are enabled"). MIN_MODEM is the lightest legal mode.
 static void preferWifiCoex() {
     const esp_err_t err = esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
     if (err != ESP_OK) {
@@ -29,7 +32,7 @@ static void preferWifiCoex() {
         return;
     }
     (void)WiFi.setSleep(WIFI_PS_MIN_MODEM);
-    LOG_INFO(TAG_WIFI, "RF coexistence prefer=WIFI sleep=MIN_MODEM (BLE+STA)");
+    LOG_INFO(TAG_WIFI, "coex prefer=WIFI requested (no-op on S3) sleep=MIN_MODEM (BLE+STA)");
 }
 
 void preferBleCoex() {
@@ -38,7 +41,7 @@ void preferBleCoex() {
         LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BT) failed: %d", static_cast<int>(err));
         return;
     }
-    LOG_INFO(TAG_WIFI, "RF coexistence prefer=BT (GATT notify window)");
+    LOG_INFO(TAG_WIFI, "coex prefer=BT requested (no-op on S3, GATT notify window)");
 }
 
 bool isLinkUp() {
@@ -59,7 +62,7 @@ static void preferBalanceCoex() {
         LOG_WARNING(TAG_WIFI, "esp_coex_preference_set(BALANCE) failed: %d", static_cast<int>(err));
         return;
     }
-    LOG_INFO(TAG_WIFI, "RF coexistence prefer=BALANCE");
+    LOG_INFO(TAG_WIFI, "coex prefer=BALANCE requested (no-op on S3)");
 }
 
 void restoreCoex() {
@@ -68,6 +71,69 @@ void restoreCoex() {
         return;
     }
     preferBalanceCoex();
+}
+
+// MIN_MODEM was only ever mandated by Bluetooth being enabled alongside Wi-Fi.
+// Once BLE is torn down (the exclusivity invariant) leaving the AP under modem
+// sleep for its whole life is pure latency/jitter on every TCP exchange — the
+// app's 4 s status-poll budget notices. See the header for the legality rule.
+void disablePowerSave() {
+    // Sample the DRIVER's state before anything mutates it — the transition
+    // log below is the serial witness that power save was actually lifted,
+    // and sampling after WiFi.setSleep (which reaches the driver in STA
+    // mode) made it read NONE and stay silent (hardware-observed).
+    wifi_ps_type_t prev = WIFI_PS_NONE;
+    (void)esp_wifi_get_ps(&prev);
+    // Keep the Arduino wrapper's sticky _sleepEnabled consistent for later
+    // STA transitions — but do NOT trust it: setSleep only reaches the
+    // driver when the STA bit is set (no-op in AP-only mode), and getSleep
+    // reads that same sticky static, so it cannot serve as an idempotence
+    // guard either.
+    (void)WiFi.setSleep(WIFI_PS_NONE);
+    // The call that actually lands. In AP-only mode the AP interface never
+    // modem-sleeps anyway, so the real payoff is STA/HOTSPOT plus making the
+    // per-photo-GET re-assert hook honest instead of silently latched.
+    // Legality (BT controller down) is the CALLER's guarantee — see the
+    // header.
+    const esp_err_t err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (err != ESP_OK) {
+        LOG_WARNING(TAG_WIFI, "esp_wifi_set_ps(WIFI_PS_NONE) failed: %d", static_cast<int>(err));
+        return;
+    }
+    // Read the driver back: ESP_OK only witnesses "the call was legal", not
+    // "the driver is in PS_NONE" (hardware-observed jitter with a clean
+    // ESP_OK on the BLE→STA handoff path).
+    wifi_ps_type_t now = WIFI_PS_NONE;
+    (void)esp_wifi_get_ps(&now);
+    if (now != WIFI_PS_NONE) {
+        LOG_WARNING(TAG_WIFI, "power save still ps=%d after WIFI_PS_NONE", static_cast<int>(now));
+        return;
+    }
+    // Log only on an actual transition: the photo-transfer hook re-asserts
+    // this on every GET /photos/{id}, and a per-download line would drown
+    // the feed.
+    if (prev != WIFI_PS_NONE) {
+        LOG_INFO(TAG_WIFI, "WiFi power save disabled (BLE down, ps=%d)", static_cast<int>(now));
+    }
+}
+
+// The STA in the BLE-provisioned path ASSOCIATES under MIN_MODEM (mandatory
+// while the BT controller is up) and announces PM=0 to the AP only via the
+// single null-data frame that disablePowerSave() triggers — emitted at the
+// tail of the coex-degraded BLE-teardown window. An AP that misses that frame
+// keeps the STA in its power-save table and serves it at DTIM pace only:
+// hardware-observed 60–1700 ms ping RTT at 0 % loss. Toggling the driver
+// through MIN_MODEM and back forces a fresh PM announcement now that the
+// radio is clean. Same legality rule as disablePowerSave(): BT must be down.
+void reassertLinkPowerState() {
+    if (WiFi.status() != WL_CONNECTED) {
+        return;  // No association to (re-)announce anything on.
+    }
+    (void)esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    // Keeps the Arduino sticky _sleepEnabled at NONE for later transitions,
+    // then lands the driver call that emits the PM=0 null-data frame.
+    disablePowerSave();
+    LOG_INFO(TAG_WIFI, "PM=0 re-announced to AP (post BLE teardown)");
 }
 
 // ---------------------------------------------------------------------------
@@ -94,7 +160,17 @@ void cancelAsync() {
         WiFi.scanDelete();
     }
     if (s_asyncKind == AsyncKind::Connect) {
-        WiFi.disconnect(false, false);
+        // eraseap=true everywhere we disconnect: with WiFi.persistent(false)
+        // the driver no longer writes credentials, so the erase is
+        // belt-and-braces to scrub any record a pre-no-memory firmware left in
+        // nvs.net80211 on a device flashed over the old build.
+        WiFi.disconnect(false, true);
+        // beginConnect biased the arbiter with preferWifiCoex before
+        // WiFi.begin; the session continues over BLE, so hand the radio back.
+        // Connect arm only — scans set no persistent bias, and forcing BALANCE
+        // on a scan-cancel while associated would drop a live STA's
+        // PREFER_WIFI.
+        preferBalanceCoex();
     }
     s_asyncKind = AsyncKind::None;
 }
@@ -114,8 +190,18 @@ bool beginConnect(const String& ssid, const String& password, WifiMode resultMod
     // IP, then our timeout tears the link down with ASSOC_LEAVE).
     preferWifiCoex();
 
+    // Never let the driver copy these credentials into nvs.net80211: nothing
+    // about a connection survives a power cycle, and every bring-up carries
+    // its own SSID/password from the request that asked for it.
+    WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid.c_str(), password.c_str());
+    // No driver-initiated reconnects: a dropped link is reported and stays
+    // down until the app asks again. (The driver still retries ONCE on the
+    // first failed association regardless of this flag — that single retry
+    // lands inside our own WIFI_CONNECT_TIMEOUT_MS window, so the UI still
+    // sees one piloted attempt with one terminal outcome.)
+    WiFi.setAutoReconnect(false);
     s_connectResultMode = resultMode;
     s_connectStartMs = millis();
     s_asyncKind = AsyncKind::Connect;
@@ -131,7 +217,19 @@ AsyncPoll pollConnect() {
         preferWifiCoex();
         s_asyncKind = AsyncKind::None;
         const char* label = (currentMode == WifiMode::HOTSPOT) ? "HOTSPOT" : "STA";
-        LOG_INFO(TAG_WIFI, "Wi-Fi connected (%s): %s", label, WiFi.localIP().toString().c_str());
+        // assoc/RSSI/channel/PHY in the success line: the bench (and any
+        // slow-join report) reads link quality straight off the serial log.
+        // The PHY flags name what the AP negotiated — an "b" - only or
+        // non-"n" association caps throughput regardless of RSSI.
+        wifi_ap_record_t ap{};
+        const bool haveAp = (esp_wifi_sta_get_ap_info(&ap) == ESP_OK);
+        LOG_INFO(TAG_WIFI,
+                 "Wi-Fi connected (%s): %s (assoc %lu ms, RSSI %d dBm, channel %d, phy=%s%s%s)",
+                 label, WiFi.localIP().toString().c_str(),
+                 static_cast<unsigned long>(millis() - s_connectStartMs),
+                 static_cast<int>(WiFi.RSSI()), static_cast<int>(WiFi.channel()),
+                 (haveAp && ap.phy_11b) ? "b" : "", (haveAp && ap.phy_11g) ? "g" : "",
+                 (haveAp && ap.phy_11n) ? "n" : "");
         return AsyncPoll::Succeeded;
     }
     if ((millis() - s_connectStartMs) >= cfg::WIFI_CONNECT_TIMEOUT_MS) {
@@ -139,8 +237,13 @@ AsyncPoll pollConnect() {
         // (STA_CONNECTED event with status still != WL_CONNECTED).
         LOG_ERROR(TAG_WIFI, "Wi-Fi connection failed (timeout) status=%d ip=%s",
                   static_cast<int>(WiFi.status()), WiFi.localIP().toString().c_str());
-        WiFi.disconnect(false, false);
+        WiFi.disconnect(false, true);
         s_asyncKind = AsyncKind::None;
+        // The attempt is over and the session continues over BLE: without
+        // this, beginConnect's PREFER_WIFI outlives the failed attempt and
+        // the follow-on BLE-only session runs Wi-Fi-biased (dropped Status
+        // notifies under load).
+        preferBalanceCoex();
         return AsyncPoll::Failed;
     }
     return AsyncPoll::InProgress;
@@ -154,7 +257,15 @@ AsyncPoll pollConnect() {
 // 0 = no deadline armed. Written from loop()/HTTP handlers (Core 0) only.
 static uint32_t s_apDeadlineMs = 0;
 // Set from the arduino event task, consumed in tickSoftAp() on loopTask.
-static volatile bool s_apStationEventPending = false;
+// Connect and disconnect are SEPARATE flags: collapsing them into one made the
+// two indistinguishable, so a departing client refreshed the idle deadline
+// exactly like an arriving one, and a flapping association left no usable
+// trace. The aid is captured so the serial log can say WHICH association the
+// event was about (this IDF's disconnect event carries no reason code).
+static volatile bool s_apStaConnectedPending = false;
+static volatile bool s_apStaDisconnectedPending = false;
+static volatile uint8_t s_apStaConnectedAid = 0;
+static volatile uint8_t s_apStaDisconnectedAid = 0;
 
 bool deadlineReached(uint32_t nowMs, uint32_t deadlineMs) {
     // Signed difference, not `now > deadline`: millis() wraps every ~49.7 days
@@ -187,37 +298,59 @@ void noteApActivity() {
     }
 }
 
-// Runs on the ARDUINO EVENT TASK, not loopTask. It may only set the flag: no
+// Run on the ARDUINO EVENT TASK, not loopTask. They may only set flags: no
 // radio calls, no logging (logger::log parks ~1 KB of arrays on the frame), no
 // touching s_apDeadlineMs. tickSoftAp() does all of that on loopTask.
-static void onApStationEvent(arduino_event_id_t /*event*/) { s_apStationEventPending = true; }
+static void onApStaConnected(arduino_event_id_t /*event*/, arduino_event_info_t info) {
+    s_apStaConnectedAid = info.wifi_ap_staconnected.aid;
+    s_apStaConnectedPending = true;
+}
+static void onApStaDisconnected(arduino_event_id_t /*event*/, arduino_event_info_t info) {
+    s_apStaDisconnectedAid = info.wifi_ap_stadisconnected.aid;
+    s_apStaDisconnectedPending = true;
+}
 
 // arduino-esp32's WiFi.onEvent APPENDS handlers, so registering twice makes
-// every station event double-fire. Guarded, and never removed — the handler is
-// harmless while no AP is up (tickSoftAp discards the flag in the NoAp arm).
+// every station event double-fire. Guarded, and never removed — the handlers
+// are harmless while no AP is up (tickSoftAp discards the flags in the NoAp
+// arm).
 static void ensureApEventsRegistered() {
     static bool s_apEventsRegistered = false;
     if (s_apEventsRegistered) {
         return;
     }
-    WiFi.onEvent(onApStationEvent, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
-    WiFi.onEvent(onApStationEvent, ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
+    WiFi.onEvent(onApStaConnected, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
+    WiFi.onEvent(onApStaDisconnected, ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
     s_apEventsRegistered = true;
 }
 
 ApTick tickSoftAp() {
     if (currentMode != WifiMode::AP) {
         s_apDeadlineMs = 0;
-        s_apStationEventPending = false;
+        s_apStaConnectedPending = false;
+        s_apStaDisconnectedPending = false;
         return ApTick::NoAp;
     }
-    if (s_apStationEventPending) {
-        s_apStationEventPending = false;
+    if (s_apStaConnectedPending) {
+        s_apStaConnectedPending = false;
+        LOG_INFO(TAG_WIFI, "SoftAP station connected aid=%u",
+                 static_cast<unsigned>(s_apStaConnectedAid));
         // The device-side witness that a client actually associated (the E2E
         // suite asserts on this line instead of probing the AP from adb, which
         // is not the process bound to the AP's network).
         LOG_INFO(TAG_WIFI, "SoftAP stations=%u", static_cast<unsigned>(softApStationCount()));
+        // Only an ARRIVING client is presence — see the disconnect arm below.
         noteApActivity();
+    }
+    if (s_apStaDisconnectedPending) {
+        s_apStaDisconnectedPending = false;
+        LOG_INFO(TAG_WIFI, "SoftAP station left aid=%u",
+                 static_cast<unsigned>(s_apStaDisconnectedAid));
+        LOG_INFO(TAG_WIFI, "SoftAP stations=%u", static_cast<unsigned>(softApStationCount()));
+        // Deliberately NO noteApActivity(): a departing client is not
+        // presence. Refreshing the deadline here handed every disconnect a
+        // fresh SOFTAP_IDLE_TIMEOUT_MS, so an abandoned AP took two idle
+        // windows to expire instead of one.
     }
     if (s_apDeadlineMs == 0) {
         // AP up with no deadline: only reachable if the mode was set outside
@@ -235,29 +368,45 @@ bool stopSoftAp() {
     WiFi.softAPdisconnect(true);
     currentMode = WifiMode::IDLE;
     s_apDeadlineMs = 0;
-    s_apStationEventPending = false;
+    s_apStaConnectedPending = false;
+    s_apStaDisconnectedPending = false;
     preferBalanceCoex();
     LOG_INFO(TAG_WIFI, "SoftAP stopped");
     return true;
 }
 
-bool startSoftAP() {
+bool startSoftAP(uint8_t channelOverride) {
     if (isAsyncBusy()) {
         LOG_WARNING(TAG_WIFI, "startSoftAP rejected — async op in flight");
         return false;
     }
-    LOG_INFO(TAG_WIFI, "Starting SoftAP: %s", cfg::SOFTAP_SSID);
+    const uint8_t channel = (channelOverride != 0) ? channelOverride : cfg::SOFTAP_CHANNEL;
+    LOG_INFO(TAG_WIFI, "Starting SoftAP: %s (channel %u)", cfg::SOFTAP_SSID,
+             static_cast<unsigned int>(channel));
 
+    WiFi.persistent(false);  // same no-memory guard as beginConnect()
     WiFi.mode(WIFI_AP);
     // 4th arg is ssid_hidden (0 = broadcast). WPA2 is applied automatically once a
     // passphrase is set; passing an auth-mode enum here would hide the SSID.
-    bool result = WiFi.softAP(cfg::SOFTAP_SSID, cfg::SOFTAP_PASSWORD, cfg::SOFTAP_CHANNEL, 0,
-                              cfg::SOFTAP_MAX_CLIENTS);
+    bool result =
+        WiFi.softAP(cfg::SOFTAP_SSID, cfg::SOFTAP_PASSWORD, channel, 0, cfg::SOFTAP_MAX_CLIENTS);
 
     if (result) {
         currentMode = WifiMode::AP;
         preferWifiCoex();
         ensureApEventsRegistered();
+        // A station that vanishes without deauthing (battery pull, walked out
+        // of range, Android releasing a specifier network uncleanly) otherwise
+        // sits in the driver's table for the IDF default of 300 s — and with
+        // SOFTAP_MAX_CLIENTS=1 that ghost BLOCKS the real re-join while also
+        // deferring the AP idle deadline ("station is presence"). 60 s frees
+        // the slot long before the idle window closes.
+        const esp_err_t inactiveErr =
+            esp_wifi_set_inactive_time(WIFI_IF_AP, cfg::SOFTAP_STA_INACTIVE_TIMEOUT_S);
+        if (inactiveErr != ESP_OK) {
+            LOG_WARNING(TAG_WIFI, "esp_wifi_set_inactive_time failed: %d",
+                        static_cast<int>(inactiveErr));
+        }
         noteApActivity();  // must follow the mode assignment — it no-ops otherwise
         LOG_INFO(TAG_WIFI, "SoftAP started: %s", WiFi.softAPIP().toString().c_str());
         return true;
@@ -273,7 +422,7 @@ void disconnect() {
     // two teardown entry points cannot drift apart. It returns false when no AP
     // was up, which is the STA/HOTSPOT branch below.
     if (!stopSoftAp()) {
-        WiFi.disconnect(true);
+        WiFi.disconnect(true, true);
         currentMode = WifiMode::IDLE;
         preferBalanceCoex();
     }
@@ -317,106 +466,26 @@ String getSSID() {
     return "";
 }
 
-bool saveCredentials(const String& ssid, const String& password) {
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, false)) {
-        LOG_ERROR(TAG_WIFI, "Failed to open NVS namespace");
-        return false;
-    }
-
-    bool ok = prefs.putString(cfg::NVS_WIFI_SSID_KEY, ssid) > 0;
-    ok = ok && prefs.putString(cfg::NVS_WIFI_PASS_KEY, password) > 0;
-    prefs.end();
-
-    if (ok) {
-        LOG_INFO(TAG_WIFI, "Wi-Fi credentials saved to NVS");
-    }
-    return ok;
-}
-
-bool loadCredentials(String& ssid, String& password) {
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, true)) {
-        LOG_ERROR(TAG_WIFI, "Failed to open NVS namespace (read-only)");
-        return false;
-    }
-
-    ssid = prefs.getString(cfg::NVS_WIFI_SSID_KEY, "");
-    password = prefs.getString(cfg::NVS_WIFI_PASS_KEY, "");
-    prefs.end();
-
-    if (ssid.length() > 0) {
-        LOG_INFO(TAG_WIFI, "Wi-Fi credentials loaded from NVS");
-        return true;
-    }
-
-    return false;
-}
-
-bool hasStoredCredentials() {
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, true)) {
-        return false;
-    }
-
-    String ssid = prefs.getString(cfg::NVS_WIFI_SSID_KEY, "");
-    prefs.end();
-
-    return ssid.length() > 0;
-}
-
-// RAM cache for GET_PREF / GET /status — avoids opening NVS on every poll.
-static bool s_strategyLoaded = false;
-static ProvisioningStrategy s_strategy = ProvisioningStrategy::REJOIN_FIRST;
-
-static void ensureStrategyLoaded() {
-    if (s_strategyLoaded) {
-        return;
-    }
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, true)) {
-        s_strategy = ProvisioningStrategy::REJOIN_FIRST;
-        s_strategyLoaded = true;
-        return;
-    }
-    String raw = prefs.getString(cfg::NVS_WIFI_STRATEGY_KEY, cfg::WIFI_STRATEGY_REJOIN_FIRST);
-    prefs.end();
-    s_strategy = (raw == cfg::WIFI_STRATEGY_SCAN_FIRST) ? ProvisioningStrategy::SCAN_FIRST
-                                                        : ProvisioningStrategy::REJOIN_FIRST;
-    s_strategyLoaded = true;
-}
-
-ProvisioningStrategy getProvisioningStrategy() {
-    ensureStrategyLoaded();
-    return s_strategy;
-}
-
-bool setProvisioningStrategy(const String& value) {
-    if (value != cfg::WIFI_STRATEGY_REJOIN_FIRST && value != cfg::WIFI_STRATEGY_SCAN_FIRST) {
-        LOG_WARNING(TAG_WIFI, "Rejected unknown provisioning_strategy: %s", value.c_str());
-        return false;
-    }
-    Preferences prefs;
-    if (!prefs.begin(cfg::NVS_WIFI_NAMESPACE, false)) {
-        LOG_ERROR(TAG_WIFI, "Failed to open NVS namespace for strategy write");
-        return false;
-    }
-    bool ok = prefs.putString(cfg::NVS_WIFI_STRATEGY_KEY, value) > 0;
-    prefs.end();
-    if (ok) {
-        s_strategy = (value == cfg::WIFI_STRATEGY_SCAN_FIRST) ? ProvisioningStrategy::SCAN_FIRST
-                                                              : ProvisioningStrategy::REJOIN_FIRST;
-        s_strategyLoaded = true;
-        LOG_INFO(TAG_WIFI, "provisioning_strategy saved: %s", value.c_str());
-    }
-    return ok;
-}
-
-const char* provisioningStrategyString() {
-    return getProvisioningStrategy() == ProvisioningStrategy::SCAN_FIRST
-               ? cfg::WIFI_STRATEGY_SCAN_FIRST
-               : cfg::WIFI_STRATEGY_REJOIN_FIRST;
-}
+// NO CREDENTIAL STORAGE, DELIBERATELY.
+//
+// SOLE EXCEPTION: /config.json on the SD card is a diagnostic-only opt-in
+// override (lib/BootConfig) — its credentials are read per-boot from SD,
+// never written to NVS, and WiFi.persistent(false) stays enforced. Absent
+// file, this invariant holds verbatim.
+//
+// `saveCredentials` / `loadCredentials` / `hasStoredCredentials` used to live
+// here, backed by the `ssid` / `password` keys of the `wifi_creds` namespace.
+// They are gone: nothing about a connection survives a power cycle, so every
+// session has to establish one for real rather than replay a cached one — which
+// is what stale credentials were quietly doing (a wrong password re-tried on
+// every boot reads as a flaky radio, not as bad credentials).
+//
+// Every Wi-Fi bring-up therefore takes its SSID and password from the request
+// that asked for it — `CONNECT:` and `HOTSPOT:` carry them, and both already
+// passed them straight to `beginConnect()`; NVS was only ever written
+// afterwards. `START_AP` needs none. The `provisioning_strategy` preference
+// that shared the namespace is gone with them: with no stored network there is
+// nothing for a strategy to choose between.
 
 bool beginScan() {
     if (isAsyncBusy()) {
@@ -453,9 +522,7 @@ bool beginScan() {
         return true;
     }
 
-    // 2nd arg `false` keeps NVS credentials so a subsequent reconnect can
-    // still see the stored SSID/pass.
-    WiFi.disconnect(false, false);
+    WiFi.disconnect(false, true);
     if (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) {
         currentMode = WifiMode::IDLE;
     }

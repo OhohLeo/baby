@@ -4,8 +4,8 @@ import {
   canProvisionWifi,
   clearedProvisionedState,
   connectedDeviceUpdate,
-  energyModeHighUpdate,
-  energySwitchFailedUpdate,
+  connectionModeWifiUpdate,
+  connectionSwitchFailedUpdate,
   softApLostUpdate,
   statusSyncUpdate,
   wifiReachabilityErrorUpdate,
@@ -56,10 +56,10 @@ describe('wifi-provisioning helpers', () => {
     });
   });
 
-  it('softApLostUpdate moves the device back to BLE — which IS Low energy', () => {
-    // exclusive-energy-modes: `energyMode: 'low'` rides along so every caller
-    // (fallback edge, completed Low switch) flips the mode in the same patch
-    // that drops the Wi-Fi paint. The `energySwitch` marker is deliberately
+  it('softApLostUpdate moves the device back to BLE — which IS Bluetooth mode', () => {
+    // exclusive-energy-modes: `connectionMode: 'bluetooth'` rides along so every caller
+    // (fallback edge, completed Bluetooth switch) flips the mode in the same patch
+    // that drops the Wi-Fi paint. The `connectionSwitch` marker is deliberately
     // NOT included — callers decide (failure surfaced vs. switch completed).
     expect(softApLostUpdate()).toEqual({
       ip: undefined,
@@ -67,16 +67,16 @@ describe('wifi-provisioning helpers', () => {
       currentTransport: 'ble',
       httpRetrying: false,
       apJoinState: undefined,
-      energyMode: 'low',
+      connectionMode: 'bluetooth',
     });
   });
 
-  it('energyModeHighUpdate encodes "arriving in High implies BLE is gone"', () => {
+  it('connectionModeWifiUpdate encodes "arriving on Wi-Fi implies BLE is gone"', () => {
     // Exclusivity invariant: one patch flips the mode, resolves any in-flight
     // switch, and drops the stale BLE-connected paint.
-    expect(energyModeHighUpdate()).toEqual({
-      energyMode: 'high',
-      energySwitch: undefined,
+    expect(connectionModeWifiUpdate('wifi_network')).toEqual({
+      connectionMode: 'wifi_network',
+      connectionSwitch: undefined,
       btState: 'disconnected',
       paired: false,
     });
@@ -118,9 +118,9 @@ describe('wifi-provisioning helpers', () => {
 
   it('canProvisionWifi needs a live BLE link and no Wi-Fi transport', () => {
     // Only ever asked from INSIDE the connection modal, which a failed switch
-    // to High is what opens — so this is a reachability guard, not a trigger.
+    // to Wi-Fi is what opens — so this is a reachability guard, not a trigger.
     // Merely pairing over Bluetooth still writes no SCAN_WIFI, because nothing
-    // mounts the form until the user has asked for High and it has failed.
+    // mounts the form until the user has asked for Wi-Fi and it has failed.
     const paired = makeDevice();
     expect(canProvisionWifi(paired)).toBe(true);
     expect(canProvisionWifi({ ...paired, currentTransport: 'idle' })).toBe(true);
@@ -150,22 +150,22 @@ describe('wifi-provisioning helpers', () => {
         currentTransport: 'wifi_sta',
       }),
     ).toBe(false);
-    // High is HTTP-only and already on Wi-Fi by definition — offering
+    // Wi-Fi mode is HTTP-only and already on Wi-Fi by definition — offering
     // provisioning there is circular, whatever the transport says.
-    expect(canProvisionWifi({ ...paired, energyMode: 'high' })).toBe(false);
-    expect(canProvisionWifi({ ...paired, energyMode: 'high', currentTransport: 'ble' })).toBe(
-      false,
-    );
+    expect(canProvisionWifi({ ...paired, connectionMode: 'wifi_network' })).toBe(false);
+    expect(
+      canProvisionWifi({ ...paired, connectionMode: 'wifi_network', currentTransport: 'ble' }),
+    ).toBe(false);
   });
 
-  it('energySwitchFailedUpdate records the row that broke', () => {
+  it('connectionSwitchFailedUpdate records the row that broke', () => {
     // `step` is what the modal paints its failure marker on, so it is part of
     // the contract, not a debugging detail.
-    expect(energySwitchFailedUpdate('high', 'verifying')).toEqual({
-      energySwitch: { target: 'high', state: 'failed', step: 'verifying' },
+    expect(connectionSwitchFailedUpdate('wifi_network', 'verifying')).toEqual({
+      connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'verifying' },
     });
-    expect(energySwitchFailedUpdate('low', 'requesting')).toEqual({
-      energySwitch: { target: 'low', state: 'failed', step: 'requesting' },
+    expect(connectionSwitchFailedUpdate('bluetooth', 'requesting')).toEqual({
+      connectionSwitch: { target: 'bluetooth', state: 'failed', step: 'requesting' },
     });
   });
 
@@ -179,16 +179,48 @@ describe('wifi-provisioning helpers', () => {
     expect(applyBleV2StatusToken('PONG')).toBeNull();
   });
 
+  it('applyBleV2StatusToken claims Bluetooth mode from TRANSPORT:ble', () => {
+    // The device coming back on BLE by itself (long-press wake, switch revert)
+    // has to clear a stale `'off'`, or the picker reads "No connection" for a
+    // link that is demonstrably alive.
+    expect(applyBleV2StatusToken('TRANSPORT:ble')).toEqual({
+      currentTransport: 'ble',
+      wifiState: 'disconnected',
+      connectionMode: 'bluetooth',
+    });
+  });
+
+  it('applyBleV2StatusToken does NOT claim a mode from TRANSPORT:idle', () => {
+    // `idle` is also the pre-connection state — claiming Bluetooth from it
+    // would overwrite `'off'` for a device that is merely advertising.
+    expect(applyBleV2StatusToken('TRANSPORT:idle')).toEqual({
+      currentTransport: 'idle',
+      wifiState: 'disconnected',
+    });
+  });
+
   it.each([
     // The device only reports SWITCHING: once it has accepted, so the write
     // step is behind us — both tokens land on `bringUp`.
-    ['SWITCHING:wifi', { energySwitch: { target: 'high', state: 'switching', step: 'bringUp' } }],
-    ['SWITCHING:ble', { energySwitch: { target: 'low', state: 'switching', step: 'bringUp' } }],
+    [
+      'SWITCHING:wifi',
+      { connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'bringUp' } },
+    ],
+    [
+      'SWITCHING:ble',
+      { connectionSwitch: { target: 'bluetooth', state: 'switching', step: 'bringUp' } },
+    ],
     // A device-reported failure reaches the modal exactly like an app-side one
-    // — both go through `energySwitchFailedUpdate`.
-    ['SWITCH_FAILED:wifi', { energySwitch: { target: 'high', state: 'failed', step: 'bringUp' } }],
-    ['SWITCH_FAILED:ble', { energySwitch: { target: 'low', state: 'failed', step: 'bringUp' } }],
-  ] as const)('applyBleV2StatusToken maps %s onto energySwitch', (token, expected) => {
+    // — both go through `connectionSwitchFailedUpdate`.
+    [
+      'SWITCH_FAILED:wifi',
+      { connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'bringUp' } },
+    ],
+    [
+      'SWITCH_FAILED:ble',
+      { connectionSwitch: { target: 'bluetooth', state: 'failed', step: 'bringUp' } },
+    ],
+  ] as const)('applyBleV2StatusToken maps %s onto connectionSwitch', (token, expected) => {
     expect(applyBleV2StatusToken(token)).toEqual(expected);
   });
 

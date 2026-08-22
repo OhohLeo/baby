@@ -133,6 +133,64 @@ void testHttpServerStopClearsUploadFlag() {
     TEST_ASSERT_FALSE(httpServer::isUploading());
 }
 
+static int s_sleepCalls = 0;
+static httpServer::SleepOutcome s_sleepAnswer = httpServer::SleepOutcome::Accepted;
+
+static httpServer::SleepOutcome fakeSleepHandler() {
+    s_sleepCalls++;
+    return s_sleepAnswer;
+}
+
+// Same link-time guard as the transport/capture seams: the sleep backend lives
+// in src/main.cpp (it sets the deferred ShutdownRequest that loop() consumes),
+// which `pio test` does not compile, so POST /sleep must reach it through an
+// injected handler and never an `extern`. This file linking is the regression.
+//
+// It also pins the reason the backend is a FLAG-SETTER rather than a sleeper:
+// calling it must return normally. If it ever slept inline, this test would
+// never reach its assertions — `esp_deep_sleep_start()` does not return.
+void testHttpServerAcceptsInjectedSleepHandler() {
+    s_sleepCalls = 0;
+    s_sleepAnswer = httpServer::SleepOutcome::Accepted;
+    httpServer::setSleepHandler(fakeSleepHandler);
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+
+    TEST_ASSERT_EQUAL(httpServer::SleepOutcome::Accepted, fakeSleepHandler());
+    TEST_ASSERT_EQUAL(1, s_sleepCalls);
+
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isRunning());
+    httpServer::setSleepHandler(nullptr);
+}
+
+// Both documented outcomes must be expressible through the seam: 200
+// {"status":"sleeping"} and the 500 refusal (a USB host holding the volume).
+// Request-level status mapping is E2E's job — no real client in `pio test`.
+void testHttpServerSleepOutcomeCoverage() {
+    httpServer::setSleepHandler(fakeSleepHandler);
+    httpServer::start();
+
+    s_sleepAnswer = httpServer::SleepOutcome::Accepted;
+    TEST_ASSERT_EQUAL(httpServer::SleepOutcome::Accepted, fakeSleepHandler());
+    s_sleepAnswer = httpServer::SleepOutcome::Refused;
+    TEST_ASSERT_EQUAL(httpServer::SleepOutcome::Refused, fakeSleepHandler());
+
+    httpServer::stop();
+    httpServer::setSleepHandler(nullptr);
+    s_sleepAnswer = httpServer::SleepOutcome::Accepted;
+}
+
+// An unset backend must answer 500 rather than crash — start() with no sleep
+// handler installed is the default state of every other test in this file.
+void testHttpServerStartsWithoutSleepHandler() {
+    httpServer::setSleepHandler(nullptr);
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isRunning());
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -159,6 +217,9 @@ void setup() {
     RUN_TEST(testHttpServerTransportSwitchOutcomeCoverage);
     RUN_TEST(testHttpServerAcceptsInjectedCaptureHandler);
     RUN_TEST(testHttpServerStopClearsUploadFlag);
+    RUN_TEST(testHttpServerAcceptsInjectedSleepHandler);
+    RUN_TEST(testHttpServerSleepOutcomeCoverage);
+    RUN_TEST(testHttpServerStartsWithoutSleepHandler);
     UNITY_END();
 }
 

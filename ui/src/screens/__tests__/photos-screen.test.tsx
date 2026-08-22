@@ -47,19 +47,19 @@ jest.mock(
   () => require('@/__tests__/test-support').themeTokensMock(),
 );
 
-// Low energy (default: a BLE-added device with no explicit `energyMode` — the
-// migration default resolves 'low'): capture goes over BLE, preview is
+// Bluetooth mode (default: a BLE-added device with no explicit `connectionMode` — the
+// migration default resolves 'bluetooth'): capture goes over BLE, preview is
 // structurally impossible whatever the Wi-Fi fields say.
 const mockBaseDevice: Device = makeDevice({ wifiState: 'connected', ip: '192.168.1.42' });
 
 /**
- * High energy: HTTP-only. `btState: 'disconnected'` is the POINT — the
+ * Wi-Fi mode: HTTP-only. `btState: 'disconnected'` is the POINT — the
  * firmware tears BLE down on every Wi-Fi bring-up (exclusivity invariant), so
- * a High device with no BLE must still capture and preview over HTTP.
+ * a Wi-Fi-mode device with no BLE must still capture and preview over HTTP.
  */
 function makeHighDevice(overrides: Partial<Device> = {}): Device {
   return makeDevice({
-    energyMode: 'high',
+    connectionMode: 'wifi_network',
     currentTransport: 'wifi_ap',
     ip: '192.168.4.1',
     wifiState: 'connected',
@@ -171,7 +171,7 @@ describe('PhotosScreen', () => {
     jest.useRealTimers();
   });
 
-  describe('Low energy — BLE capture', () => {
+  describe('Bluetooth mode — BLE capture', () => {
     it('tapping capture calls ble.capturePhoto and disables the control', async () => {
       render(<PhotosScreen />);
       await pressCapture();
@@ -246,9 +246,9 @@ describe('PhotosScreen', () => {
     });
 
     it('renders the capture button and NOTHING from the preview card', () => {
-      // Low can capture and nothing else, so the screen is that one action —
-      // no preview card standing there explaining what Low cannot do. Whatever
-      // the Wi-Fi fields say (this Low device even has an ip and a green
+      // Bluetooth mode can capture and nothing else, so the screen is that one action —
+      // no preview card standing there explaining what Bluetooth mode cannot do. Whatever
+      // the Wi-Fi fields say (this Bluetooth-mode device even has an ip and a green
       // wifiState), and whether or not a photo id is known.
       mockLatestByDeviceId['device-1'] = 42;
       render(<PhotosScreen />);
@@ -272,7 +272,7 @@ describe('PhotosScreen', () => {
     });
   });
 
-  describe('High energy — HTTP capture + preview', () => {
+  describe('Wi-Fi mode — HTTP capture + preview', () => {
     it('captures over HTTP — never BLE — even though BLE is disconnected', async () => {
       mockPanelDevice = makeHighDevice();
       mockPostCapture.mockResolvedValue({ kind: 'captured', id: 7 });
@@ -292,7 +292,7 @@ describe('PhotosScreen', () => {
 
     it('never mounts the BLE photo subscription — the result is the HTTP response', () => {
       // Even with a live BLE link this would be wrong (two racing capture-result
-      // deliveries) — and in High there IS no BLE by contract anyway.
+      // deliveries) — and on Wi-Fi there IS no BLE by contract anyway.
       mockPanelDevice = makeHighDevice({ btState: 'connected' });
       render(<PhotosScreen />);
       expect(mockSubscribePhotoEvents).not.toHaveBeenCalled();

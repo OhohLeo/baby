@@ -103,8 +103,8 @@ paths:
       summary: Get device status
       description: >-
         Returns current device status including connection mode, IP address,
-        Wi-Fi RSSI, available storage space, current transport (mirrors the
-        BLE TRANSPORT: token), and the NVS-backed provisioning_strategy.
+        Wi-Fi RSSI, available storage space and current transport (mirrors the
+        BLE TRANSPORT: token).
       tags:
         - Device
       responses:
@@ -114,65 +114,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeviceStatus'
-        '500':
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /prefs:
-    get:
-      operationId: getDevicePrefs
-      summary: Read device preferences
-      description: >-
-        Read the NVS-backed provisioning_strategy. HTTP parity for the BLE
-        `GET_PREF` opcode (BLE → `PREF:<value>` Status token). Only reachable
-        once the device has an IP (use BLE `GET_PREF` while provisioning).
-      tags:
-        - Device
-      responses:
-        '200':
-          description: Current device preferences
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DevicePrefs'
-        '500':
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-    put:
-      operationId: putDevicePrefs
-      summary: Update device preferences
-      description: >-
-        Write the NVS-backed provisioning_strategy. Only reachable once the
-        device has an IP (use BLE GET_PREF / SET_PREF while provisioning).
-        Unknown strategy values are rejected with 400.
-      tags:
-        - Device
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/DevicePrefs'
-      responses:
-        '200':
-          description: Preference stored
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DevicePrefs'
-        '400':
-          description: Unknown preference value
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '500':
           description: Internal server error
           content:
@@ -206,6 +147,17 @@ paths:
             type: string
             pattern: '^[0-9]{1,6}$'
             example: "42"
+        - name: If-None-Match
+          in: header
+          required: false
+          description: >-
+            Entity tag from a previous 200 response's `ETag` header. When it
+            matches the photo's current validator the device answers `304 Not
+            Modified` with no body, sparing a full JPEG stream over the
+            single-connection HTTP server.
+          schema:
+            type: string
+            example: '"p42-98303"'
       responses:
         '200':
           description: JPEG photo bytes
@@ -215,11 +167,35 @@ paths:
               schema:
                 type: integer
                 minimum: 0
+            ETag:
+              description: >-
+                Validator `"p<id>-<size>"`. A photo id's file is written once
+                per capture, so id+size identifies the stored bytes.
+              schema:
+                type: string
+                example: '"p42-98303"'
+            Cache-Control:
+              description: >-
+                `no-cache` — clients MUST revalidate with `If-None-Match`
+                before reusing a cached copy.
+              schema:
+                type: string
+                example: no-cache
           content:
             image/jpeg:
               schema:
                 type: string
                 format: binary
+        '304':
+          description: >-
+            The cached representation identified by `If-None-Match` is still
+            current. No body.
+          headers:
+            ETag:
+              description: Same validator as the 200 response.
+              schema:
+                type: string
+                example: '"p42-98303"'
         '400':
           description: Malformed identifier (non-numeric, empty, or more than 6 digits)
           content:
@@ -461,18 +437,23 @@ paths:
         An unknown transport value is rejected with 400.
 
         Switch semantics (resolved R1, see feature.md §2.3.1):
-        - `SWITCH:wifi` (`transport: "wifi"`) carries NO credentials; the device
-          reuses the stored NVS Wi-Fi STA credentials (last successfully
-          connected SSID/password). If none are stored, the response is 503 and
-          the device STAYS on BLE (parity with the BLE `SWITCH_FAILED:wifi`
-          token). To provision fresh credentials use `POST /wifi/connect` (which
-          is itself a switch to Wi-Fi once it succeeds). `POST /wifi/connect` is
-          the parity for the BLE `CONNECT:<ssid>:<password>` opcode, NOT a
-          `POST /transport` body extension.
+        - `SWITCH:wifi` (`transport: "wifi"`) ALWAYS fails with 503 (parity
+          with the BLE `SWITCH_FAILED:wifi` token) and the device stays on its
+          current transport. The device stores no Wi-Fi credentials — nothing
+          about a connection survives a power cycle — and this surface has no
+          way to carry any, so there is never a network for it to return to.
+          Joining a network is always a fresh provisioning: the BLE
+          `CONNECT:<ssid>:<password>` opcode (after a `SCAN_WIFI`), which is
+          itself a switch to Wi-Fi once it succeeds.
         - `SWITCH:ble` (`transport: "ble"`) re-advertises BLE and waits a bounded
           time (≤ 30 s; the exact constant lives in `esp32_spec.md`) for a BLE
-          central to connect and report `LINK_READY`. On timeout the response is
-          503 and the device reverts to Wi-Fi (re-reports `TRANSPORT:wifi_*`).
+          central to connect and report `LINK_READY`. On timeout the device
+          returns to the mode the switch started from — in the link itself, not
+          just in what is reported: a STA/hotspot origin is rejoined from the
+          credentials held in RAM for this power cycle, a SoftAP origin is
+          re-raised, and a failed origin rejoin falls back to SoftAP; only if
+          that too fails does the device end with a terminal
+          `SWITCH_FAILED:ble` and no Wi-Fi surface (BLE stays advertising).
           The device does NOT tear Wi-Fi down until the new BLE link is
           confirmed, so this request can still return. The app's client-side
           switch timeout MUST be ≥ this bounded wait.
@@ -649,11 +630,6 @@ components:
             no transport is currently established (initial/transient state).
             `ethernet_reserved` is never produced by firmware (no PHY today).
           example: wifi_sta
-        provisioning_strategy:
-          type: string
-          enum: [rejoin_first, scan_first]
-          description: NVS-backed boot Wi-Fi provisioning policy
-          example: rejoin_first
         ip:
           type: string
           description: Device IP address (absent when mode is IDLE / not connected)
@@ -670,18 +646,7 @@ components:
           type: integer
           description: Available storage in bytes
           example: 1073741824
-      required: [mode, current_transport, provisioning_strategy, storage_free]
-      additionalProperties: false
-
-    DevicePrefs:
-      type: object
-      properties:
-        provisioning_strategy:
-          type: string
-          enum: [rejoin_first, scan_first]
-          description: Boot Wi-Fi provisioning policy persisted to NVS
-          example: rejoin_first
-      required: [provisioning_strategy]
+      required: [mode, current_transport, storage_free]
       additionalProperties: false
 
     WifiScanResult:
@@ -817,10 +782,33 @@ components:
         One device log line, byte-for-byte the same JSON the BLE Log Stream
         characteristic notifies (minus the BLE trailing `\n`). JSON-array
         element of `LogsPage.entries` (HTTP) and the BLE Log Stream notify
-        payload (BLE). Emitted by the ESP32 Logger
-        (`{"level":<int>,"tag":"<string>","msg":"<string>","time":<uint>,
-        "v":0}`).
+        payload (BLE).
+
+        The firmware Logger emits the full bunyan record —
+        `{"name":"esp32","hostname":"esp32-s3","pid":1,"level":<int>,
+        "tag":"<string>","msg":"<string>","time":<uint>,"v":0}` — so `name`,
+        `hostname` and `pid` are declared here. They were previously omitted
+        while `additionalProperties` was `false`, which made this schema reject
+        every genuine device line.
+
+        Recursion-safe internal paths inside the Logger emit a SHORTER variant
+        without `name`/`hostname`/`pid` (and occasionally without `v`), so only
+        the fields a consumer actually needs are required. A reader must
+        tolerate both shapes.
       properties:
+        name:
+          type: string
+          description: Bunyan logger name
+          example: "esp32"
+        hostname:
+          type: string
+          description: Emitting device
+          example: "esp32-s3"
+        pid:
+          type: integer
+          minimum: 0
+          description: Bunyan process id; always 1 on the device (single process)
+          example: 1
         level:
           type: integer
           description: Bunyan log level (e.g. 30=INFO, 40=WARN, 50=ERROR, 60=FATAL)
@@ -843,7 +831,7 @@ components:
           enum: [0]
           description: Bunyan log schema version
           example: 0
-      required: [level, tag, msg, time, v]
+      required: [level, tag, msg, time]
       additionalProperties: false
 
     LogsPage:

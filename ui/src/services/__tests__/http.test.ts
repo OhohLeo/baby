@@ -3,6 +3,7 @@ import { fetchStatus, postCapture, postTransport } from '@/services/http';
 import {
   SOFTAP_HEALTH_RETRY_DELAYS_MS,
   SOFTAP_HEALTH_TIMEOUTS_MS,
+  SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS,
   SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS,
   SOFTAP_JOINED_HEALTH_TIMEOUTS_MS,
 } from '@/constants/ble';
@@ -67,6 +68,66 @@ describe('withHttpRetries', () => {
     );
     await expect(p).rejects.toThrow('validation');
     expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it('attemptFloorMs pads instantly-rejected retryable attempts up to the floor', async () => {
+    // A route that does not exist yet (DHCP still pending on a just-bound
+    // specifier network) rejects with ConnectException in ~0 ms — without the
+    // floor the whole budget collapses to the sum of the delays.
+    const attemptTimes: number[] = [];
+    let calls = 0;
+    const p = withHttpRetries(
+      async () => {
+        attemptTimes.push(Date.now());
+        calls += 1;
+        if (calls < 3) {
+          throw new Error('java.net.ConnectException: Failed to connect to /192.168.4.1:80');
+        }
+        return 'ok';
+      },
+      { timeoutsMs: [50, 50, 50], retryDelaysMs: [10, 10], attemptFloorMs: 500 },
+    );
+
+    await jest.advanceTimersByTimeAsync(510);
+    await jest.advanceTimersByTimeAsync(510);
+    await expect(p).resolves.toBe('ok');
+
+    // Each retry starts no earlier than floor + delay after the previous one.
+    expect(attemptTimes[1]! - attemptTimes[0]!).toBeGreaterThanOrEqual(510);
+    expect(attemptTimes[2]! - attemptTimes[1]!).toBeGreaterThanOrEqual(510);
+  });
+
+  it('attemptFloorMs does not delay successes or non-retryable failures', async () => {
+    const ok = withHttpRetries(async () => 'ok', {
+      timeoutsMs: [50],
+      retryDelaysMs: [],
+      attemptFloorMs: 5_000,
+    });
+    await expect(ok).resolves.toBe('ok');
+
+    const fatal = withHttpRetries(
+      async () => {
+        throw new Error('validation');
+      },
+      { timeoutsMs: [50, 50], retryDelaysMs: [10], attemptFloorMs: 5_000 },
+    );
+    // Rejects immediately — no timer to advance.
+    await expect(fatal).rejects.toThrow('validation');
+  });
+
+  it('attemptFloorMs does not delay the terminal attempt', async () => {
+    const p = withHttpRetries(
+      async () => {
+        throw new Error('failed to connect');
+      },
+      { timeoutsMs: [50, 50], retryDelaysMs: [0], attemptFloorMs: 5_000 },
+    );
+    const rejection = expect(p).rejects.toThrow('failed to connect');
+    await jest.advanceTimersByTimeAsync(5_000);
+    // The 0 ms retry delay is scheduled only after the floor pad resolves —
+    // one more tick runs it. No SECOND floor pad follows the last attempt.
+    await jest.advanceTimersByTimeAsync(1);
+    await rejection;
   });
 });
 
@@ -344,13 +405,22 @@ describe('SoftAP health budget (programmatic join)', () => {
     );
   });
 
-  it('stays well inside one join attempt', () => {
-    const wallClockMs = SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
-    expect(wallClockMs).toBeLessThan(30_000);
+  it('spans enough wall clock to survive a slow DHCP lease, but stays inside the AP idle window', () => {
+    // Worst case with every attempt padded to the floor (the instant-reject
+    // collapse): floors + delays. Must be long enough that a slow specifier
+    // network bring-up does not fail the verify (>30 s), yet leave the AP idle
+    // timeout (160 s) room to do its job afterwards.
+    const worstCaseMs =
+      SOFTAP_JOINED_HEALTH_TIMEOUTS_MS.length * SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS +
+      SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
+    expect(worstCaseMs).toBeGreaterThan(30_000);
+    expect(worstCaseMs).toBeLessThan(80_000);
   });
 
   it('is shorter than the manual-join budget it falls back to', () => {
-    const joined = SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
+    const joined =
+      SOFTAP_JOINED_HEALTH_TIMEOUTS_MS.length * SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS +
+      SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
     const manual = SOFTAP_HEALTH_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
     expect(joined).toBeLessThan(manual);
   });

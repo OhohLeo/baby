@@ -175,6 +175,37 @@ void test_begin_with_not_held_is_idle() {
                       static_cast<int>(buttonPress::poll(false)));
 }
 
+// The other threshold tests inject their own value, so none of them would
+// notice the shipped constant changing. This one pins the GESTURE the user
+// actually performs: hold for 3 s to force Bluetooth back, and anything shorter
+// is a capture. It deliberately does NOT call setThresholdMsForTest.
+void test_shipped_threshold_is_three_seconds() {
+    resetWithDefaults();
+
+    TEST_ASSERT_EQUAL_UINT32(3000, cfg::BUTTON_LONG_PRESS_MS);
+
+    fakeNow = 0;
+    buttonPress::begin(/*held=*/true);
+    // Just under: still a short press, and the caller captures a photo.
+    fakeNow = cfg::BUTTON_LONG_PRESS_MS - 1;
+    TEST_ASSERT_EQUAL(static_cast<int>(PressPhase::Idle),
+                      static_cast<int>(buttonPress::poll(true)));
+    // On the threshold: Long fires. The comparison is `>=`, so 3 s exactly
+    // already counts — the gesture is "3 s or longer", not "more than 3 s".
+    fakeNow = cfg::BUTTON_LONG_PRESS_MS;
+    TEST_ASSERT_EQUAL(static_cast<int>(PressPhase::Long),
+                      static_cast<int>(buttonPress::poll(true)));
+
+    // And it stays Long however long the user keeps holding: once the threshold
+    // is crossed the phase is sticky, so a 10 s hold is still one long press
+    // and never degrades into a Short on release.
+    fakeNow = 10000;
+    TEST_ASSERT_EQUAL(static_cast<int>(PressPhase::Long),
+                      static_cast<int>(buttonPress::poll(true)));
+    TEST_ASSERT_EQUAL(static_cast<int>(PressPhase::Long),
+                      static_cast<int>(buttonPress::poll(false)));
+}
+
 void setUp(void) {}
 void tearDown(void) {
     // Each test starts clean via resetWithDefaults(). tearDown restores
@@ -196,6 +227,7 @@ void setup() {
     RUN_TEST(test_reset_clears_state_to_idle);
     RUN_TEST(test_threshold_overridable_for_test);
     RUN_TEST(test_begin_with_not_held_is_idle);
+    RUN_TEST(test_shipped_threshold_is_three_seconds);
     UNITY_END();
 }
 

@@ -1,10 +1,11 @@
 import React from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Icon, Text } from 'react-native-paper';
-import type { EnergyMode, EnergySwitchStep } from '@/types/device';
+import type { ConnectionMode, ConnectionSwitchStep } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
+import { isWifiMode } from '@/utils/device-helpers';
 
 /**
  * The step sequences the connection modal walks. They are exported because the
@@ -12,15 +13,20 @@ import { mapIcon } from '@/constants/icons';
  * vs the manual fallback), and the tests assert against the same lists rather
  * than re-typing them.
  */
-export const HIGH_HOTSPOT_STEPS: EnergySwitchStep[] = [
+export const WIFI_HOTSPOT_STEPS: ConnectionSwitchStep[] = [
   'requesting',
   'bringUp',
   'joining',
   'verifying',
 ];
-export const HIGH_STA_STEPS: EnergySwitchStep[] = ['requesting', 'bringUp', 'verifying'];
-export const LOW_STEPS: EnergySwitchStep[] = ['requesting', 'bringUp', 'verifying'];
-export const MANUAL_STEPS: EnergySwitchStep[] = [
+export const WIFI_STA_STEPS: ConnectionSwitchStep[] = ['requesting', 'bringUp', 'verifying'];
+export const BLUETOOTH_STEPS: ConnectionSwitchStep[] = ['requesting', 'bringUp', 'verifying'];
+/**
+ * Sleeping has exactly one leg: ask, and the device is gone. There is no
+ * bring-up to wait on and nothing to verify — the link dying IS the success.
+ */
+export const OFF_STEPS: ConnectionSwitchStep[] = ['requesting'];
+export const MANUAL_STEPS: ConnectionSwitchStep[] = [
   'scanning',
   'selecting',
   'requesting',
@@ -29,10 +35,10 @@ export const MANUAL_STEPS: EnergySwitchStep[] = [
 ];
 
 type ConnectionStepsProps = {
-  steps: EnergySwitchStep[];
+  steps: ConnectionSwitchStep[];
   /** The row the flow is on. Ignored when `succeeded`. */
-  current: EnergySwitchStep;
-  target: EnergyMode;
+  current: ConnectionSwitchStep;
+  target: ConnectionMode;
   /** `current` broke — paint it as the failure and stop the spinner. */
   failed?: boolean;
   /** Terminal success: every row reads as complete. */
@@ -47,18 +53,24 @@ type ConnectionStepsProps = {
  * against the dictionary instead of degrading to `string`.
  */
 type StepLabelKey =
-  | 'requestingHigh'
-  | 'requestingLow'
-  | 'bringUpHigh'
-  | 'bringUpLow'
-  | 'verifyingHigh'
-  | 'verifyingLow'
+  | 'requestingOff'
+  | 'requestingWifi'
+  | 'requestingBluetooth'
+  | 'bringUpWifi'
+  | 'bringUpBluetooth'
+  | 'verifyingWifi'
+  | 'verifyingBluetooth'
   | 'joining'
   | 'scanning'
   | 'selecting';
 
-function labelKeyOf(step: EnergySwitchStep, target: EnergyMode): StepLabelKey {
-  const suffix = target === 'high' ? 'High' : 'Low';
+function labelKeyOf(step: ConnectionSwitchStep, target: ConnectionMode): StepLabelKey {
+  // Sleeping only ever reaches `requesting`, and reads nothing like a switch —
+  // "asking the device to switch (over Wi-Fi)" would be actively wrong.
+  if (target === 'off') {
+    return 'requestingOff';
+  }
+  const suffix = isWifiMode(target) ? 'Wifi' : 'Bluetooth';
   switch (step) {
     case 'requesting':
       return `requesting${suffix}`;
@@ -72,7 +84,7 @@ function labelKeyOf(step: EnergySwitchStep, target: EnergyMode): StepLabelKey {
 }
 
 /**
- * Vertical progress list for an energy-mode switch — one row per step, with a
+ * Vertical progress list for a connection-mode switch — one row per step, with a
  * check behind, a spinner on, and a dim circle ahead of the current one. This
  * is the whole reason the switch carries a `step`: without it the user watches
  * a single "Switching…" spinner with no idea which leg is slow or which one

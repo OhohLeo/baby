@@ -460,7 +460,7 @@ describe('useDeviceBleSession — sleep transitions', () => {
   });
 });
 
-describe('useDeviceBleSession — wifi_ap BLE hand-off (energy model)', () => {
+describe('useDeviceBleSession — wifi_ap BLE hand-off (connection model)', () => {
   // Once on `wifi_ap` the firmware fully tears BLE down after the app is
   // provably joined + served one HTTP request, to save power. That drop must
   // read as silent/expected, not as a fault — `useSoftApJoin` owns the Wi-Fi
@@ -540,18 +540,18 @@ describe('useDeviceBleSession — wifi_ap BLE hand-off (energy model)', () => {
   });
 });
 
-describe('useDeviceBleSession — expected BLE teardown (exclusive energy modes)', () => {
+describe('useDeviceBleSession — expected BLE teardown (exclusive connection modes)', () => {
   // Generalisation of the wifi_ap hand-off: the firmware tears BLE down on
-  // EVERY Wi-Fi bring-up, so a link-lost must be silent whenever a Low→High
-  // switch is in flight or High is already established — including the STA
+  // EVERY Wi-Fi bring-up, so a link-lost must be silent whenever a Bluetooth→Wi-Fi
+  // switch is in flight or Wi-Fi mode is already established — including the STA
   // path, where `currentTransport` never passes through `wifi_ap` at all.
   const highSwitching: Partial<Device> = {
-    energySwitch: { target: 'high', state: 'switching', step: 'bringUp' },
+    connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'bringUp' },
   };
 
   it.each([
-    ['High is established', { energyMode: 'high' } as Partial<Device>],
-    ['a High switch is in flight', highSwitching],
+    ['Wi-Fi mode is established', { connectionMode: 'wifi_network' } as Partial<Device>],
+    ['a Wi-Fi switch is in flight', highSwitching],
   ])(
     'a disconnect while %s only flips the BLE fields — no wipe, no notification',
     async (_label, overrides) => {
@@ -575,13 +575,15 @@ describe('useDeviceBleSession — expected BLE teardown (exclusive energy modes)
     },
   );
 
-  it('a FAILED High switch does not silence the drop — the device reverted to Low', async () => {
-    // Only the 'switching' window (and established High) expects the teardown.
+  it('a FAILED Wi-Fi switch does not silence the drop — the device reverted to Bluetooth', async () => {
+    // Only the 'switching' window (and established Wi-Fi mode) expects the teardown.
     // After SWITCH_FAILED the device is back on BLE per contract, so a later
     // drop is a real event again (here: a proven link ⇒ sleeping).
     const updateDevice = jest.fn();
     renderSession({
-      device: makeDevice({ energySwitch: { target: 'high', state: 'failed', step: 'bringUp' } }),
+      device: makeDevice({
+        connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'bringUp' },
+      }),
       updateDevice,
     });
     proveLink();
@@ -591,12 +593,14 @@ describe('useDeviceBleSession — expected BLE teardown (exclusive energy modes)
     expectSleepTransition(updateDevice);
   });
 
-  it('a Low switch in flight does not silence the drop either', async () => {
-    // High→Low runs over HTTP; BLE is being brought UP, not torn down — a
+  it('a Bluetooth switch in flight does not silence the drop either', async () => {
+    // Wi-Fi→Bluetooth runs over HTTP; BLE is being brought UP, not torn down — a
     // drop during it is not the expected-teardown case.
     const updateDevice = jest.fn();
     renderSession({
-      device: makeDevice({ energySwitch: { target: 'low', state: 'switching', step: 'bringUp' } }),
+      device: makeDevice({
+        connectionSwitch: { target: 'bluetooth', state: 'switching', step: 'bringUp' },
+      }),
       updateDevice,
     });
     proveLink();
@@ -648,9 +652,9 @@ describe('useDeviceBleSession — v2 TRANSPORT', () => {
     expect(updateDevice).not.toHaveBeenCalled();
   });
 
-  it('mirrors SWITCHING: / SWITCH_FAILED: tokens into energySwitch', () => {
+  it('mirrors SWITCHING: / SWITCH_FAILED: tokens into connectionSwitch', () => {
     // The device's own switch progress (SWITCH:wifi acked over BLE) drives the
-    // same `energySwitch` field the picker and the blinking glyph read — the
+    // same `connectionSwitch` field the picker and the blinking glyph read — the
     // full kind→target matrix is covered in wifi-provisioning.test.ts.
     const updateDevice = jest.fn();
     renderSession({ device: makeDevice(), updateDevice });
@@ -659,7 +663,7 @@ describe('useDeviceBleSession — v2 TRANSPORT', () => {
       emitStatusToken('SWITCHING:wifi')();
     });
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      energySwitch: { target: 'high', state: 'switching', step: 'bringUp' },
+      connectionSwitch: { target: 'wifi_network', state: 'switching', step: 'bringUp' },
     });
 
     act(() => {
@@ -668,7 +672,7 @@ describe('useDeviceBleSession — v2 TRANSPORT', () => {
     // …and a device-reported failure lands on the connection modal's failure
     // surface exactly like an app-side one.
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      energySwitch: { target: 'high', state: 'failed', step: 'bringUp' },
+      connectionSwitch: { target: 'wifi_network', state: 'failed', step: 'bringUp' },
     });
   });
 });

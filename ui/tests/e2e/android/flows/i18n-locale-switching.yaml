@@ -1,6 +1,11 @@
-# Switch the in-app language English -> French -> English via the LocaleToggle.
-# The toggle's own accessibilityLabel is translated, so after switching to
-# French it must be matched by its French label ("Changer de langue").
+# Switch the in-app language English -> French -> English from Settings.
+#
+# The control is a segmented picker in Settings, not a nav-rail icon: the rail
+# toggle cycled locales on every tap and never showed which languages existed.
+# Its segments are labelled with autonyms ("English" / "Français") which are
+# identical in both locales, so the proof a switch landed is translated screen
+# content, not the control's own label.
+#
 # Requires the app to start in English — tests.sh pins the per-app locale to
 # 'en' before running (see e2e_android).
 appId: com.anonymous.ui
@@ -9,8 +14,14 @@ appId: com.anonymous.ui
 - extendedWaitUntil:
     visible: 'Settings'
     timeout: 15000
-- assertVisible: 'Switch language'
-- tapOn: 'Switch language'
-- assertVisible: 'Paramètres'
-- tapOn: 'Changer de langue'
-- assertVisible: 'Settings'
+- assertNotVisible: 'Switch language'
+- assertVisible: 'Language'
+- tapOn: 'Français'
+- extendedWaitUntil:
+    visible: 'Paramètres'
+    timeout: 10000
+- assertVisible: 'Langue'
+- tapOn: 'English'
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 10000

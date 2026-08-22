@@ -1,28 +1,35 @@
 import React from 'react';
-import { View, StyleSheet, FlatList } from 'react-native';
+import { View, StyleSheet } from 'react-native';
 import { Text, Switch } from 'react-native-paper';
 import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { useLocale } from '@/contexts/LocaleContext';
-import { useLogStreaming } from '@/hooks/use-log-streaming';
+import { useLogStreamingControls } from '@/contexts/LogStreamingContext';
 import M3Card from './M3Card';
-
-const LOG_LINE_HEIGHT = 18;
-const LIST_MAX_HEIGHT = 220;
 
 type LogsSectionProps = {
   device: Device;
 };
 
 /**
- * Settings "Logs" section: a Start/Stop switch over the BLE Log Control
- * characteristic and a capped, virtualized view of the streamed lines.
- * Rendered only for a paired device (see SettingsScreen).
+ * Settings "Logs" section: the Start/Stop switch over the BLE Log Control
+ * characteristic. Rendered only for a paired device (see SettingsScreen), and
+ * this is the ONLY place streaming can be turned on or off — the rail feed is a
+ * reader, never a toggle.
+ *
+ * It renders NOTHING about the lines themselves — not the text, not a count,
+ * not the eviction notice. They live in `logs-store` and are read on the Logs
+ * page, which owns every readout about them. This section is the switch and
+ * the one thing the switch itself can fail at: a refused start. A line counter
+ * here was a second, always-stale place to learn the same fact.
  */
 const LogsSection: React.FC<LogsSectionProps> = ({ device }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
-  const { streaming, lines, capped, error, start, stop } = useLogStreaming(device);
+  // The session itself lives in `AppShell` (see `LogStreamingContext`): it has
+  // to outlive this screen, which unmounts the moment the user navigates to the
+  // Logs page to read what the switch collected.
+  const { streaming, error, start, stop } = useLogStreamingControls();
 
   return (
     <M3Card style={styles.sectionCard} contentStyle={styles.content}>
@@ -38,32 +45,6 @@ const LogsSection: React.FC<LogsSectionProps> = ({ device }) => {
         />
       </View>
 
-      <FlatList
-        style={styles.list}
-        data={lines}
-        keyExtractor={(_, index) => String(index)}
-        renderItem={({ item }) => (
-          <Text style={[styles.logLine, { color: t.onSurface }]} numberOfLines={1}>
-            {item}
-          </Text>
-        )}
-        getItemLayout={(_, index) => ({
-          length: LOG_LINE_HEIGHT,
-          offset: LOG_LINE_HEIGHT * index,
-          index,
-        })}
-        initialNumToRender={20}
-        accessibilityLabel={translate('logs.viewLabel', { name: device.short })}
-        ListEmptyComponent={
-          <Text style={[styles.hint, { color: t.onSurfaceVar }]}>{translate('logs.empty')}</Text>
-        }
-      />
-
-      {capped ? (
-        <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
-          {translate('logs.bufferTruncated')}
-        </Text>
-      ) : null}
       {error !== null ? (
         <Text style={[styles.hint, { color: t.error }]}>
           {`${translate('logs.stopped')} — ${error}`}
@@ -87,15 +68,6 @@ const styles = StyleSheet.create({
   },
   status: {
     fontSize: 14,
-  },
-  list: {
-    marginTop: 12,
-    maxHeight: LIST_MAX_HEIGHT,
-  },
-  logLine: {
-    height: LOG_LINE_HEIGHT,
-    fontSize: 11,
-    fontFamily: 'monospace',
   },
   hint: {
     marginTop: 8,

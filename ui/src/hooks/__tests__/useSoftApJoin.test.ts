@@ -1,9 +1,11 @@
 import { act, renderHook } from '@testing-library/react-native';
 import { appStateMock, emitAppState, makeDevice as makeBaseDevice } from '@/__tests__/test-support';
 import {
+  ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS,
   SOFTAP_BLE_RECONNECT_DELAY_MS,
   SOFTAP_HEALTH_RETRY_DELAYS_MS,
   SOFTAP_HEALTH_TIMEOUTS_MS,
+  SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS,
   SOFTAP_JOINED_HEALTH_RETRY_DELAYS_MS,
   SOFTAP_JOINED_HEALTH_TIMEOUTS_MS,
   SOFTAP_JOIN_TIMEOUT_MS,
@@ -15,7 +17,7 @@ import {
   SOFTAP_STATUS_POLL_MAX_CONSECUTIVE_FAILURES,
 } from '@/constants/ble';
 import * as networkBinding from '@/services/network-binding';
-import { fetchHealth, fetchStatus } from '@/services/http';
+import { fetchHealth, fetchStatus, postTransport } from '@/services/http';
 import type { Device } from '@/types/device';
 import { connectDevice } from '@/utils/connect-device';
 import { requestSoftApRejoin, useSoftApJoin } from '@/hooks/useSoftApJoin';
@@ -36,9 +38,9 @@ jest.mock('@/services/http', () => ({
   fetchStatus: jest.fn(async () => ({
     mode: 'AP',
     current_transport: 'wifi_ap',
-    provisioning_strategy: 'rejoin_first',
     storage_free: 1024,
   })),
+  postTransport: jest.fn(async () => ({ kind: 'switching', transport: 'ble' })),
 }));
 
 // `@/utils/connect-device` transitively imports `@/services/ble` →
@@ -61,6 +63,7 @@ type BindingMock = {
 const binding = networkBinding as unknown as BindingMock;
 const healthMock = fetchHealth as unknown as jest.Mock;
 const statusMock = fetchStatus as unknown as jest.Mock;
+const postTransportMock = postTransport as unknown as jest.Mock;
 const connectDeviceMock = connectDevice as unknown as jest.Mock;
 
 const DEVICE_IP = '192.168.4.1';
@@ -71,7 +74,6 @@ const REJOIN_MAX = 3;
 const AP_STATUS = {
   mode: 'AP',
   current_transport: 'wifi_ap',
-  provisioning_strategy: 'rejoin_first',
   storage_free: 1024,
 };
 
@@ -86,8 +88,8 @@ function makeDevice(overrides: Partial<Device> = {}): Device {
 
 /**
  * The full not-silent fallback patch (exclusive-energy-modes):
- * `softApLostUpdate()` — which now carries `energyMode: 'low'` (back on BLE IS
- * Low energy) — plus the `energySwitch: failed(high)` marker that keeps the
+ * `softApLostUpdate()` — which now carries `connectionMode: 'bluetooth'` (back on BLE IS
+ * Bluetooth mode) — plus the `connectionSwitch: failed(high)` marker that keeps the
  * connection modal open on its failure surface ("offer to switch back"
  * affordance, plus the retry/manual routes). The failure marker carries the
  * row that broke: the AP vanished while the join was still the live step.
@@ -98,8 +100,8 @@ const FALLBACK_TO_BLE_UPDATE = {
   currentTransport: 'ble',
   httpRetrying: false,
   apJoinState: undefined,
-  energyMode: 'low',
-  energySwitch: { target: 'high', state: 'failed', step: 'joining' },
+  connectionMode: 'bluetooth',
+  connectionSwitch: { target: 'wifi_direct', state: 'failed', step: 'joining' },
 };
 
 interface HookProps {
@@ -142,8 +144,14 @@ function lastNetworkLostListener(): () => void {
   return listener;
 }
 
-/** Fire `onNetworkLost` one more time than the budget allows. */
+/**
+ * Fire `onNetworkLost` one more time than the budget allows, with the health
+ * verify FAILING throughout. The budget bounds CONSECUTIVE failures — a
+ * verified re-join resets it (see the budget-reset test) — so exhausting it
+ * requires the re-joins to keep not proving the link.
+ */
 async function overrunRejoinBudget(): Promise<void> {
+  healthMock.mockResolvedValue(false);
   const onLost = lastNetworkLostListener();
   for (let i = 0; i <= REJOIN_MAX; i++) {
     act(() => {
@@ -202,7 +210,7 @@ describe('useSoftApJoin — trigger', () => {
     ['transport is not wifi_ap', { currentTransport: 'wifi_sta' as const }],
     ['there is no IP yet', { ip: undefined }],
     // NOT `btState` — see "useSoftApJoin — BLE is not a gate" below: the join
-    // deliberately does not require live BLE under the current energy model.
+    // deliberately does not require live BLE under the current connection model.
   ])('does nothing while %s', async (_label, overrides) => {
     const { updateDevice } = await mountJoin(overrides);
 
@@ -269,11 +277,11 @@ describe('useSoftApJoin — health budgets', () => {
     expect(binding.joinLocalNetwork).not.toHaveBeenCalled();
   });
 
-  it('latches the AP transport, flips High energy, and syncs /status once health passes', async () => {
+  it('latches the AP transport, flips Wi-Fi mode, and syncs /status once health passes', async () => {
     const { updateDevice } = await mountJoin();
 
-    // `connectedDeviceUpdate(ip,'ap')` + `energyModeHighUpdate()` in ONE patch:
-    // proven reachability over the AP means the device IS High energy, any
+    // `connectedDeviceUpdate(ip,'ap')` + `connectionModeWifiUpdate()` in ONE patch:
+    // proven reachability over the AP means the device IS Wi-Fi mode, any
     // in-flight switch is resolved, and the stale BLE-connected paint drops
     // (exclusivity invariant — the firmware tore BLE down at bring-up).
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
@@ -281,8 +289,8 @@ describe('useSoftApJoin — health budgets', () => {
       connected: true,
       wifiState: 'connected',
       currentTransport: 'wifi_ap',
-      energyMode: 'high',
-      energySwitch: undefined,
+      connectionMode: 'wifi_direct',
+      connectionSwitch: undefined,
       btState: 'disconnected',
       paired: false,
     });
@@ -406,7 +414,7 @@ describe('useSoftApJoin — re-join', () => {
 
   it('bounds re-joins and falls back to BLE — the AP is presumed gone, not "ask the user to join by hand"', async () => {
     // Unlike a first join's decline (BLE guaranteed up, so 'manual' is a real
-    // path), this is AFTER having been 'joined' — by the energy model, BLE may
+    // path), this is AFTER having been 'joined' — by the connection model, BLE may
     // already be torn down, so the fallback moves off wifi_ap instead.
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { updateDevice } = await mountJoin();
@@ -436,7 +444,7 @@ describe('useSoftApJoin — re-join', () => {
       expect.objectContaining({ id: 'device-1', transport: 'bluetooth' }),
       // Forced onto BLE even on a snapshot that predates the fallback patch,
       // with the U8 boot probe off — the AP that just vanished is exactly the
-      // HTTP surface it would otherwise adopt as High.
+      // HTTP surface it would otherwise adopt as Wi-Fi.
       expect.objectContaining({ updateDevice, via: 'ble', skipBootProbe: true }),
     );
     warn.mockRestore();
@@ -481,7 +489,7 @@ describe('useSoftApJoin — re-join', () => {
   });
 });
 
-describe('useSoftApJoin — BLE is not a gate (energy model)', () => {
+describe('useSoftApJoin — BLE is not a gate (connection model)', () => {
   it('holds the binding through a BLE drop while still on wifi_ap', async () => {
     const { rerender, updateDevice } = await mountJoin();
 
@@ -648,33 +656,35 @@ describe('useSoftApJoin — status poll', () => {
   });
 });
 
-describe('useSoftApJoin — energy switch interplay (exclusive-energy-modes)', () => {
+describe('useSoftApJoin — connection switch interplay (exclusive-energy-modes)', () => {
   const LOW_SWITCH = {
-    energySwitch: { target: 'low', state: 'switching', step: 'requesting' } as const,
+    connectionSwitch: { target: 'bluetooth', state: 'switching', step: 'requesting' } as const,
   };
 
-  it('health failure marks an in-flight High switch failed — never a silent stall', async () => {
+  it('health failure reverts an in-flight Wi-Fi switch all the way back to Bluetooth', async () => {
     healthMock.mockResolvedValue(false);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const { updateDevice } = await mountJoin({
-      energySwitch: { target: 'high', state: 'switching', step: 'joining' },
+      connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'joining' },
     });
 
-    // The health probe IS the verify leg, so that is the row the modal paints
-    // the failure on.
+    // A failed switch returns the device to the mode it started in. Marking the
+    // switch failed and stopping there used to leave `connectionMode` on
+    // Bluetooth while every field around it still said Wi-Fi — and no live link
+    // at all, because the device tore BLE down to raise the AP. The verify leg
+    // is the row that broke, so that is what the modal paints.
     expect(updateDevice).toHaveBeenCalledWith('device-1', {
-      wifiState: 'error',
-      httpRetrying: false,
-      energySwitch: { target: 'high', state: 'failed', step: 'verifying' },
+      ...FALLBACK_TO_BLE_UPDATE,
+      connectionSwitch: { target: 'wifi_direct', state: 'failed', step: 'verifying' },
     });
     warn.mockRestore();
   });
 
-  it('poll misses stand down during a Low switch — the AP vanishing IS the switch', async () => {
+  it('poll misses stand down during a Bluetooth switch — the AP vanishing IS the switch', async () => {
     // `POST /transport {"transport":"ble"}` was accepted: the HTTP surface is
     // going away by contract. Counting the silence toward the AP-lost verdict
-    // would clobber `switchToLow`'s outcome with failed(high).
+    // would clobber `switchToBluetooth`'s outcome with failed(high).
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { updateDevice } = await mountJoin(LOW_SWITCH);
     updateDevice.mockClear();
@@ -692,12 +702,12 @@ describe('useSoftApJoin — energy switch interplay (exclusive-energy-modes)', (
     );
     expect(updateDevice).not.toHaveBeenCalledWith(
       'device-1',
-      expect.objectContaining({ energySwitch: { target: 'high', state: 'failed' } }),
+      expect.objectContaining({ connectionSwitch: { target: 'wifi_direct', state: 'failed' } }),
     );
     warn.mockRestore();
   });
 
-  it('onNetworkLost during a Low switch does not chase the deliberately-dropped AP', async () => {
+  it('onNetworkLost during a Bluetooth switch does not chase the deliberately-dropped AP', async () => {
     await mountJoin(LOW_SWITCH);
     expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(1);
 
@@ -707,5 +717,237 @@ describe('useSoftApJoin — energy switch interplay (exclusive-energy-modes)', (
     await flush();
 
     expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useSoftApJoin — flap resilience (lost while in flight, budget reset)', () => {
+  it('defers exactly one re-join for losses reported while a join is in flight', async () => {
+    // A flapping AP reports `onNetworkLost` DURING the join/health window. The
+    // old guard dropped those on the floor — the session ended with no retry
+    // at all. Now exactly one follow-up re-join is queued, however many losses
+    // land while the slot is busy.
+    let resolveHealth: (value: boolean) => void = () => undefined;
+    healthMock.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        resolveHealth = resolve;
+      }),
+    );
+
+    await mountJoin();
+    expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(1);
+
+    const onLost = lastNetworkLostListener();
+    act(() => {
+      onLost();
+      onLost();
+    });
+    // Still in flight: nothing new started, nothing dropped.
+    expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveHealth(true);
+    });
+    await flush();
+
+    expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(2);
+  });
+
+  it('a verified re-join resets the failure budget — flaps with recovery never exhaust it', async () => {
+    // Consent dialog, notification shade, screen-off: each severs the
+    // specifier network once. Three benign flaps across a session must not
+    // add up to a fallback — the budget bounds CONSECUTIVE failures only.
+    const { updateDevice } = await mountJoin();
+    const onLost = lastNetworkLostListener();
+
+    for (let i = 0; i < REJOIN_MAX * 2; i++) {
+      act(() => {
+        onLost();
+      });
+      await flush();
+    }
+
+    expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(REJOIN_MAX * 2 + 1);
+    expect(updateDevice).not.toHaveBeenCalledWith(
+      'device-1',
+      expect.objectContaining({ currentTransport: 'ble' }),
+    );
+  });
+});
+
+describe('useSoftApJoin — fallback ordering (release the device before the network)', () => {
+  it('POSTs /transport ble over the still-bound network BEFORE the transport flip releases it', async () => {
+    // The teardown-ordering rule: after the flip the effect cleanup unbinds,
+    // and 192.168.4.1 is unreachable forever. The POST is the only chance to
+    // ask the device back onto BLE instead of stranding it in AP mode (BLE
+    // torn down) for the full SOFTAP_IDLE_TIMEOUT_MS.
+    healthMock.mockResolvedValue(false);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const { updateDevice } = await mountJoin({
+      connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'joining' },
+    });
+
+    expect(postTransportMock).toHaveBeenCalledWith(
+      'ble',
+      DEVICE_URL,
+      expect.objectContaining({ retryDelaysMs: [] }),
+    );
+    const postOrder = postTransportMock.mock.invocationCallOrder[0]!;
+    const flipIndex = updateDevice.mock.calls.findIndex(
+      (call) => (call[1] as { currentTransport?: string }).currentTransport === 'ble',
+    );
+    expect(flipIndex).toBeGreaterThanOrEqual(0);
+    expect(postOrder).toBeLessThan(updateDevice.mock.invocationCallOrder[flipIndex]!);
+    warn.mockRestore();
+  });
+
+  it('still falls back when the transport POST itself fails', async () => {
+    healthMock.mockResolvedValue(false);
+    postTransportMock.mockRejectedValue(new Error('link is actually dead'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const { updateDevice } = await mountJoin({
+      connectionSwitch: { target: 'wifi_direct', state: 'switching', step: 'joining' },
+    });
+
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      ...FALLBACK_TO_BLE_UPDATE,
+      connectionSwitch: { target: 'wifi_direct', state: 'failed', step: 'verifying' },
+    });
+    warn.mockRestore();
+  });
+
+  it('skips the transport POST when the re-join budget is exhausted — the network is already unbound', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await mountJoin();
+
+    await overrunRejoinBudget();
+
+    expect(postTransportMock).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('retries the BLE nudge up to ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS times', async () => {
+    // One shot was never enough: the firmware needs SOFTAP_TEARDOWN_GRACE_MS +
+    // BLE re-init before it advertises again, and a single failed connect left
+    // the user stranded on a dead card.
+    connectDeviceMock.mockRejectedValue(new Error('not advertising yet'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await mountJoin();
+
+    await overrunRejoinBudget();
+    for (let i = 0; i < ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS; i++) {
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(SOFTAP_BLE_RECONNECT_DELAY_MS);
+      });
+    }
+    expect(connectDeviceMock).toHaveBeenCalledTimes(ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS);
+
+    // The loop is bounded — no further attempts however long we wait.
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(SOFTAP_BLE_RECONNECT_DELAY_MS * 3);
+    });
+    expect(connectDeviceMock).toHaveBeenCalledTimes(ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS);
+    warn.mockRestore();
+  });
+
+  it('stops the BLE nudge loop as soon as a connect lands', async () => {
+    connectDeviceMock
+      .mockRejectedValueOnce(new Error('not advertising yet'))
+      .mockResolvedValue(undefined);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await mountJoin();
+
+    await overrunRejoinBudget();
+    for (let i = 0; i < ENERGY_SWITCH_BLE_RECONNECT_ATTEMPTS + 1; i++) {
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(SOFTAP_BLE_RECONNECT_DELAY_MS);
+      });
+    }
+
+    // 1 failure + 1 success, then the loop exits.
+    expect(connectDeviceMock).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+});
+
+describe('useSoftApJoin — verify-then-poll ordering', () => {
+  it('does not start the status poll until health has verified, even after "joined"', async () => {
+    // The first poll tick used to race the health probe on the same fragile
+    // just-bound route, and its miss counted toward the AP-lost verdict.
+    let resolveHealth: (value: boolean) => void = () => undefined;
+    healthMock.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        resolveHealth = resolve;
+      }),
+    );
+
+    await mountJoin();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(SOFTAP_STATUS_POLL_INTERVAL_MS * 2);
+    });
+    // Health still unresolved ⇒ no /status traffic at all (the probe's own
+    // follow-up /status only runs after /health answers).
+    expect(statusMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveHealth(true);
+    });
+    await flush();
+    const callsAfterVerify = statusMock.mock.calls.length;
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(SOFTAP_STATUS_POLL_INTERVAL_MS);
+    });
+    expect(statusMock.mock.calls.length).toBe(callsAfterVerify + 1);
+  });
+
+  it('passes the attempt floor to the joined-path health probe only', async () => {
+    await mountJoin();
+
+    expect(healthMock).toHaveBeenCalledWith(
+      DEVICE_URL,
+      expect.objectContaining({ attemptFloorMs: SOFTAP_JOINED_HEALTH_ATTEMPT_FLOOR_MS }),
+    );
+
+    healthMock.mockClear();
+    binding.ensureJoinPermission.mockResolvedValue(false);
+    const { updateDevice } = await mountJoin();
+    expect(joinStates(updateDevice)).toContain('manual');
+    expect(healthMock).toHaveBeenCalledWith(
+      DEVICE_URL,
+      expect.not.objectContaining({ attemptFloorMs: expect.anything() }),
+    );
+  });
+});
+
+describe('useSoftApJoin — user retry while joined', () => {
+  it('re-probes health over the working binding instead of unbinding it', async () => {
+    // `joinLocalNetwork` releases the current request before re-requesting —
+    // a retry tapped while the network WORKS must not tear it down.
+    await mountJoin();
+    expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(1);
+    const healthCalls = healthMock.mock.calls.length;
+
+    act(() => {
+      requestSoftApRejoin('device-1');
+    });
+    await flush();
+
+    expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(1);
+    expect(healthMock.mock.calls.length).toBe(healthCalls + 1);
+  });
+
+  it('runs a full join on retry when the binding is gone', async () => {
+    await mountJoin();
+    binding.joinedSsid.mockReturnValue(null);
+
+    act(() => {
+      requestSoftApRejoin('device-1');
+    });
+    await flush();
+
+    expect(binding.joinLocalNetwork).toHaveBeenCalledTimes(2);
   });
 });

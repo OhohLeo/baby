@@ -1,19 +1,25 @@
 # Open the Devices sheet, pick the Wi-Fi tab, and confirm the manual HTTP entry
 # (address field + add button) is shown.
 #
-# On a fresh install nothing is remembered, and the sheet skips its list view to
-# mount straight in "Add new devices" (DevicesSheet: `effectiveView =
-# devices.length === 0 ? 'add' : view`). There is therefore no "Your devices"
-# title and no header "+" to tap on the way in.
+# STARTS BY EMPTYING THE DEVICE LIST. This is the add-a-device journey, so it
+# must begin from "no devices" — otherwise the sheet opens on its list view and
+# the flow is testing a different route every time depending on what the bench
+# happens to remember. Deleting is also the only way to reach that state here:
+# `clearState` would wipe the per-app locale pin set by tests.sh, and every
+# later flow would render in the device's system locale.
+#
+# With nothing remembered the sheet skips its list view and mounts straight in
+# "Add new devices" (DevicesSheet: `effectiveView = devices.length === 0 ?
+# 'add' : view`), so there is no header "+" to tap on the way in.
 #
 # Selectors match accessibilityLabels (Android contentDescription):
 #   "Devices"            - NavRail button that opens the sheet
+#   "Delete <name>"      - per-row delete button (regex: the name is the
+#                          bench's, not ours)
 #   "Add new devices"    - sheet title in the add view (open sentinel)
 #   "Wi-Fi"              - Wi-Fi/network segment tab
 #   "HTTP target address"- manual-entry text field
 #   "Add device"         - manual-entry add button
-# Do NOT use clearState — it wipes the per-app locale pin (set by tests.sh)
-# which makes subsequent flows render in the device's system locale.
 appId: com.anonymous.ui
 ---
 - launchApp
@@ -21,6 +27,27 @@ appId: com.anonymous.ui
     visible: 'Settings'
     timeout: 15000
 - tapOn: 'Devices'
+- waitForAnimationToEnd
+
+# Delete whatever the bench remembers, one row per pass. "Your devices" is the
+# list-view title, so it disappears once the last row goes and the sheet flips
+# itself to the add view — after which each remaining pass is a no-op.
+#
+# A bounded `times` with the condition INSIDE, rather than `repeat: while:`: a
+# `while` that never becomes false spins forever, and a delete that silently
+# stops working is exactly the kind of failure that would cause it. Ten is far
+# more devices than any bench holds; if the list somehow outlives them, the
+# add-view wait below fails with a clear message instead.
+- repeat:
+    times: 10
+    commands:
+      - runFlow:
+          when:
+            visible: 'Your devices'
+          commands:
+            - tapOn: 'Delete .*'
+            - waitForAnimationToEnd
+
 - extendedWaitUntil:
     visible: 'Add new devices'
     timeout: 10000

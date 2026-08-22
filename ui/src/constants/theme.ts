@@ -18,6 +18,13 @@ export const TOKENS = {
     onSecCont: '#10231a',
     /** Bluetooth status accent (connecting / connected icons). */
     bluetooth: '#1976d2',
+    /**
+     * Wi-Fi accent for the connection-mode icons. Deliberately NOT `primary`:
+     * the picker paints Bluetooth blue and both Wi-Fi modes green, and `primary`
+     * is already the selected-segment colour — reusing it would make the
+     * selection state and the mode identity the same colour.
+     */
+    wifi: '#2e7d32',
     error: '#ba1a1a',
     errorCont: '#ffdad6',
     onErrorCont: '#410002',
@@ -45,6 +52,8 @@ export const TOKENS = {
     onSecCont: '#cdeeda',
     /** Bluetooth status accent (connecting / connected icons). */
     bluetooth: '#64b5f6',
+    /** Wi-Fi accent for the connection-mode icons (see the light comment). */
+    wifi: '#81c784',
     error: '#ffb4ab',
     errorCont: '#93000a',
     onErrorCont: '#ffdad6',

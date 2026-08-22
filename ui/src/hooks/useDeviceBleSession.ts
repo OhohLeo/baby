@@ -9,6 +9,7 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { usePhotosStore } from '@/stores/photos-store';
 import { parsePhotoToken } from '@/utils/photos';
+import { isWifiMode } from '@/utils/device-helpers';
 
 type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
 
@@ -49,7 +50,7 @@ type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
  * the disconnect event beat React — `endSession` consults `btStateRef`
  * (updated every render) and no-ops unless the device is still `'connected'`.
  *
- * THE `wifi_ap` EXCEPTION (energy model)
+ * THE `wifi_ap` EXCEPTION (connection model)
  * Once the app is provably joined to the device's SoftAP (associated + served
  * one HTTP request), the firmware FULLY TEARS BLE DOWN — advertising and
  * central — to save power. A `link-lost` while `currentTransport ===
@@ -69,13 +70,13 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
   const deviceId = device?.id ?? null;
   const btState = device?.btState ?? 'disconnected';
   const isSoftAp = device?.currentTransport === 'wifi_ap';
-  // Exclusive energy model: the firmware fully tears BLE down on EVERY Wi-Fi
-  // bring-up, so a BLE drop is EXPECTED whenever a Low→High switch is in
-  // flight (`energySwitch` is the `expectingBleTeardown` flag) or High is
+  // Exclusive connection model: the firmware fully tears BLE down on EVERY Wi-Fi
+  // bring-up, so a BLE drop is EXPECTED whenever a Bluetooth→Wi-Fi switch is in
+  // flight (`connectionSwitch` is the `expectingBleTeardown` flag) or Wi-Fi mode is
   // already established. Generalizes the `wifi_ap` silent-drop below.
   const expectingBleTeardown =
-    device?.energyMode === 'high' ||
-    (device?.energySwitch?.state === 'switching' && device.energySwitch.target === 'high');
+    (device?.connectionMode != null && isWifiMode(device.connectionMode)) ||
+    (device?.connectionSwitch?.state === 'switching' && isWifiMode(device.connectionSwitch.target));
 
   const btStateRef = useRef(btState);
   useEffect(() => {
@@ -92,7 +93,7 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
     isSoftApRef.current = isSoftAp;
   }, [isSoftAp]);
 
-  // Ref for the same reason as `isSoftApRef`: an energySwitch/energyMode patch
+  // Ref for the same reason as `isSoftApRef`: a connectionSwitch/connectionMode patch
   // must not tear the BLE session down/up on its own.
   const expectingBleTeardownRef = useRef(expectingBleTeardown);
   useEffect(() => {
@@ -128,7 +129,7 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       handled = true;
       stopTicking();
 
-      // See the `wifi_ap` EXCEPTION note in the header: this is the energy
+      // See the `wifi_ap` EXCEPTION note in the header: this is the connection
       // model's expected BLE teardown, not a fault. Only the BLE-side fields
       // move — no `clearedProvisionedState()`, no `releaseLocalNetwork()`, no
       // notification. `useSoftApJoin` is the sole owner of `ip` / `wifiState` /
@@ -284,6 +285,6 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
   // The former HTTP `fetchStatus` sync effect is deliberately GONE
   // (exclusive-energy-modes): a BLE session never coexists with a reachable
   // HTTP surface any more — while BLE is up the device's HTTP server is down
-  // by contract. High-mode status freshness is owned by `useSoftApJoin`'s
+  // by contract. Wi-Fi-mode status freshness is owned by `useSoftApJoin`'s
   // 20 s foreground poll (hotspot) and the switch-confirm probes (STA).
 }

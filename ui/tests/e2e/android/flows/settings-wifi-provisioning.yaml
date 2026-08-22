@@ -1,7 +1,7 @@
 # Wi-Fi provisioning is a MANUAL FALLBACK inside the connection modal, never a
 # Settings section and never an automatic step.
 #
-# Wi-Fi belongs to High energy alone, so "Set up Wi-Fi" must NOT mount just
+# Wi-Fi belongs to Wi-Fi mode alone, so "Set up Wi-Fi" must NOT mount just
 # because a device is paired over Bluetooth — mounting it is what writes
 # SCAN_WIFI. It appears only inside the modal, after the user picks High and
 # the automatic route there (device hotspot on Android) has failed.
@@ -34,17 +34,17 @@ appId: com.anonymous.ui
       - assertNotVisible: 'Boot Wi-Fi policy'
 
 # A remembered device with no failed High switch on screen: the provisioning
-# section must be absent whatever the energy mode. THE regression this guards.
+# section must be absent whatever the connection mode. THE regression this guards.
 - runFlow:
     when:
       notVisible: 'No device selected'
-      visible: 'Energy mode'
+      visible: 'Connection mode'
     commands:
       - runFlow:
           when:
-            notVisible: 'Could not switch energy mode'
+            notVisible: 'Could not switch connection mode'
           commands:
             - assertNotVisible: 'Set up Wi-Fi'
             - assertNotVisible: 'Scanning for nearby networks…'
-            - assertNotVisible: 'Switching to High energy…'
+            - assertNotVisible: 'Switching to Wi-Fi…'
             - assertNotVisible: 'Boot Wi-Fi policy'

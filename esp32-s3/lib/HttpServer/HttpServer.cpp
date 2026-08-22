@@ -3,8 +3,10 @@
 #include <ArduinoJson.h>
 #include <SD_MMC.h>
 #include <WebServer.h>
+#include <esp_task_wdt.h>
 #include <uri/UriBraces.h>
 
+#include <algorithm>
 #include <array>
 
 #include "Config.h"
@@ -21,9 +23,20 @@ static bool serverRunning = false;
 // mutex, see handleUpload.
 static bool s_uploadInFlight = false;
 static httpServer::ActivityCallback s_activityCallback = nullptr;
+static httpServer::TransferPowerHook s_transferPowerHook = nullptr;
 static httpServer::TransportKindProvider s_transportKindProvider = nullptr;
 static httpServer::TransportSwitchHandler s_transportSwitchHandler = nullptr;
 static httpServer::CaptureHandler s_captureHandler = nullptr;
+static httpServer::SleepHandler s_sleepHandler = nullptr;
+
+// Shared bulk-TX buffer for GET /photos/{id} and GET /perftest. Static, not
+// stack: 16 KB would be a loopTask stack-smash risk, and the sync WebServer
+// serves one connection at a time so a single .bss buffer is race-free.
+// Sized by SD batching, not TCP: lwIP's baked-in default SND_BUF (~5.7 KB —
+// sdkconfig of the prebuilt arduino-esp32 libs, not overridable from
+// build_flags) makes client.write() drain any larger chunk
+// segment-by-segment anyway.
+static std::array<uint8_t, cfg::HTTP_PHOTO_TX_CHUNK_SIZE> s_txChunk;
 
 static void noteActivity() {
     if (s_activityCallback != nullptr) {
@@ -57,7 +70,6 @@ void handleStatus() {
                   : wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ? "HOTSPOT"
                                                                              : "IDLE";
     doc["current_transport"] = currentTransportKind();
-    doc["provisioning_strategy"] = wifiManager::provisioningStrategyString();
     doc["ip"] = wifiManager::getIPAddress();
     doc["ssid"] = wifiManager::getSSID();
     doc["rssi"] = wifiManager::getRSSI();
@@ -70,30 +82,6 @@ void handleStatus() {
 
     String response;
     serializeJson(doc, response);
-    pServer->send(200, "application/json", response);
-}
-
-void handlePutPrefs() {
-    noteActivity();
-    if (!pServer->hasArg("plain")) {
-        pServer->send(400, "application/json", "{\"error\":\"missing body\"}");
-        return;
-    }
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, pServer->arg("plain"));
-    if (err) {
-        pServer->send(400, "application/json", "{\"error\":\"invalid json\"}");
-        return;
-    }
-    const char* strategy = doc["provisioning_strategy"] | "";
-    if (!wifiManager::setProvisioningStrategy(String(strategy))) {
-        pServer->send(400, "application/json", "{\"error\":\"unknown provisioning_strategy\"}");
-        return;
-    }
-    JsonDocument out;
-    out["provisioning_strategy"] = wifiManager::provisioningStrategyString();
-    String response;
-    serializeJson(out, response);
     pServer->send(200, "application/json", response);
 }
 
@@ -236,6 +224,9 @@ void handleGetPhotoNoId() {
 
 void handleGetPhoto() {
     noteActivity();
+    if (s_transferPowerHook != nullptr) {
+        s_transferPowerHook();
+    }
     const String raw = pServer->pathArg(0);
     uint32_t id = 0;
     if (!photoStore::parseId(raw.c_str(), id)) {
@@ -271,6 +262,25 @@ void handleGetPhoto() {
         expected = file.size();
     }
 
+    // A photo id's file is written exactly once per capture, so id+size is a
+    // stable validator. `Cache-Control: no-cache` forces revalidation on
+    // every use (a saturated-id overwrite is still caught) while letting a
+    // remount of an unchanged photo cost a ~100-byte 304 instead of another
+    // full stream through this single-connection server.
+    std::array<char, 32> etag{};
+    snprintf(etag.data(), etag.size(), "\"p%u-%u\"", static_cast<unsigned int>(id),
+             static_cast<unsigned int>(expected));
+    pServer->sendHeader("ETag", etag.data());
+    pServer->sendHeader("Cache-Control", "no-cache");
+    if (pServer->header("If-None-Match") == etag.data()) {
+        {
+            storage::SdLock guard;
+            file.close();
+        }
+        pServer->send(304, cfg::HTTP_CONTENT_TYPE_JPEG, "");
+        return;
+    }
+
     // Stream the JPEG WITHOUT holding the SD lock across the socket writes.
     // `pServer->streamFile()` would push the whole file to a client that can
     // stall at any point, so a slow or half-open TCP connection would park the
@@ -281,9 +291,23 @@ void handleGetPhoto() {
     pServer->send(200, cfg::HTTP_CONTENT_TYPE_JPEG, "");
 
     WiFiClient client = pServer->client();
-    std::array<uint8_t, cfg::HTTP_CHUNK_SIZE> chunk{};
+    // Nagle would sit on the sub-MSS tail segment of every chunk waiting for
+    // an ACK; a one-way bulk transfer has nothing to coalesce it with.
+    client.setNoDelay(true);
+    const uint32_t txStartMs = millis();
     size_t sent = 0;
     while (sent < expected && client.connected()) {
+        // This loop runs on loopTask, whose 30 s task watchdog is armed: a
+        // slow or wedged client used to starve it past the budget and ABORT
+        // the whole device mid-transfer (hardware-observed). Feed it per
+        // chunk — the client write below is the only long pole.
+        esp_task_wdt_reset();
+        if (millis() - txStartMs > cfg::HTTP_TRANSFER_DEADLINE_MS) {
+            LOG_WARNING(TAG_HTTP, "Photo %u transfer deadline (%lu ms) — dropping wedged client",
+                        static_cast<unsigned int>(id),
+                        static_cast<unsigned long>(cfg::HTTP_TRANSFER_DEADLINE_MS));
+            break;
+        }
         int read = 0;
         {
             storage::SdLock guard;
@@ -292,12 +316,12 @@ void handleGetPhoto() {
                             static_cast<unsigned int>(id));
                 break;
             }
-            read = file.read(chunk.data(), chunk.size());
+            read = file.read(s_txChunk.data(), s_txChunk.size());
         }
         if (read <= 0) {
             break;
         }
-        const size_t written = client.write(chunk.data(), static_cast<size_t>(read));
+        const size_t written = client.write(s_txChunk.data(), static_cast<size_t>(read));
         if (written == 0) {
             break;  // peer gone
         }
@@ -307,10 +331,74 @@ void handleGetPhoto() {
         storage::SdLock guard;
         file.close();
     }
+    // RSSI + heap on the outcome lines: a degraded transfer then shows on
+    // serial whether the RF sagged or the device is under memory pressure —
+    // without either, the slowness is the far side of the link.
     if (sent != expected) {
-        LOG_WARNING(TAG_HTTP, "Photo %u short send (%zu/%zu)", static_cast<unsigned int>(id), sent,
-                    expected);
+        LOG_WARNING(TAG_HTTP, "Photo %u short send (%zu/%zu, RSSI %d dBm, heap %u)",
+                    static_cast<unsigned int>(id), sent, expected, static_cast<int>(WiFi.RSSI()),
+                    static_cast<unsigned int>(ESP.getFreeHeap()));
+    } else {
+        const uint32_t elapsedMs = millis() - txStartMs;
+        LOG_INFO(TAG_HTTP, "Photo %u sent: %zu bytes in %lu ms = %lu kbit/s (RSSI %d dBm, heap %u)",
+                 static_cast<unsigned int>(id), sent, static_cast<unsigned long>(elapsedMs),
+                 static_cast<unsigned long>(elapsedMs > 0 ? (sent * 8UL) / elapsedMs : 0),
+                 static_cast<int>(WiFi.RSSI()), static_cast<unsigned int>(ESP.getFreeHeap()));
     }
+}
+
+// GET /perftest?bytes=N — CONTRACT-FREE diagnostic (deliberately not in
+// contracts/http/openapi.yaml; same rationale as the serial bench tokens in
+// src/main.cpp): streams a generated pattern straight from RAM, no SD
+// involved. Comparing it against GET /photos/<id> splits "the radio/TCP is
+// slow" from "the SD path is slow" in one bench session.
+void handleGetPerftest() {
+    noteActivity();
+    if (s_transferPowerHook != nullptr) {
+        s_transferPowerHook();
+    }
+    constexpr size_t kMinBytes = 64 * 1024;
+    constexpr size_t kMaxBytes = 4 * 1024 * 1024;
+    constexpr size_t kDefaultBytes = 256 * 1024;
+    size_t total = kDefaultBytes;
+    if (pServer->hasArg("bytes")) {
+        const long requested = pServer->arg("bytes").toInt();
+        if (requested > 0) {
+            total = static_cast<size_t>(requested);
+        }
+    }
+    total = std::min(kMaxBytes, std::max(kMinBytes, total));
+
+    for (size_t i = 0; i < s_txChunk.size(); ++i) {
+        s_txChunk[i] = static_cast<uint8_t>(i);
+    }
+    pServer->setContentLength(total);
+    pServer->send(200, "application/octet-stream", "");
+
+    WiFiClient client = pServer->client();
+    client.setNoDelay(true);
+    const uint32_t txStartMs = millis();
+    size_t sent = 0;
+    while (sent < total && client.connected()) {
+        esp_task_wdt_reset();  // same loopTask-watchdog contract as handleGetPhoto
+        if (millis() - txStartMs > cfg::HTTP_TRANSFER_DEADLINE_MS) {
+            LOG_WARNING(TAG_HTTP, "perftest transfer deadline (%lu ms) — dropping wedged client",
+                        static_cast<unsigned long>(cfg::HTTP_TRANSFER_DEADLINE_MS));
+            break;
+        }
+        const size_t remaining = total - sent;
+        const size_t toWrite = std::min(remaining, s_txChunk.size());
+        const size_t written = client.write(s_txChunk.data(), toWrite);
+        if (written == 0) {
+            break;  // peer gone
+        }
+        sent += written;
+    }
+    const uint32_t elapsedMs = millis() - txStartMs;
+    LOG_INFO(TAG_HTTP, "perftest: %zu/%zu bytes in %lu ms = %lu kbit/s (RSSI %d dBm, heap %u)",
+             sent, total, static_cast<unsigned long>(elapsedMs),
+             static_cast<unsigned long>(elapsedMs > 0 ? (sent * 8UL) / elapsedMs : 0),
+             static_cast<int>(WiFi.RSSI()), static_cast<unsigned int>(ESP.getFreeHeap()));
 }
 
 // POST /transport — HTTP parity for the BLE SWITCH:<kind> opcode
@@ -395,6 +483,30 @@ void handlePostCapture() {
     }
 }
 
+// POST /sleep — HTTP parity for the BLE SLEEP opcode
+// (contracts/http/openapi.yaml `/sleep`). The endpoint has been in the contract
+// since the transport-parity work; this is the handler it never had.
+//
+// RESPOND FIRST, SLEEP LATER. The injected backend only records the request;
+// `loop()` runs the actual sequence on its next tick. Two reasons this ordering
+// is not optional: `esp_deep_sleep_start()` never returns, so anything after it
+// is dead code; and tearing the radios down from inside `handleClient()` would
+// free the stack that owns this very connection. The app needs the 200 to tell
+// "accepted" from "the device fell over", and the socket closing right after is
+// the expected teardown, not a fault.
+void handlePostSleep() {
+    noteActivity();
+    if (s_sleepHandler == nullptr) {
+        sendError(500, "sleep unavailable");
+        return;
+    }
+    if (s_sleepHandler() == httpServer::SleepOutcome::Refused) {
+        sendError(500, "SLEEP_REFUSED");
+        return;
+    }
+    pServer->send(200, "application/json", "{\"status\":\"sleeping\"}");
+}
+
 void handleNotFound() {
     noteActivity();
     pServer->send(404, "application/json", "{\"error\":\"not found\"}");
@@ -413,14 +525,20 @@ void start() {
     // Without CORS the response is opaque and fetchHealth returns false → the
     // app auto-rescans while the device is already associated (solid green).
     pServer->enableCORS(true);
+    // WebServer discards request headers it was not told to keep; the photo
+    // conditional-GET path (If-None-Match → 304) needs this one.
+    static const char* kCollectedHeaders[] = {"If-None-Match"};
+    pServer->collectHeaders(kCollectedHeaders, 1);
 
     pServer->on("/health", HTTP_GET, handleHealth);
     pServer->on("/status", HTTP_GET, handleStatus);
-    pServer->on("/prefs", HTTP_PUT, handlePutPrefs);
     pServer->on("/upload", HTTP_POST, []() {}, handleUpload);
     pServer->on("/transport", HTTP_POST, handlePostTransport);
     pServer->on("/capture", HTTP_POST, handlePostCapture);
+    pServer->on("/sleep", HTTP_POST, handlePostSleep);
     pServer->on(UriBraces("/photos/{}"), HTTP_GET, handleGetPhoto);
+    // Contract-free RAM-source throughput diagnostic — see handleGetPerftest.
+    pServer->on("/perftest", HTTP_GET, handleGetPerftest);
     // "/photos/" needs no route of its own — UriBraces("/photos/{}") already
     // matches it with an empty arg, which parseId rejects.
     pServer->on("/photos", HTTP_GET, handleGetPhotoNoId);
@@ -455,6 +573,8 @@ void handleClient() {
 
 void setActivityCallback(ActivityCallback callback) { s_activityCallback = callback; }
 
+void setTransferPowerHook(TransferPowerHook hook) { s_transferPowerHook = hook; }
+
 void setTransportKindProvider(TransportKindProvider provider) {
     s_transportKindProvider = provider;
 }
@@ -464,6 +584,8 @@ void setTransportSwitchHandler(TransportSwitchHandler handler) {
 }
 
 void setCaptureHandler(CaptureHandler handler) { s_captureHandler = handler; }
+
+void setSleepHandler(SleepHandler handler) { s_sleepHandler = handler; }
 
 bool isUploading() {
     // Set on UPLOAD_FILE_START, cleared on UPLOAD_FILE_END / UPLOAD_FILE_ABORTED

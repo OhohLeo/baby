@@ -44,7 +44,8 @@
       ],
       "expo-localization",
       "expo-font",
-      "./plugins/with-local-http"
+      "./plugins/with-local-http",
+      "expo-sharing"
     ],
     "experiments": {
       "typedRoutes": true,

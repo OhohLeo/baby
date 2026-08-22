@@ -1,0 +1,364 @@
+#include "CommandSurface.h"
+
+#include "BleCommandParser.h"
+#include "BleConnectivity.h"
+#include "CaptureService.h"
+#include "Config.h"
+#include "Logger.h"
+#include "PowerSession.h"
+#include "RgbLed.h"
+#include "Transport.h"
+#include "USBMscManager.h"
+#include "WifiManager.h"
+
+namespace commands {
+
+// Any Command write proves the app is still there, so it defers the idle
+// timeout. Registered as bleConnectivity's ActivityCallback, which onWrite
+// invokes for EVERY write — including the PING keep-alive, answered inside
+// onWrite and deliberately never routed to handleBleCommand. Without this a
+// heartbeating app was deep-slept out from under after cfg::IDLE_TIMEOUT_MS,
+// which is exactly what the heartbeat exists to prevent (feature.md §2).
+//
+// It is also the ONLY Idle → BleActive transition, which is why the callback
+// must fire on every write and not just on PING: emitting `TRANSPORT:ble` here
+// closes the gap that `wifiManager::transportKind()` only filled with
+// `wifi_*|idle`, and it is what makes the SWITCH:ble no-op guard and HTTP
+// `current_transport` describe the channel the app is actually using rather
+// than reporting `idle` over a live BLE link.
+void noteBleActivity() {
+    power::noteActivity();
+    transport::promoteIdleToBle("first BLE activity");
+    // The advertising window bounds WAITING FOR SOMEONE TO CONNECT, and ends
+    // when they do (feature.md §2). Any write — PING included, which is why
+    // this lives here and not in handleBleCommand (PING short-circuits inside
+    // onWrite and never reaches it) — proves a live session, so the session
+    // graduates to the full connectivity idle timeout. Without this, a
+    // heartbeat-only session kept LongPressWindow's stale s_modeStartMs and
+    // slept INSTANTLY, notice-free, the moment the central dropped.
+    power::promoteToPhotoWake("BLE activity during advertising window");
+}
+
+// Same role as noteBleActivity for the LAN path — HTTP traffic also counts as
+// liveness so an actively-used device is not deep-slept while BLE is quiet.
+void noteHttpActivity() {
+    power::noteActivity();
+    // A phone pulling photos over the SoftAP has no BLE link at all
+    // (exclusivity invariant), so HTTP traffic is the only thing that can
+    // prove the AP is still wanted. No-ops unless the current mode is AP.
+    wifiManager::noteApActivity();
+}
+
+// Injected into GET /photos/{id}: lift any residual modem sleep before the
+// bulk JPEG stream. finalizeWifiBringUp now asserts PS_NONE unconditionally
+// after BLE teardown, so this is belt-and-braces for any future bring-up
+// path that forgets — modem naps are pure added latency on a 100+ KB
+// transfer. Guarded HERE, not in the HttpServer library —
+// esp_wifi_set_ps(WIFI_PS_NONE) with the BT controller alive is illegal
+// (see finalizeWifiBringUp), and only main sees both radios.
+// disablePowerSave() only logs on an actual transition, so the per-GET
+// re-assert stays quiet.
+void assertPhotoTransferPower() {
+    if (!bleConnectivity::isInitialized()) {
+        wifiManager::disablePowerSave();
+    }
+}
+
+void handleBleCommand(const String& command) {
+    rgbLed::flashCommand();  // ~100 ms white flash on any Command write
+                             // (esp32_spec.md §4.5.6 / §6). PING never reaches here
+                             // — it short-circuits inside BleConnectivity::onWrite,
+                             // where it emits its own flashCommand(). One flash per
+                             // write in either path; the "exactly once per write"
+                             // §6 assertion holds.
+    // BleConnectivity::onWrite already invoked the ActivityCallback for this
+    // write (every write, PING included), so lastActivityMs, the
+    // Idle → BleActive promotion AND the LongPressWindow → PhotoWake
+    // promotion (see noteBleActivity) are all done by the time we get here.
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(command);
+
+    switch (cmd.type) {
+        case bleCommandParser::CommandType::CONNECT:
+            LOG_INFO(TAG_BLE, "CONNECT command: %s", cmd.ssid.c_str());
+            // Empty SSID ⇒ malformed: reject BEFORE touching the radio per
+            // gatt-profile.yaml lines 43-49 / feature.md §6. Catches
+            // `CONNECT:`, `CONNECT::pw` (parser guard leaves ssid empty), and
+            // any other malformed payload.
+            if (cmd.ssid.length() == 0) {
+                bleConnectivity::notifyWifiFailed();
+                break;
+            }
+            if (!transport::queueConnect(cmd.ssid, cmd.password)) {
+                bleConnectivity::notifyWifiFailed();
+            }
+            break;
+
+        case bleCommandParser::CommandType::START_AP:
+            LOG_INFO(TAG_BLE, "START_AP command");
+            if (!transport::queueStartAp()) {
+                bleConnectivity::notifyWifiFailed();
+            }
+            break;
+
+        case bleCommandParser::CommandType::HOTSPOT:
+            LOG_INFO(TAG_BLE, "HOTSPOT command: %s", cmd.ssid.c_str());
+            if (!transport::queueHotspot(cmd.ssid, cmd.password)) {
+                bleConnectivity::notifyWifiFailed();
+            }
+            break;
+
+        case bleCommandParser::CommandType::SCAN_WIFI:
+            // Queue for loop(): scan builds a 20-SSID result set and must not
+            // nest on the NimBLE host stack (see PendingWifiOp comment).
+            if (!transport::queueScan()) {
+                // Still emit the empty-networks sentinel so the app unblocks.
+                bleConnectivity::notifyNetworks("");
+            }
+            break;
+
+        case bleCommandParser::CommandType::STATUS: {
+            // Non-mutating snapshot — MUST NOT change currentMode or radio.
+            // Reports the active transport including the `ble` kind
+            // (activeTransportKind) — `wifiManager::transportKind()` only
+            // emits `wifi_*|idle` and never `ble` (esp32_spec §4.1 gap).
+            LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s", transport::activeTransportKind());
+            bleConnectivity::notifyTransport(transport::activeTransportKind());
+            break;
+        }
+
+        case bleCommandParser::CommandType::CAPTURE:
+            if (capture::isInFlight() || capture::isQueued()) {
+                LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture already in flight");
+            } else {
+                LOG_INFO(TAG_BLE, "CAPTURE command queued");
+                capture::queue();
+            }
+            break;
+
+        case bleCommandParser::CommandType::TRANSFER_COMPLETE:
+            LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command, requesting radio shutdown");
+            power::requestShutdown(power::ShutdownRequest::TransferComplete);
+            break;
+
+        case bleCommandParser::CommandType::SLEEP:
+            LOG_INFO(TAG_BLE, "SLEEP command, requesting noticed shutdown");
+            // `lastActivityMs` was already reset at the top of this callback,
+            // satisfying "SLEEP resets the inactivity timer before the
+            // sequence runs" (feature.md §2) and eliminating the
+            // timer-vs-teardown race.
+            power::requestShutdown(power::ShutdownRequest::SleepWithNotice);
+            break;
+
+        case bleCommandParser::CommandType::SWITCH: {
+            // feature.md §2.1.1 / §2.3: SWITCH:<kind> switches the active
+            // transport; kind ∈ ble|wifi. Order of rejections:
+            //   1. unknown kind → SWITCH_FAILED:<kind> (no state change)
+            //   2. no-op (target == active) → ack TRANSPORT:<active>
+            //   3. in-flight work (capture OR upload busy) → SWITCH_FAILED:<kind>
+            //      without aborting the op (feature.md §2.3.1 Lock/Busy, §5 #8)
+            //   4. re-entrant (switch already pending) → SWITCH_FAILED:<kind>
+            //      without aborting the in-flight switch (§2.3.1, §5 #7)
+            // Then queue the switch and emit SWITCHING:<kind>.
+            const String& kind = cmd.value;
+            if (kind == "ble") {
+                // §5 commit #6: SWITCH:ble bounded LINK_READY wait. If BLE is
+                // already the active transport, this is the §2.3 step-2 no-op.
+                if (transport::isBleActive()) {
+                    bleConnectivity::notifyTransport("ble");
+                    break;
+                }
+                // In-flight work — reject (Lock/Busy) without aborting the op.
+                if (transport::transportCaptureOrUploadInFlight()) {
+                    bleConnectivity::notifySwitchFailed("ble");
+                    break;
+                }
+                // Re-entrancy: another switch already pending — reject without
+                // aborting the in-flight switch (feature.md §2.3.1). HTTP path
+                // surfaces this as 409 {"error":"SWITCH_IN_PROGRESS"} (§5 #12).
+                if (transport::transportSwitchPending()) {
+                    bleConnectivity::notifySwitchFailed("ble");
+                    break;
+                }
+                // Tear-down + re-advertise + bounded LINK_READY wait happens
+                // in processPendingSwitch() (no WiFi ops from the NimBLE host
+                // task). emit SWITCHING:ble and set the pending state.
+                transport::beginBleSwitch();
+                break;
+            }
+            if (kind != "wifi") {
+                bleConnectivity::notifySwitchFailed(kind);
+                break;
+            }
+            // No-op: switching to the already-active transport acks with
+            // TRANSPORT:<old_kind> directly (feature.md §2.3 step 2).
+            if (transport::isWifiTransport()) {
+                bleConnectivity::notifyTransport(transport::activeTransportKind());
+                break;
+            }
+            // In-flight work — reject (Lock/Busy) without aborting the op.
+            if (transport::transportCaptureOrUploadInFlight()) {
+                bleConnectivity::notifySwitchFailed("wifi");
+                break;
+            }
+            // Re-entrancy: another switch already pending — reject this request
+            // without aborting the in-flight switch. queueWifiOp would also
+            // refuse a second wifi bring-up; this guard is the contract-level
+            // re-entrancy rejection that also covers the wifi→ble race.
+            if (transport::transportSwitchPending()) {
+                bleConnectivity::notifySwitchFailed("wifi");
+                break;
+            }
+            // SWITCH:wifi cannot be honoured any more: it used to mean "rejoin
+            // the stored network", and nothing is stored. Refuse it outright
+            // rather than emitting SWITCHING: and failing a tick later — the
+            // contract's unknown-<kind> branch already establishes
+            // SWITCH_FAILED with no preceding SWITCHING and no state change.
+            // Wi-Fi is reached with CONNECT:<ssid>:<password> instead, which the
+            // app sends after a SCAN_WIFI.
+            LOG_INFO(TAG_BLE, "SWITCH:wifi refused — Wi-Fi needs credentials, send CONNECT:");
+            bleConnectivity::notifySwitchFailed("wifi");
+            break;
+        }
+
+        default:
+            LOG_WARNING(TAG_BLE, "Unknown command type");
+            break;
+    }
+}
+
+// `POST /transport` backend — HTTP parity for the BLE SWITCH:<kind> opcode
+// (contracts/http/openapi.yaml `/transport`, feature.md §2.3.1 / §5 #12).
+// Runs on loopTask via WebServer::handleClient, so it may queue Wi-Fi work
+// directly. The rejection ORDER mirrors the BLE SWITCH arm exactly — unknown
+// kind, then no-op, then in-flight work, then re-entrancy — so the two
+// transports cannot disagree about what a given request means.
+//
+// This is the only way back to BLE once a SWITCH:wifi has torn the radio down:
+// at that point the BLE command surface is gone by design and HTTP is the sole
+// remaining channel.
+httpServer::TransportSwitchOutcome handleTransportSwitchRequest(const String& kind) {
+    if (kind != "ble" && kind != "wifi") {
+        return httpServer::TransportSwitchOutcome::UnknownKind;
+    }
+    const bool wantBle = (kind == "ble");
+
+    // 2. No-op — target is already the active transport.
+    if (wantBle ? transport::isBleActive() : transport::isWifiTransport()) {
+        return httpServer::TransportSwitchOutcome::AlreadyActive;
+    }
+    // 3. In-flight work — reject without aborting the op.
+    if (capture::isInFlight()) {
+        return httpServer::TransportSwitchOutcome::CaptureInProgress;
+    }
+    if (httpServer::isUploading()) {
+        return httpServer::TransportSwitchOutcome::UploadInProgress;
+    }
+    // 4. Re-entrancy — a switch is already in flight.
+    if (transport::transportSwitchPending()) {
+        return httpServer::TransportSwitchOutcome::SwitchInProgress;
+    }
+
+    if (wantBle) {
+        // AP up with no central attached — the case A4 created. The normal
+        // SWITCH:ble path is actively harmful here: it waits
+        // BLE_SWITCH_WAIT_LINK_READY_MS (30 s) for a LINK_READY that no central
+        // can emit, then reverts by raising a brand-new SoftAP — i.e. right
+        // back where it started, half a minute later. With a live central the
+        // existing path is correct (linkReadyEmitted is already true from the
+        // original CCCD subscribe, so it completes on the next tick).
+        if (wifiManager::isSoftApActive() && !bleConnectivity::isCentralConnected()) {
+            transport::requestSoftApStopToBle();
+            return httpServer::TransportSwitchOutcome::Switching;
+        }
+        transport::beginBleSwitch();
+        return httpServer::TransportSwitchOutcome::Switching;
+    }
+    // Same as the BLE arm above: there is no stored network to return to, and
+    // this surface has no way to carry credentials. Fail the request outright.
+    LOG_INFO(TAG_SYS, "POST /transport wifi refused — Wi-Fi needs credentials, send CONNECT:");
+    return httpServer::TransportSwitchOutcome::Failed;
+}
+
+// Bring the NimBLE stack up and wire its callbacks (setup path).
+void startBleStack() {
+    bleConnectivity::init();
+    bleConnectivity::setCommandCallback(handleBleCommand);
+    bleConnectivity::setActivityCallback(noteBleActivity);
+    bleConnectivity::setDisconnectCallback(transport::noteBleCentralDisconnected);
+}
+
+/**
+ * Backend for `POST /sleep` — HTTP parity for the BLE `SLEEP` opcode, which is
+ * what lets a phone on Wi-Fi put the device to sleep without first walking it
+ * back to BLE.
+ *
+ * Records the request and returns; `loop()` runs the sequence on its next tick
+ * (see the ShutdownRequest note at the top of this file). Doing it inline would
+ * free the BLE/Wi-Fi stacks from inside the HTTP callback that is still holding
+ * the client socket, and `esp_deep_sleep_start()` never returns, so the 200
+ * would never reach the wire.
+ *
+ * The one refusal: a USB host holding the SD volume. Cutting power with a dirty
+ * FAT cache mounted is the corruption path this firmware can actually control,
+ * and an explicit request does not make it safe — the idle path declines for the
+ * same reason (see the mscBusy gate in loop()). Note the BLE `SLEEP` opcode does
+ * NOT make this check; widening it is out of scope here, and USB_MSC=1 is not a
+ * default build.
+ *
+ * Nothing else is refused. In particular a live SoftAP does NOT block this: the
+ * idle-sleep suppression exists so a phone pulling photos is not cut off
+ * mid-transfer, but this request arrives over that very AP and is the user
+ * asking for exactly this. The deferred-shutdown switch in loop() runs before
+ * that gate, so the bypass is structural rather than a special case here.
+ */
+static httpServer::SleepOutcome handleHttpSleepRequest() {
+    if (usbMsc::isMscActive()) {
+        LOG_WARNING(TAG_HTTP, "POST /sleep refused: USB host holds the SD volume");
+        return httpServer::SleepOutcome::Refused;
+    }
+    LOG_INFO(TAG_HTTP, "POST /sleep accepted, requesting noticed shutdown");
+    power::requestShutdown(power::ShutdownRequest::SleepWithNotice);
+    return httpServer::SleepOutcome::Accepted;
+}
+
+// `POST /capture` backend — HTTP parity for the BLE CAPTURE opcode. Runs on
+// loopTask via WebServer::handleClient, so it may block on the Core-1
+// rendezvous (bounded + watchdog-fed inside capture::request).
+static httpServer::CaptureOutcome handleHttpCaptureRequest(uint32_t& outId) {
+    // capture::isQueued() covers a BLE CAPTURE queued this tick but not yet
+    // posted — handleClient() runs before capture::processPending() in loop().
+    if (capture::isInFlight() || capture::isQueued()) {
+        return httpServer::CaptureOutcome::InFlight;
+    }
+    // Cleared before the request so a timed-out wait below cannot report the
+    // PREVIOUS attempt's id as this request's result.
+    capture::resetLastResult();
+    // The tighter budget: this wait runs inside WebServer::handleClient() on
+    // loopTask, so every other TCP request (including the app's 4 s status
+    // poll) is starved for its whole duration. Answering a truthful 500
+    // before the app's own 8 s timeout beats stalling the entire HTTP
+    // surface; the capture keeps finishing on Core 1 and a blind retry gets
+    // an honest 409 from the in-flight gate above.
+    if (!capture::request(/*waitForDone=*/true, cfg::HTTP_CAPTURE_WAIT_TIMEOUT_MS)) {
+        return httpServer::CaptureOutcome::Failed;
+    }
+    if (!capture::lastOk()) {
+        return httpServer::CaptureOutcome::Failed;
+    }
+    outId = capture::lastId();
+    return httpServer::CaptureOutcome::Ok;
+}
+
+// Injected as function pointers rather than extern-linked: src/ is not compiled
+// into `pio test`, so an extern reference from the HttpServer library would
+// break every unit-test env that links it.
+void wireHttpHandlers() {
+    httpServer::setActivityCallback(noteHttpActivity);
+    httpServer::setTransferPowerHook(assertPhotoTransferPower);
+    httpServer::setTransportKindProvider(transport::activeTransportKind);
+    httpServer::setTransportSwitchHandler(handleTransportSwitchRequest);
+    httpServer::setCaptureHandler(handleHttpCaptureRequest);
+    httpServer::setSleepHandler(handleHttpSleepRequest);
+}
+
+}  // namespace commands

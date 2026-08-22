@@ -3,7 +3,7 @@ import { StyleSheet } from 'react-native';
 import type { Device } from '@/types/device';
 import { SOFTAP_SSID } from '@/constants/ble';
 import { useLocale } from '@/contexts/LocaleContext';
-import { energyModeOf } from '@/utils/device-helpers';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import InfoRow from './InfoRow';
 import M3Card from './M3Card';
 
@@ -14,8 +14,8 @@ type ConnectionDetailsProps = {
 /**
  * The RESULT of the established connection — Settings' read-only counterpart to
  * the connection modal, which owns everything about establishing it. Which side
- * is shown follows the energy mode, since the two are exclusive by contract:
- * High is Wi-Fi and Low is Bluetooth, never both.
+ * is shown follows the connection mode, since the two are exclusive by contract:
+ * Wi-Fi mode is Wi-Fi and Bluetooth mode is Bluetooth, never both.
  *
  * Rows are omitted rather than filled with a placeholder when the app genuinely
  * does not know the value — the SSID of a device adopted on boot, for one (the
@@ -23,9 +23,9 @@ type ConnectionDetailsProps = {
  */
 const ConnectionDetails: React.FC<ConnectionDetailsProps> = ({ device }) => {
   const { t: translate } = useLocale();
-  const high = energyModeOf(device) === 'high';
+  const onWifi = isWifiMode(connectionModeOf(device));
 
-  if (high) {
+  if (onWifi) {
     // The device hotspot's SSID is a fixed constant shared with the firmware,
     // so it needs no round trip; a station network is whatever we joined.
     const ssid = device.currentTransport === 'wifi_ap' ? SOFTAP_SSID : device.ssid;

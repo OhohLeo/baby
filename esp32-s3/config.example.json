@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "mode": "wifi_sta",
+  "wifi": { "ssid": "MyHomeNetwork", "password": "correct-horse-battery" },
+  "softap": { "channel": 6 }
+}

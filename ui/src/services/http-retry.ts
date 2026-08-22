@@ -1,6 +1,9 @@
 /**
- * Per-attempt AbortController budgets. Escalates so BLE+Wi-Fi coexistence
- * lag (slow ARP / HTTP under modem sleep) can still succeed on later tries.
+ * Per-attempt AbortController budgets. Escalates so device-side bring-up lag
+ * (slow ARP / a HTTP server still starting / modem power save) can still
+ * succeed on later tries. (BLE is fully torn down while Wi-Fi is up — the
+ * exclusivity invariant — so coexistence starvation is no longer the case
+ * this exists for.)
  */
 export const HTTP_TIMEOUTS_MS = [5000, 10000, 15000, 20000] as const;
 
@@ -33,6 +36,15 @@ export type HttpRequestOptions = {
   onRetry?: (attempt: number) => void;
   /** Fired when the attempt sequence ends (success or final failure). */
   onSettled?: () => void;
+  /**
+   * Minimum wall-clock per attempt for RETRYABLE failures. A route that does
+   * not exist yet rejects instantly (ConnectException — no timeout is ever
+   * consumed), which collapses the whole retry budget to the sum of the
+   * delays. Padding each instant failure up to this floor makes the budget
+   * mean wall-clock time again. Non-retryable errors and successes are
+   * never delayed.
+   */
+  attemptFloorMs?: number;
 };
 
 /**
@@ -120,12 +132,18 @@ export async function withHttpRetries<T>(
         const delay = delays[Math.min(i - 1, delays.length - 1)] ?? 0;
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
+      const attemptStart = Date.now();
       try {
         return await attempt(timeouts[i]!);
       } catch (err: unknown) {
         lastError = err;
         if (!isRetryableError(err) || i === maxAttempts - 1) {
           throw err;
+        }
+        const floor = options?.attemptFloorMs ?? 0;
+        const elapsed = Date.now() - attemptStart;
+        if (elapsed < floor) {
+          await new Promise((resolve) => setTimeout(resolve, floor - elapsed));
         }
       }
     }

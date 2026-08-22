@@ -28,7 +28,12 @@ See `features/2026-06-20-2224-b5827ece-ble-wifi-connectivity/esp32_spec.md` §6 
 ## Test Coverage
 
 - BLE advertising and boot states
-- Auto-reconnect with stored credentials
+- No connection memory: SWITCH:wifi refused outright, boot raises BLE only
+- STA join of a real external network + HTTP capture over it
+  (`test_sta_join_capture.py` — needs `NETWORK_ID` / `NETWORK_PASS` in the
+  repo-root `.env` and the host on that same LAN; skips cleanly otherwise)
+- Revert-on-failure: a timed-out SWITCH:ble returns the device to the mode it
+  started from (`test_switch_ble_reverts_to_origin.py`)
 - STA/AP/HOTSPOT mode provisioning
 - HTTP file upload and streaming
 - Error handling and timeout scenarios

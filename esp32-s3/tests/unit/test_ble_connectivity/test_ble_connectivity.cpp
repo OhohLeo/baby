@@ -94,15 +94,14 @@ void testParseStatusCommand() {
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::STATUS, cmd.type);
 }
 
-void testParseGetPrefCommand() {
-    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("GET_PREF");
-    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::GET_PREF, cmd.type);
-}
-
-void testParseSetPrefCommand() {
-    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SET_PREF:scan_first");
-    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SET_PREF, cmd.type);
-    TEST_ASSERT_EQUAL_STRING("scan_first", cmd.value.c_str());
+void testPrefOpcodesRemovedFromVocabulary() {
+    // GET_PREF / SET_PREF carried the provisioning_strategy connection-memory
+    // preference; the vocabulary is gone with the stored credentials, so both
+    // must now fall through to UNKNOWN (logged and ignored, no state change).
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN,
+                      bleCommandParser::parse("GET_PREF").type);
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN,
+                      bleCommandParser::parse("SET_PREF:scan_first").type);
 }
 
 void testParseSwitchBle() {
@@ -391,8 +390,7 @@ void setup() {
     RUN_TEST(testParseTransferCompleteCommand);
     RUN_TEST(testParseSleepCommand);
     RUN_TEST(testParseStatusCommand);
-    RUN_TEST(testParseGetPrefCommand);
-    RUN_TEST(testParseSetPrefCommand);
+    RUN_TEST(testPrefOpcodesRemovedFromVocabulary);
     RUN_TEST(testParseSwitchBle);
     RUN_TEST(testParseSwitchWifi);
     RUN_TEST(testParseSwitchEmptyKindIsUnknown);

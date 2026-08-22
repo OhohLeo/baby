@@ -8,11 +8,16 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { mapIcon } from '@/constants/icons';
 import { createShadow } from '@/utils/shadow';
 import ThemeToggle from './ThemeToggle';
-import LocaleToggle from './LocaleToggle';
+import NotificationBell from './NotificationBell';
+import LogFeedButton from './LogFeedButton';
 
 type NavRailProps = {
   devicesOpen: boolean;
   onDevicesPress: () => void;
+  /** The bell exists only once there is something to show. */
+  hasNotifications: boolean;
+  /** The log entry exists only while streaming is on (enabled from Settings). */
+  hasLogStream: boolean;
 };
 
 type NavItem = {
@@ -27,12 +32,28 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'settings', href: '/', labelKey: 'common.settings', icon: 'settings' },
 ];
 
-const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
+const NavRail: React.FC<NavRailProps> = ({
+  devicesOpen,
+  onDevicesPress,
+  hasNotifications,
+  hasLogStream,
+}) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
+
+  // Same rule the nav items use: replacing (not pushing) keeps these top-level
+  // destinations off the back stack, and an already-active entry no-ops.
+  const goTo = (href: '/logs' | '/notifications', active: boolean) => () => {
+    if (!active) {
+      router.replace(href);
+    }
+  };
+
+  const logsActive = pathname.startsWith('/logs');
+  const notificationsActive = pathname.startsWith('/notifications');
 
   return (
     <View
@@ -82,7 +103,21 @@ const NavRail: React.FC<NavRailProps> = ({ devicesOpen, onDevicesPress }) => {
         })}
       </View>
 
-      <LocaleToggle />
+      {/* Log feed sits below the bell, and only exists while streaming is on —
+          which is togglable from Settings alone (`LogsSection`); this entry
+          reads, it never starts or stops. Both are links to their page now, not
+          panels, so neither needs a positioned anchor. */}
+      {hasLogStream && <LogFeedButton active={logsActive} onPress={goTo('/logs', logsActive)} />}
+
+      {hasNotifications && (
+        <NotificationBell
+          active={notificationsActive}
+          onPress={goTo('/notifications', notificationsActive)}
+        />
+      )}
+
+      {/* No language toggle here: picking a language is a setting, and it now
+          lives in Settings beside the other preferences. */}
       <ThemeToggle />
 
       <Pressable
@@ -108,6 +143,9 @@ const styles = StyleSheet.create({
     width: 84,
     alignItems: 'center',
     gap: 4,
+    // Kept above the content column: the devices sheet and its scrim are
+    // siblings, and the rail must stay reachable while they animate.
+    zIndex: 40,
   },
   fab: {
     width: 48,
