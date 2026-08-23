@@ -126,9 +126,16 @@ const SettingsScreen = () => {
       {/* Camera settings are device-specific, so they sit above the app
           preferences below — and below Logs, because they are a thing you set
           once for where the device lives rather than something you reach for
-          each session. Paired-only: the panel reads from the device, and there
-          is nothing to read from one that has never been connected. */}
-      {device?.paired ? (
+          each session.
+          
+          REACHABLE-only, not paired-only. The panel reads from the device, so
+          it needs a live link — but EITHER link will do: the settings have
+          full parity over BLE (GET_CAM/SET_CAM:) and HTTP (GET/PUT /camera).
+          `paired` is BLE-pairing state and `connectionModeWifiUpdate` sets it
+          false on every Wi-Fi bring-up, so gating on it hid this panel exactly
+          when HTTP became available. Logs above genuinely IS BLE-only and
+          keeps `paired`. */}
+      {showConnection && device ? (
         <>
           <SectionLabel>{translate('settings.camera')}</SectionLabel>
           <CameraSection device={device} />

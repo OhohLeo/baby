@@ -53,8 +53,18 @@ export function useCameraSettings(device: Device | null): UseCameraSettings {
   // re-render, and it must survive the render the notify triggers.
   const pendingBle = useRef<((report: CameraSettingsReport | null) => void) | null>(null);
 
+  // Transport by connection MODE, then confirmed against the link actually
+  // being up — the same belt-and-braces PhotosScreen:77-86 uses for capture, so
+  // the panel and the shutter agree on what "on Wi-Fi" means.
+  //
+  // Mode alone is not enough: `adoptedAsWifiUpdate` can leave a device in
+  // `wifi_network` with no `ip` (the /status `ip` field is optional), and a
+  // switch in flight has the mode moved before the link is up. Both would send
+  // a read down the HTTP branch with nothing to talk to.
   const overWifi = device !== null && isWifiMode(connectionModeOf(device));
   const baseUrl = device?.ip != null ? `http://${device.ip}` : null;
+  const wifiUp = overWifi && baseUrl !== null && device?.wifiState === 'connected';
+  const bleUp = !overWifi && device?.btState === 'connected';
 
   // One subscription for the whole panel: `CAM:` arrives on the shared Status
   // characteristic, and it is the reply to both GET_CAM and an accepted
@@ -78,7 +88,7 @@ export function useCameraSettings(device: Device | null): UseCameraSettings {
     setStatus('loading');
     try {
       if (overWifi) {
-        if (baseUrl === null) {
+        if (!wifiUp || baseUrl === null) {
           setStatus('unreachable');
           return;
         }
@@ -92,12 +102,16 @@ export function useCameraSettings(device: Device | null): UseCameraSettings {
         return;
       }
       // BLE: the reply lands on the subscription above.
+      if (!bleUp) {
+        setStatus('unreachable');
+        return;
+      }
       await queryCameraSettings(device.id);
       setStatus('idle');
     } catch {
       setStatus('unreachable');
     }
-  }, [device, overWifi, baseUrl, setSettings]);
+  }, [device, overWifi, wifiUp, bleUp, baseUrl, setSettings]);
 
   const update = useCallback(
     async <K extends keyof CameraSettings>(key: K, value: CameraSettings[K]) => {
@@ -105,7 +119,7 @@ export function useCameraSettings(device: Device | null): UseCameraSettings {
       setStatus('saving');
       try {
         if (overWifi) {
-          if (baseUrl === null) {
+          if (!wifiUp || baseUrl === null) {
             setStatus('unreachable');
             return;
           }
@@ -124,6 +138,10 @@ export function useCameraSettings(device: Device | null): UseCameraSettings {
           return;
         }
 
+        if (!bleUp) {
+          setStatus('unreachable');
+          return;
+        }
         // BLE: a rejected write is answered with silence, so waiting for the
         // `CAM:` notify to NOT arrive is the only way to detect it.
         const reply = new Promise<CameraSettingsReport | null>((resolve) => {
@@ -141,7 +159,7 @@ export function useCameraSettings(device: Device | null): UseCameraSettings {
         setStatus('unreachable');
       }
     },
-    [device, overWifi, baseUrl, setSettings],
+    [device, overWifi, wifiUp, bleUp, baseUrl, setSettings],
   );
 
   return { settings: cached, status, update, refresh };

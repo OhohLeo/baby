@@ -2,6 +2,7 @@ import { test, expect, Page } from '@playwright/test';
 import {
   addBleDeviceAndOpenSettings,
   installProvisioningBluetoothStub,
+  joinHomeNetwork,
 } from './helpers/provisioning-stub';
 
 /**
@@ -37,6 +38,13 @@ const segment = (page: Page, control: string, option: string) =>
 
 const selectedSegment = (page: Page, control: string, option: string) =>
   page.getByLabel(`${control}: ${option}, selected`, { exact: true });
+
+/** Drive a device onto the household network, as capture.spec.ts does. */
+async function onWifi(page: Page) {
+  await addBleDeviceAndOpenSettings(page);
+  await joinHomeNetwork(page);
+  await expect(page.getByLabel('Wi-Fi Connected').first()).toBeVisible({ timeout: 30000 });
+}
 
 test.describe('Settings camera controls (web)', () => {
   test('reads the device settings and renders all four controls', async ({ page }) => {
@@ -89,5 +97,60 @@ test.describe('Settings camera controls (web)', () => {
       await expect(segment(page, 'Brighter / darker', label)).toBeVisible();
     }
     await expect(selectedSegment(page, 'Brighter / darker', '0')).toBeVisible();
+  });
+});
+
+/**
+ * The settings have FULL PARITY over both transports — GET_CAM/SET_CAM: on BLE,
+ * GET/PUT /camera on HTTP — so the panel must work on either.
+ *
+ * This block exists because it did not. The panel was gated on `device.paired`,
+ * which is BLE-pairing state that `connectionModeWifiUpdate` sets false on every
+ * Wi-Fi bring-up, so the section vanished exactly when HTTP became reachable.
+ * Every test above runs on Bluetooth and all of them passed throughout.
+ *
+ * The presence assertions are the cheap ones that would have failed loudly;
+ * keep them even though the round-trip below subsumes them, because a panel
+ * that renders but cannot talk and a panel that never renders are different
+ * bugs and should fail differently.
+ */
+test.describe('Settings camera controls per transport', () => {
+  test('the panel is present over Bluetooth', async ({ page }) => {
+    await installStub(page);
+    await addBleDeviceAndOpenSettings(page);
+    await expect(page.getByLabel('Bluetooth Connected').first()).toBeVisible({ timeout: 30000 });
+
+    await expect(page.getByText('Camera', { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('Indoor light', { exact: true })).toBeVisible();
+  });
+
+  test('the panel is present over Wi-Fi', async ({ page }) => {
+    await installStub(page);
+    await onWifi(page);
+
+    await expect(page.getByText('Camera', { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('Indoor light', { exact: true })).toBeVisible();
+    await expect(page.getByText('Brighter / darker', { exact: true })).toBeVisible();
+    await expect(page.getByText('Low light', { exact: true })).toBeVisible();
+    await expect(page.getByText('Orientation', { exact: true })).toBeVisible();
+  });
+
+  test('a change round-trips over HTTP, not BLE', async ({ page }) => {
+    await installStub(page);
+    await onWifi(page);
+
+    // Read came from GET /camera: the stub serves the same camera store to both
+    // surfaces, and on Wi-Fi the BLE arm is not even subscribed.
+    await expect(selectedSegment(page, 'Indoor light', '50 Hz')).toBeVisible({ timeout: 10000 });
+
+    await segment(page, 'Indoor light', '60 Hz').click();
+    await expect(selectedSegment(page, 'Indoor light', '60 Hz')).toBeVisible({ timeout: 10000 });
+
+    // Re-entering re-reads from the device over HTTP, so this proves PUT /camera
+    // actually changed what GET /camera returns rather than the UI holding an
+    // optimistic value.
+    await page.getByLabel('Photos', { exact: true }).click();
+    await page.getByLabel('Settings').click();
+    await expect(selectedSegment(page, 'Indoor light', '60 Hz')).toBeVisible({ timeout: 10000 });
   });
 });

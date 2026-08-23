@@ -54,9 +54,23 @@ between Logs (`:118-123`) and Language (`:128-129`). The file's own comment at
 preferences below. Camera settings are device-specific, so they sit above the
 divide.
 
-Gated on a selected, reachable device — same predicate the Logs section uses.
-Reuse `connectionModeOf` / `isWifiMode` / `isDeviceReachable` from
-`ui/src/utils/device-helpers.ts:23,55,68`; do not re-derive reachability.
+Gated on a selected, **reachable** device: `showConnection` in
+`SettingsScreen.tsx`, i.e. `isDeviceReachable` — the same predicate the
+**Connection details** section uses, NOT the one Logs uses.
+
+⚠️ An earlier draft of this line said "same predicate the Logs section uses",
+which is wrong and was implemented literally. Logs is gated on `device.paired`,
+and that is correct *for Logs* because log streaming is a BLE characteristic.
+`paired` is BLE-pairing state, and `connectionModeWifiUpdate`
+(`ui/src/utils/wifi-provisioning.ts:82-89`) sets it **false** on every Wi-Fi
+bring-up under the exclusivity invariant — so gating the camera panel on it hid
+the panel exactly when HTTP became reachable, which is the one thing §1 says
+must not happen. Reuse `connectionModeOf` / `isWifiMode` / `isDeviceReachable`
+from `ui/src/utils/device-helpers.ts:23,55,68`; do not re-derive reachability.
+
+The settings have full parity over both transports, so ANY live link qualifies —
+`isDeviceReachable` is `btState === 'connected' || (ip != null && wifiState ===
+'connected')`, which also guarantees the `ip` the HTTP branch needs.
 
 ### 4.2 Controls
 
