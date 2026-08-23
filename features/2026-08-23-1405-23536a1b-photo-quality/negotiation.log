@@ -1,0 +1,6 @@
+# Negotiation Log — 2026-08-23-1405-23536a1b-photo-quality
+# Append-only. One line per action. Never edit or delete prior lines.
+# Created and used ONLY during the implementation phase.
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = esp32 | ui | main | hitl
+#   action = issue | resolved | implemented | tested | e2e_tested | resumed
