@@ -49,6 +49,50 @@ const en = {
     selectedDevice: 'Selected device',
     noDeviceSelected: 'No device selected',
     openDevicesHint: 'Open Devices from the sidebar to add or select equipment.',
+    // --- Camera ---------------------------------------------------------
+    //
+    // Every string here names the RESULT, never the camera. The device maps
+    // each setting to whatever registers the fitted sensor needs, and those
+    // differ per sensor for the same user-visible control — so naming the
+    // mechanism would be both meaningless to the reader and wrong on one of
+    // the sensors.
+    camera: 'Camera',
+    // "Indoor light", not "flicker filter" or "banding". Mains electricity
+    // flickers at a rate that differs by country and that flicker is what puts
+    // bands across an indoor photo; the person knows which country they are in
+    // and the device cannot work it out.
+    cameraLightFrequency: 'Indoor light',
+    cameraLightFrequency_hz50: '50 Hz',
+    cameraLightFrequency_hz60: '60 Hz',
+    cameraLightFrequency_auto: 'Detect',
+    // A nudge either side of what the camera chose, for someone who
+    // consistently wants photos lighter or darker. Not an exposure control:
+    // the camera keeps deciding, this just leans on it.
+    cameraExposureBias: 'Brighter / darker',
+    // "Low light", not "gain" or "night mode" — on one sensor it IS night mode
+    // and on the other it is a gain ceiling, and the user should not have to
+    // know which is fitted.
+    cameraLowLight: 'Low light',
+    cameraLowLight_on: 'On',
+    cameraLowLight_off: 'Off',
+    cameraLowLight_auto: 'Auto',
+    cameraOrientation: 'Orientation',
+    cameraOrientation_normal: 'Normal',
+    cameraOrientation_flip: 'Flip',
+    cameraOrientation_mirror: 'Mirror',
+    cameraOrientation_rotate180: '180°',
+    // Announced by a screen reader for the segment currently in force.
+    // Paper renders plain role="button" on web with no aria-checked, so
+    // without this a screen reader reads four equal options and never says
+    // which one is active — the one fact the control exists to convey.
+    cameraOptionSelected: '{{control}}: {{option}}, selected',
+    cameraSensor: 'Sensor',
+    cameraResolution: 'Resolution',
+    // The device refused the value and changed NOTHING, so the controls still
+    // show what is really in force — there is no stuck state to undo, which is
+    // why this says "unchanged" rather than asking the user to retry.
+    cameraRejected: 'The camera would not accept that setting. Nothing was changed.',
+    cameraUnreachable: 'Could not reach the camera. Its settings are unchanged.',
     appVersion: 'App version',
     // Language moved out of the nav rail: picking a language is a preference,
     // not a destination, and a rail icon that silently cycled locales gave no
@@ -301,6 +345,26 @@ export type TranslationDictionary = {
     selectedDevice: string;
     noDeviceSelected: string;
     openDevicesHint: string;
+    camera: string;
+    cameraLightFrequency: string;
+    cameraLightFrequency_hz50: string;
+    cameraLightFrequency_hz60: string;
+    cameraLightFrequency_auto: string;
+    cameraExposureBias: string;
+    cameraLowLight: string;
+    cameraLowLight_on: string;
+    cameraLowLight_off: string;
+    cameraLowLight_auto: string;
+    cameraOrientation: string;
+    cameraOrientation_normal: string;
+    cameraOrientation_flip: string;
+    cameraOrientation_mirror: string;
+    cameraOrientation_rotate180: string;
+    cameraOptionSelected: string;
+    cameraSensor: string;
+    cameraResolution: string;
+    cameraRejected: string;
+    cameraUnreachable: string;
     appVersion: string;
     language: string;
     languageEnglish: string;

@@ -75,6 +75,25 @@ void setup() {
     LOG_INFO(TAG_SYS, "Arduino loopTask on core %d (WiFi/BLE affinity)",
              static_cast<int>(xPortGetCoreID()));
 
+    // Camera comes up HERE, as early as the logger allows, and deliberately not
+    // next to the self-test verdict that consumes `camOk` further down.
+    //
+    // The sensor's exposure/white-balance loops need frames to converge
+    // (cfg::CAMERA_WARMUP_BUDGET_MS). Initialising here means they converge
+    // while the rest of setup() runs — bootConfig's SD read, USB MSC, the
+    // Core-1 task, the BLE stack, advertising — so a shutter press that arrives
+    // afterwards pays nothing for it. Initialising next to the verdict, as this
+    // used to, left the budget entirely on the capture path.
+    //
+    // The VERDICT stays where it was: it must land after
+    // onBleAdvertisingStart() so the RGB state machine is not driven backwards,
+    // and the halt-on-failure below is owned by main.cpp (feature.md §4.6).
+#if defined(RGB_LED_FORCE_SELFTEST_FAIL)
+    const bool camOk = false;  // test seam: force self-test failure (§4.5.2 / §6)
+#else
+    const bool camOk = camera::init();
+#endif
+
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
     // Diagnostic boot override (lib/BootConfig): /config.json on the SD card,
     // read exactly here — single-threaded, the SD lock exists, and neither
@@ -154,11 +173,6 @@ void setup() {
     // to choose between. This supersedes smart-wifi-provisioning's boot
     // rejoin/scan rules.
 
-#if defined(RGB_LED_FORCE_SELFTEST_FAIL)
-    const bool camOk = false;  // test seam: force self-test failure (§4.5.2 / §6)
-#else
-    const bool camOk = camera::init();
-#endif
     if (camOk) {
         LOG_INFO(TAG_RGB, "rgb: self-test verdict (ok=%d)", 1);
         LOG_INFO(TAG_SYS, "Camera profile: %s", camera::profileName());

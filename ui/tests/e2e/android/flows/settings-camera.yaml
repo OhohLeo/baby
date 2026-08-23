@@ -1,0 +1,39 @@
+# Camera settings are a Settings SECTION, mounted only for a paired device.
+#
+# What this flow can assert on a stateless bench is the absence: with no paired
+# device the section must not mount, because it reads from the device and there
+# is nothing to read from one that has never been connected. Mounting it anyway
+# would fire a GET_CAM at a link that is not there.
+#
+# That absence is the same shape as the retired Boot Wi-Fi policy assertion in
+# settings-wifi-provisioning.yaml, and holds both for a fresh install and for a
+# remembered device that is not currently paired.
+#
+# The positive path — the four controls, the accepted write, and the SILENT
+# rejection that the app has to detect by timeout — needs staged device state,
+# so it lives in the Playwright suite (settings-camera.spec.ts) where the stub
+# can accept and refuse on demand.
+#
+# Selectors match the accessibilityLabel (Android contentDescription) — there
+# are no testIDs in the app, so Maestro's `id:` would not match.
+appId: com.anonymous.ui
+---
+- launchApp
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 15000
+- tapOn: 'Settings'
+- extendedWaitUntil:
+    visible: 'Selected device'
+    timeout: 15000
+
+# The app preferences below the device sections are always present, so reaching
+# them proves the screen rendered rather than that it merely did not crash.
+- assertVisible: 'Language'
+- assertVisible: 'App version'
+
+# No paired device ⇒ no camera section, and none of its controls.
+- assertNotVisible: 'Indoor light'
+- assertNotVisible: 'Brighter / darker'
+- assertNotVisible: 'Low light'
+- assertNotVisible: 'Orientation'

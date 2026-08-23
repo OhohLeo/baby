@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <array>
 
+#include "CameraHandler.h"
+#include "CameraSettingsCodec.h"
 #include "Config.h"
 #include "DeepSleep.h"
 #include "Logger.h"
@@ -581,6 +583,95 @@ void handlePostCapture() {
 // free the stack that owns this very connection. The app needs the 200 to tell
 // "accepted" from "the device fell over", and the socket closing right after is
 // the expected teardown, not a fault.
+// Serialise the settings in force. Shared by GET and by a successful PUT: the
+// contract says a write echoes what is NOW in force, because the device may
+// clamp a value whose wire range is wider than the fitted sensor supports.
+void sendCameraSettings() {
+    const camera::Settings s = camera::settings();
+    const char* freq = cameraCodec::lightFrequency(s.lightFrequency);
+    const char* low = cameraCodec::lowLight(s.lowLight);
+    const char* orient = cameraCodec::orientation(s.orientation);
+    if (freq == nullptr || low == nullptr || orient == nullptr) {
+        sendError(503, "CAMERA_UNAVAILABLE");
+        return;
+    }
+
+    JsonDocument out;
+    out["light_frequency"] = freq;
+    out["exposure_bias"] = s.exposureBias;
+    out["low_light"] = low;
+    out["orientation"] = orient;
+    out["sensor"] = camera::profileName();
+    char res[16];
+    snprintf(res, sizeof(res), "%ux%u", static_cast<unsigned>(camera::frameWidth()),
+             static_cast<unsigned>(camera::frameHeight()));
+    out["resolution"] = res;
+    out["jpeg_quality"] = camera::jpegQuality();
+
+    String response;
+    serializeJson(out, response);
+    pServer->send(200, "application/json", response);
+}
+
+// GET /camera — the settings now in force, plus read-only facts for display.
+void handleGetCamera() {
+    noteActivity();
+    sendCameraSettings();
+}
+
+// PUT /camera — apply a partial update.
+//
+// Reads the CURRENT settings and overlays only the fields present in the body,
+// which is what makes omitted fields "leave unchanged" without the client
+// having to read-modify-write. Validation is all-or-nothing: the overlay is
+// built on a copy, so a bad field in a multi-field body leaves the device
+// exactly as it was.
+void handlePutCamera() {
+    noteActivity();
+
+    JsonDocument body;
+    if (deserializeJson(body, pServer->arg("plain")) != DeserializationError::Ok) {
+        sendError(400, "INVALID_JSON");
+        return;
+    }
+    if (!body.is<JsonObject>()) {
+        sendError(400, "INVALID_JSON");
+        return;
+    }
+
+    camera::Settings next = camera::settings();
+    for (JsonPair kv : body.as<JsonObject>()) {
+        const char* key = kv.key().c_str();
+        // exposure_bias is the one numeric field; render it back to a token so
+        // the whole body goes through the same strict parser the BLE path uses
+        // and the two cannot diverge on what they accept.
+        char token[16];
+        if (kv.value().is<int>()) {
+            snprintf(token, sizeof(token), "%d", kv.value().as<int>());
+        } else if (kv.value().is<const char*>()) {
+            const char* v = kv.value().as<const char*>();
+            if (v == nullptr || strlen(v) >= sizeof(token)) {
+                sendError(400, "INVALID_VALUE");
+                return;
+            }
+            snprintf(token, sizeof(token), "%s", v);
+        } else {
+            sendError(400, "INVALID_VALUE");
+            return;
+        }
+        if (!cameraCodec::applyKeyValue(next, key, token)) {
+            sendError(400, "INVALID_VALUE");
+            return;
+        }
+    }
+
+    if (!camera::applySettings(next)) {
+        sendError(400, "INVALID_VALUE");
+        return;
+    }
+    sendCameraSettings();
+}
+
 void handlePostSleep() {
     noteActivity();
     if (s_sleepHandler == nullptr) {
@@ -634,6 +725,8 @@ void start() {
     pServer->on("/upload", HTTP_POST, []() {}, handleUpload);
     pServer->on("/bluetooth", HTTP_POST, handlePostBluetooth);
     pServer->on("/capture", HTTP_POST, handlePostCapture);
+    pServer->on("/camera", HTTP_GET, handleGetCamera);
+    pServer->on("/camera", HTTP_PUT, handlePutCamera);
     pServer->on("/sleep", HTTP_POST, handlePostSleep);
     pServer->on(UriBraces("/photos/{}"), HTTP_GET, handleGetPhoto);
     // Contract-free RAM-source throughput diagnostic — see handleGetPerftest.

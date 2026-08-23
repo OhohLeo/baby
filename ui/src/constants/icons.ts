@@ -53,6 +53,7 @@ export const ICON_MAP: Record<string, string> = {
   signal: 'signal',
   sleep: 'sleep',
   photo_camera: 'camera',
+  aspect_ratio: 'image-size-select-large',
   // The phone end of the hotspot connection-mode icon: the camera joins the
   // network THIS phone hosts, so the destination glyph is a handset, not a
   // Wi-Fi arc (which now belongs solely to the household-network mode).

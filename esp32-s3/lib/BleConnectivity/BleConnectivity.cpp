@@ -538,6 +538,8 @@ void notifyTransport(const String& kind) {
     notifyStatus(String(cfg::BLE_PAYLOAD_TRANSPORT) + ":" + kind);
 }
 
+void notifyCameraSettings(const String& csv) { notifyStatus("CAM:" + csv); }
+
 void notifySwitching(const String& kind) {
     notifyStatus(String(cfg::BLE_PAYLOAD_SWITCHING) + ":" + kind);
 }

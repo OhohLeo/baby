@@ -9,6 +9,7 @@ import M3Card from '@/components/M3Card';
 import InfoRow from '@/components/InfoRow';
 import PermissionBanner from '@/components/PermissionBanner';
 import LogsSection from '@/components/LogsSection';
+import CameraSection from '@/components/CameraSection';
 import LanguageSection from '@/components/LanguageSection';
 import ConnectionModePicker from '@/components/ConnectionModePicker';
 import ConnectionModal from '@/components/ConnectionModal';
@@ -119,6 +120,25 @@ const SettingsScreen = () => {
         <>
           <SectionLabel>{translate('logs.sectionTitle')}</SectionLabel>
           <LogsSection device={device} />
+        </>
+      ) : null}
+
+      {/* Camera settings are device-specific, so they sit above the app
+          preferences below — and below Logs, because they are a thing you set
+          once for where the device lives rather than something you reach for
+          each session.
+          
+          REACHABLE-only, not paired-only. The panel reads from the device, so
+          it needs a live link — but EITHER link will do: the settings have
+          full parity over BLE (GET_CAM/SET_CAM:) and HTTP (GET/PUT /camera).
+          `paired` is BLE-pairing state and `connectionModeWifiUpdate` sets it
+          false on every Wi-Fi bring-up, so gating on it hid this panel exactly
+          when HTTP became available. Logs above genuinely IS BLE-only and
+          keeps `paired`. */}
+      {showConnection && device ? (
+        <>
+          <SectionLabel>{translate('settings.camera')}</SectionLabel>
+          <CameraSection device={device} />
         </>
       ) : null}
 
