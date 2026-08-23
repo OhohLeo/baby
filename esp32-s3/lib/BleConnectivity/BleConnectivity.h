@@ -47,6 +47,11 @@ void notifySwitching(const String& kind);
 // feature.md §2.3 step 5 / §2.3.1.
 void notifySwitchFailed(const String& kind);
 // PHOTO:<id> — unpadded decimal identifier after a durable capture.
+// CAM:<csv> — the camera settings now in force. Emitted in reply to GET_CAM,
+// and to a SET_CAM: that was ACCEPTED. A rejected SET_CAM: emits nothing, so
+// the absence of this notify is the rejection signal (gatt-profile.yaml).
+void notifyCameraSettings(const String& csv);
+
 void notifyPhoto(uint32_t id);
 // PHOTO_FAILED — capture attempt failed; no identifier exists.
 void notifyPhotoFailed();

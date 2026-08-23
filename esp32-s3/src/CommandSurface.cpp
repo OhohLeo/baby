@@ -2,6 +2,8 @@
 
 #include "BleCommandParser.h"
 #include "BleConnectivity.h"
+#include "CameraHandler.h"
+#include "CameraSettingsCodec.h"
 #include "CaptureService.h"
 #include "Config.h"
 #include "Logger.h"
@@ -12,6 +14,25 @@
 #include "WifiManager.h"
 
 namespace commands {
+
+namespace {
+
+// Render and notify the settings in force. Used by GET_CAM and by an accepted
+// SET_CAM: — both answer with the same full payload, because the device may
+// clamp a value whose wire range is wider than the fitted sensor supports and
+// the app must never have to guess what actually took.
+void notifyCameraSettings() {
+    char csv[cameraCodec::CSV_BUF_SIZE];
+    if (cameraCodec::formatCsv(camera::settings(), csv, sizeof(csv)) == 0) {
+        // formatCsv returns 0 rather than emitting a truncated token: half a
+        // csv would parse as a settings change on the app side.
+        LOG_ERROR(TAG_CAM, "camera settings csv would not fit — no CAM: notify");
+        return;
+    }
+    bleConnectivity::notifyCameraSettings(String(csv));
+}
+
+}  // namespace
 
 // Any Command write proves the app is still there, so it defers the idle
 // timeout. Registered as bleConnectivity's ActivityCallback, which onWrite
@@ -132,6 +153,31 @@ void handleBleCommand(const String& command) {
                 capture::queue();
             }
             break;
+
+        case bleCommandParser::CommandType::GET_CAM:
+            notifyCameraSettings();
+            break;
+
+        case bleCommandParser::CommandType::SET_CAM: {
+            // Overlay onto a COPY: a rejected value must leave the device
+            // exactly as it was, and camera::applySettings() re-validates
+            // anyway. Rejection is silent by contract — no CAM: notify — so
+            // the app learns of it by the reply never arriving, and confirms
+            // with GET_CAM.
+            camera::Settings next = camera::settings();
+            if (!cameraCodec::applyKeyValue(next, cmd.ssid.c_str(), cmd.value.c_str())) {
+                LOG_WARNING(TAG_CAM, "SET_CAM rejected — unknown key or value: %s=%s",
+                            cmd.ssid.c_str(), cmd.value.c_str());
+                break;
+            }
+            if (!camera::applySettings(next)) {
+                LOG_WARNING(TAG_CAM, "SET_CAM rejected — settings not applied");
+                break;
+            }
+            LOG_INFO(TAG_CAM, "SET_CAM %s=%s applied", cmd.ssid.c_str(), cmd.value.c_str());
+            notifyCameraSettings();
+            break;
+        }
 
         case bleCommandParser::CommandType::TRANSFER_COMPLETE:
             LOG_INFO(TAG_BLE, "TRANSFER_COMPLETE command, requesting radio shutdown");

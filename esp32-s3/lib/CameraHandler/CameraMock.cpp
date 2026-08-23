@@ -1,4 +1,5 @@
 #include "CameraHandler.h"
+#include "Config.h"
 #include "Logger.h"
 
 // A REAL 64x48 baseline (SOF0, 4:2:0) JPEG, not a 1x1 placeholder.
@@ -56,5 +57,46 @@ auto release() -> void {}
 
 // cppcheck-suppress unusedFunction
 auto profileName() -> const char* { return "SIMULATED"; }
+
+// Settings are accepted and remembered but drive nothing: there is no sensor
+// here, so there are no registers to write and no 3A loops to converge. The
+// mock exists so the wokwi env exercises the SURFACE — validation, rejection,
+// and the round trip through HTTP/BLE — while the timing-sensitive sim
+// witnesses stay free of the warm-up that only CameraReal has.
+camera::Settings mock_settings = {
+    camera::LightFrequency::Hz50,
+    0,
+    camera::LowLight::Auto,
+    camera::Orientation::Normal,
+};
+
+// cppcheck-suppress unusedFunction
+auto frameWidth() -> uint16_t { return 64; }  // matches MOCK_JPEG's SOF0
+
+// cppcheck-suppress unusedFunction
+auto frameHeight() -> uint16_t { return 48; }
+
+// cppcheck-suppress unusedFunction
+auto jpegQuality() -> uint8_t { return 10; }
+
+// cppcheck-suppress unusedFunction
+auto settings() -> camera::Settings { return mock_settings; }
+
+// cppcheck-suppress unusedFunction
+auto applySettings(const camera::Settings& next) -> bool {
+    // Same validation as the real backend, deliberately duplicated rather than
+    // shared: it is the CONTRACT being tested in the sim, and a mock that
+    // accepted anything would let a rejection regression through.
+    if (next.exposureBias < cfg::CAMERA_EXPOSURE_BIAS_MIN ||
+        next.exposureBias > cfg::CAMERA_EXPOSURE_BIAS_MAX) {
+        return false;
+    }
+    if (static_cast<uint8_t>(next.lightFrequency) > 2 || static_cast<uint8_t>(next.lowLight) > 2 ||
+        static_cast<uint8_t>(next.orientation) > 3) {
+        return false;
+    }
+    mock_settings = next;
+    return true;
+}
 
 }  // namespace camera_mock

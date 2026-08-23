@@ -1,6 +1,7 @@
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
 
 #include <Arduino.h>  // millis() — the warm-up budget is wall-clock
+#include <Preferences.h>
 
 #include "CameraHandler.h"
 #include "Config.h"
@@ -88,6 +89,13 @@ constexpr int OV_FAMILY_HZ_CTRL01 = 0x3C01;
 constexpr int OV_FAMILY_HZ_CTRL01_MANUAL = 0x80;
 constexpr int OV_FAMILY_HZ_CTRL00 = 0x3C00;
 constexpr int OV_FAMILY_HZ_CTRL00_50HZ = 0x04;
+
+camera::Settings current_settings = {
+    static_cast<camera::LightFrequency>(CAMERA_LIGHT_FREQ_DEFAULT),
+    0,
+    camera::LowLight::Auto,
+    camera::Orientation::Normal,
+};
 
 auto lightFrequencyName(camera::LightFrequency f) -> const char* {
     switch (f) {
@@ -220,6 +228,70 @@ auto armWarmup() -> void { warm_until_ms = millis() + cfg::CAMERA_WARMUP_BUDGET_
 // drain loop into waiting another full period.
 auto warmupPending() -> bool { return static_cast<int32_t>(warm_until_ms - millis()) > 0; }
 
+// Apply the exposure nudge. Biases the sensor's own auto-exposure toward a
+// brighter or darker target; it does NOT switch AE off. (Manual exposure would
+// mean set_exposure_ctrl(0) + set_aec_value, i.e. reimplementing auto-exposure
+// by hand and doing it worse than the sensor in almost every scene — which is
+// why no such knob exists.)
+//
+// Native ranges differ: +/-2 on OV2640, +/-5 on OV3660/OV5640. The wire range
+// is the narrower one, scaled up for the family that can do more.
+auto applyExposureBias(sensor_t* s, int8_t bias) -> void {
+    if (s == nullptr || s->set_ae_level == nullptr) {
+        return;
+    }
+    const int scaled = (s->id.PID == OV2640_PID) ? bias : bias * 2;
+    s->set_ae_level(s, scaled);
+}
+
+// Apply the low-light preference.
+//
+// The clearest example of why these settings are semantic. `set_aec2` is an
+// AEC-algorithm select on OV2640 and NIGHT MODE on OV3660/OV5640 — the driver
+// source comment on the latter literally reads "night mode enable". A UI
+// slider wired straight to aec2 would be lying to the user on one of the two
+// families, so the mapping lives here.
+auto applyLowLight(sensor_t* s, bool enable) -> void {
+    if (s == nullptr) {
+        return;
+    }
+    switch (s->id.PID) {
+        case OV2640_PID:
+            // More headroom for the AGC in a dim room, at the cost of noise.
+            // Correct enum semantics on this sensor (COM9[7:5]).
+            if (s->set_gainceiling != nullptr) {
+                s->set_gainceiling(s, enable ? OV2640_GAIN_CEILING : GAINCEILING_8X);
+            }
+            if (s->set_aec2 != nullptr) {
+                // The DSP AEC can counteract ae_level on this sensor; turning
+                // it off is what makes the exposure nudge visible in dim light.
+                s->set_aec2(s, enable ? 0 : 1);
+            }
+            break;
+
+        case OV3660_PID:
+        case OV5640_PID:
+            if (s->set_aec2 != nullptr) {
+                s->set_aec2(s, enable ? 1 : 0);  // night mode on THIS family
+            }
+            // Never set_gainceiling here — raw fixed point, not the enum.
+            break;
+
+        default:
+            break;
+    }
+}
+
+auto applyOrientation(sensor_t* s, camera::Orientation o) -> void {
+    if (s == nullptr || s->set_vflip == nullptr || s->set_hmirror == nullptr) {
+        return;
+    }
+    const bool flip = (o == camera::Orientation::Flip || o == camera::Orientation::Rotate180);
+    const bool mirror = (o == camera::Orientation::Mirror || o == camera::Orientation::Rotate180);
+    s->set_vflip(s, flip ? 1 : 0);
+    s->set_hmirror(s, mirror ? 1 : 0);
+}
+
 // --- Scene metering readback -------------------------------------------------
 //
 // The sensor has already done the metering; this reads it back rather than
@@ -325,6 +397,107 @@ auto settled(SceneStats a, SceneStats b) -> bool {
     return (hi - lo) * WARMUP_SETTLE_RECIP <= hi;
 }
 
+// Light level above which `LowLight::Auto` turns low-light on. `light` is
+// exposure * gain read back from the sensor, so it RISES as the scene darkens.
+//
+// NEEDS BENCH CALIBRATION. Reference point: a normally-lit indoor room on a
+// real OV3660 measured light=1455104. This threshold is ~5.5x that, i.e.
+// "meaningfully dimmer than a lit room". Every warm-up logs its light value
+// (`[CAM] warmup ... (light=N)`), so calibrating is a matter of reading the log
+// in the rooms the device actually lives in rather than guessing again.
+constexpr uint32_t LOW_LIGHT_AUTO_THRESHOLD = 8000000;
+
+// Whether the low-light registers are currently applied, so `Auto` only writes
+// on a genuine transition rather than every capture.
+bool low_light_applied = false;
+
+// Range check. Runs on every write from the wire AND on every read back from
+// NVS, so a stored blob that predates a narrowed range cannot resurrect an
+// out-of-range value.
+auto validate(const camera::Settings& c) -> bool {
+    switch (c.lightFrequency) {
+        case camera::LightFrequency::Hz50:
+        case camera::LightFrequency::Hz60:
+        case camera::LightFrequency::Auto:
+            break;
+        default:
+            return false;
+    }
+    switch (c.lowLight) {
+        case camera::LowLight::Off:
+        case camera::LowLight::On:
+        case camera::LowLight::Auto:
+            break;
+        default:
+            return false;
+    }
+    switch (c.orientation) {
+        case camera::Orientation::Normal:
+        case camera::Orientation::Flip:
+        case camera::Orientation::Mirror:
+        case camera::Orientation::Rotate180:
+            break;
+        default:
+            return false;
+    }
+    return c.exposureBias >= cfg::CAMERA_EXPOSURE_BIAS_MIN &&
+           c.exposureBias <= cfg::CAMERA_EXPOSURE_BIAS_MAX;
+}
+
+auto applyAllSettings(sensor_t* s, const camera::Settings& cfg) -> void {
+    applyLightFrequency(s, cfg.lightFrequency);
+    applyExposureBias(s, cfg.exposureBias);
+    applyOrientation(s, cfg.orientation);
+    if (cfg.lowLight != camera::LowLight::Auto) {
+        low_light_applied = (cfg.lowLight == camera::LowLight::On);
+        applyLowLight(s, low_light_applied);
+    }
+    // Auto is resolved during warm-up, once the metering has actually
+    // converged — deciding here would read an unsettled sensor.
+}
+
+auto loadSettings() -> void {
+    Preferences prefs;
+    if (!prefs.begin(cfg::NVS_CAMERA_NAMESPACE, /*readOnly=*/true)) {
+        // No namespace yet: first boot, or a device that has never been
+        // configured. The compiled defaults already improve on the driver's,
+        // so this is not an error.
+        LOG_INFO(TAG_CAM, "[CAM] no stored settings — using defaults");
+        return;
+    }
+    current_settings.lightFrequency = static_cast<camera::LightFrequency>(prefs.getUChar(
+        cfg::NVS_CAMERA_KEY_LIGHTFREQ, static_cast<uint8_t>(current_settings.lightFrequency)));
+    current_settings.exposureBias = static_cast<int8_t>(
+        prefs.getChar(cfg::NVS_CAMERA_KEY_EXPBIAS, current_settings.exposureBias));
+    current_settings.lowLight = static_cast<camera::LowLight>(prefs.getUChar(
+        cfg::NVS_CAMERA_KEY_LOWLIGHT, static_cast<uint8_t>(current_settings.lowLight)));
+    current_settings.orientation = static_cast<camera::Orientation>(prefs.getUChar(
+        cfg::NVS_CAMERA_KEY_ORIENT, static_cast<uint8_t>(current_settings.orientation)));
+    prefs.end();
+
+    // Stored values are validated on the way back in as well as on the way out:
+    // an NVS blob can survive a firmware change that narrowed a range.
+    if (!validate(current_settings)) {
+        LOG_WARNING(TAG_CAM, "[CAM] stored settings out of range — reverting to defaults");
+        current_settings = {static_cast<camera::LightFrequency>(CAMERA_LIGHT_FREQ_DEFAULT), 0,
+                            camera::LowLight::Auto, camera::Orientation::Normal};
+    }
+}
+
+auto saveSettings(const camera::Settings& next) -> bool {
+    Preferences prefs;
+    if (!prefs.begin(cfg::NVS_CAMERA_NAMESPACE, /*readOnly=*/false)) {
+        LOG_ERROR(TAG_CAM, "[CAM] cannot open NVS to persist settings");
+        return false;
+    }
+    prefs.putUChar(cfg::NVS_CAMERA_KEY_LIGHTFREQ, static_cast<uint8_t>(next.lightFrequency));
+    prefs.putChar(cfg::NVS_CAMERA_KEY_EXPBIAS, next.exposureBias);
+    prefs.putUChar(cfg::NVS_CAMERA_KEY_LOWLIGHT, static_cast<uint8_t>(next.lowLight));
+    prefs.putUChar(cfg::NVS_CAMERA_KEY_ORIENT, static_cast<uint8_t>(next.orientation));
+    prefs.end();
+    return true;
+}
+
 // Spend whatever is left of the warm-up budget before the keeper frame.
 //
 // Normally a no-op: init() runs early in setup() and the budget has already
@@ -373,6 +546,25 @@ auto warmUp() -> void {
              converged ? "converged" : "budget spent", static_cast<unsigned long>(drained),
              static_cast<unsigned long>(millis() - started),
              static_cast<unsigned long>(prev.valid ? prev.light : 0));
+
+    // Resolve LowLight::Auto here and nowhere else: this is the one moment the
+    // metering is both converged and about to be used. `light` rises as the
+    // scene darkens.
+    //
+    // Only written on a genuine transition, so a steady room does not rewrite
+    // registers before every capture. When it does flip, the change lands for
+    // the NEXT capture rather than this one — re-draining here would spend a
+    // budget that has usually already gone, and a one-capture lag on an
+    // automatic convenience is a better trade than a slower shutter.
+    if (current_settings.lowLight == camera::LowLight::Auto && prev.valid) {
+        const bool want = prev.light >= LOW_LIGHT_AUTO_THRESHOLD;
+        if (want != low_light_applied) {
+            applyLowLight(s, want);
+            low_light_applied = want;
+            LOG_INFO(TAG_CAM, "[CAM] auto low-light %s (light=%lu)", want ? "on" : "off",
+                     static_cast<unsigned long>(prev.light));
+        }
+    }
 }
 
 }  // namespace
@@ -420,7 +612,10 @@ auto init() -> bool {
 
     sensor_t* sensor = esp_camera_sensor_get();
     applyBaseProfile(sensor);
-    applyLightFrequency(sensor, static_cast<camera::LightFrequency>(CAMERA_LIGHT_FREQ_DEFAULT));
+    // Stored settings override the compiled defaults; applyAllSettings covers
+    // the light frequency, so it is not applied separately here.
+    loadSettings();
+    applyAllSettings(sensor, current_settings);
 
     // Start the clock NOW, not at the shutter. Everything setup() does after
     // this point — bootConfig, USB MSC, the Core-1 task, the BLE stack,
@@ -470,6 +665,40 @@ auto profileName() -> const char* {
 #else
     return "OV2640";
 #endif
+}
+
+auto frameWidth() -> uint16_t { return resolution[PHOTO_FRAMESIZE].width; }
+
+auto frameHeight() -> uint16_t { return resolution[PHOTO_FRAMESIZE].height; }
+
+auto jpegQuality() -> uint8_t { return PHOTO_JPEG_QUALITY; }
+
+auto settings() -> camera::Settings { return current_settings; }
+
+auto applySettings(const camera::Settings& next) -> bool {
+    if (!validate(next)) {
+        LOG_WARNING(TAG_CAM, "[CAM] settings rejected — out of range");
+        return false;  // nothing applied, nothing persisted
+    }
+    sensor_t* s = esp_camera_sensor_get();
+    if (s == nullptr) {
+        LOG_ERROR(TAG_CAM, "[CAM] no sensor handle — settings not applied");
+        return false;
+    }
+    current_settings = next;
+    applyAllSettings(s, current_settings);
+    if (!saveSettings(current_settings)) {
+        // Applied but not persisted. Reported as success because the user's
+        // change IS in force; it just will not survive a power cycle. Logged
+        // loudly rather than failing a request that visibly worked.
+        LOG_WARNING(TAG_CAM, "[CAM] settings applied but NOT persisted");
+    }
+
+    // ISP/AEC/AWB writes only take effect on subsequent frames, so the next
+    // capture has to let the sensor act on them.
+    armWarmup();
+    LOG_INFO(TAG_CAM, "[CAM] settings applied — warmup re-armed");
+    return true;
 }
 
 }  // namespace camera_real

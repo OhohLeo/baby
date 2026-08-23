@@ -57,6 +57,22 @@ ParsedCommand parse(const String& input) {
         } else {
             result.type = CommandType::UNKNOWN;
         }
+    } else if (input == "GET_CAM") {
+        result.type = CommandType::GET_CAM;
+    } else if (input.startsWith("SET_CAM:")) {
+        // gatt-profile.yaml: parse on the FIRST ':' like the other prefixed
+        // opcodes, then split the remainder on the FIRST '='. The handler does
+        // the vocabulary check (cameraCodec::applyKeyValue) and stays silent on
+        // rejection, so the parser only enforces the SHAPE here: both a
+        // non-empty key and a non-empty value are required. `SET_CAM:`,
+        // `SET_CAM:key` and `SET_CAM:=v` are malformed → UNKNOWN.
+        const String remainder = input.substring(8);
+        const int eq = remainder.indexOf('=');
+        if (eq > 0 && eq < static_cast<int>(remainder.length()) - 1) {
+            result.type = CommandType::SET_CAM;
+            result.ssid = remainder.substring(0, eq);
+            result.value = remainder.substring(eq + 1);
+        }
     }
 
     if (result.type == CommandType::UNKNOWN) {

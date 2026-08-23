@@ -107,6 +107,21 @@ constexpr uint32_t CAMERA_WARMUP_BUDGET_MS = CAMERA_WARMUP_BUDGET_MS_OVERRIDE;
 #endif
 constexpr size_t CAMERA_FRAME_BUFFERS = CAMERA_FB_COUNT;
 
+// Camera settings persistence. Its own namespace: "photos" is deliberately
+// isolated to the durable id counter, and mixing a user preference into the
+// namespace that guarantees photo ids are never reused would be a bad trade.
+// NVS keys are capped at 15 characters.
+constexpr char NVS_CAMERA_NAMESPACE[] = "camera";
+constexpr char NVS_CAMERA_KEY_LIGHTFREQ[] = "lightfreq";
+constexpr char NVS_CAMERA_KEY_EXPBIAS[] = "expbias";
+constexpr char NVS_CAMERA_KEY_LOWLIGHT[] = "lowlight";
+constexpr char NVS_CAMERA_KEY_ORIENT[] = "orient";
+
+// Exposure bias range on the wire. Both sensor families are clamped into this;
+// OV2640 is natively +/-2 and OV3660/OV5640 +/-5, so the wider one is scaled.
+constexpr int8_t CAMERA_EXPOSURE_BIAS_MIN = -2;
+constexpr int8_t CAMERA_EXPOSURE_BIAS_MAX = 2;
+
 constexpr size_t FILENAME_BUF_SIZE = 32;
 
 // Directory on the SD card where captured photos are stored. Created on demand
