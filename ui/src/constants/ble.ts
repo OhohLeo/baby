@@ -49,6 +49,22 @@ export const BLE_COMMANDS = {
    * credentials); reaching Wi-Fi is a provisioning run, not a switch.
    */
   SWITCH: (kind: 'ble' | 'wifi') => `SWITCH:${kind}`,
+  /** Bare read opcode — no argument. Answered by one `CAM:<csv>` notify. */
+  GET_CAM: 'GET_CAM',
+  /**
+   * `SET_CAM:<key>=<value>` — change ONE camera setting (gatt-profile.yaml
+   * Command block). The device parses on the FIRST `:` then the FIRST `=`, so
+   * one key per write; changing several settings means several writes, which
+   * is what keeps the payload inside the smallest negotiated MTU without a
+   * continuation protocol.
+   *
+   * Accepted → one `CAM:<csv>` notify carrying the settings now in force.
+   * REJECTED → nothing at all: an unknown key or an out-of-vocabulary value is
+   * silently ignored and the settings are left unchanged. Absence of the notify
+   * IS the rejection signal, so a caller that needs certainty follows up with
+   * `GET_CAM` rather than waiting for an error that never comes.
+   */
+  SET_CAM: (key: string, value: string | number) => `SET_CAM:${key}=${value}`,
 };
 
 export const BLE_PAYLOAD_TOKENS = {
@@ -102,6 +118,16 @@ export const BLE_PAYLOAD_TOKENS = {
   PHOTO: 'PHOTO',
   /** Capture attempt failed; no identifier exists. */
   PHOTO_FAILED: 'PHOTO_FAILED',
+  /**
+   * `CAM:<csv>` — the camera settings now in force, as comma-separated
+   * `key=value` pairs. Emitted in reply to `GET_CAM` and to an ACCEPTED
+   * `SET_CAM:`; a rejected write emits nothing.
+   *
+   * Parsed by `@/utils/camera-settings`. Order is not guaranteed and unknown
+   * keys must be ignored, so the device can add read-only facts (it already
+   * sends `sensor`, `resolution`, `jpeg_quality`) without breaking the app.
+   */
+  CAM: 'CAM',
   /**
    * `SWITCHING:<kind>` — switch request accepted, new link being established
    * (exclusive-energy-modes). Maps to `connectionSwitch: {target, 'switching'}`

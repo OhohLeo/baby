@@ -9,6 +9,7 @@ import M3Card from '@/components/M3Card';
 import InfoRow from '@/components/InfoRow';
 import PermissionBanner from '@/components/PermissionBanner';
 import LogsSection from '@/components/LogsSection';
+import CameraSection from '@/components/CameraSection';
 import LanguageSection from '@/components/LanguageSection';
 import ConnectionModePicker from '@/components/ConnectionModePicker';
 import ConnectionModal from '@/components/ConnectionModal';
@@ -119,6 +120,18 @@ const SettingsScreen = () => {
         <>
           <SectionLabel>{translate('logs.sectionTitle')}</SectionLabel>
           <LogsSection device={device} />
+        </>
+      ) : null}
+
+      {/* Camera settings are device-specific, so they sit above the app
+          preferences below — and below Logs, because they are a thing you set
+          once for where the device lives rather than something you reach for
+          each session. Paired-only: the panel reads from the device, and there
+          is nothing to read from one that has never been connected. */}
+      {device?.paired ? (
+        <>
+          <SectionLabel>{translate('settings.camera')}</SectionLabel>
+          <CameraSection device={device} />
         </>
       ) : null}
 

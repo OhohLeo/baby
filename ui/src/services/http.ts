@@ -1,4 +1,9 @@
 import { DeviceStatus, UploadResult } from '@/types/device';
+import {
+  type CameraSettings,
+  type CameraSettingsReport,
+  parseCameraSettingsObject,
+} from '@/utils/camera-settings';
 import { z } from 'zod';
 import { fetchWithTimeout, withHttpRetries, type HttpRequestOptions } from '@/services/http-retry';
 
@@ -86,6 +91,15 @@ export type CaptureOutcome =
 // `expo/virtual/env` (which Jest cannot parse).
 const API_BASE = process.env['EXPO_PUBLIC_API_URL'] ?? 'http://baby.local';
 
+/**
+ * The documented answers to `PUT /camera`. `rejected` is a 400: the value was
+ * not allowed and the device changed nothing.
+ */
+export type CameraSettingsOutcome =
+  | { kind: 'applied'; settings: CameraSettingsReport }
+  | { kind: 'rejected' }
+  | { kind: 'unavailable' };
+
 export async function fetchStatus(
   baseUrl: string = API_BASE,
   options?: HttpRequestOptions,
@@ -150,6 +164,72 @@ export async function postCapture(
     const data = await response.json();
     const { id } = CaptureSuccessSchema.parse(data);
     return { kind: 'captured', id };
+  }, options);
+}
+
+/**
+ * `GET /camera` — the camera settings in force, plus read-only facts about the
+ * fitted sensor.
+ *
+ * Returns `null` rather than throwing when the device answers something the
+ * contract does not describe, or a body that fails validation: a settings panel
+ * that cannot read is a panel that shows nothing, not a crash. Genuine
+ * transport failures still throw, so `withHttpRetries` can retry them.
+ */
+export async function fetchCameraSettings(
+  baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
+): Promise<CameraSettingsReport | null> {
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(`${baseUrl}/camera`, { method: 'GET' }, timeoutMs);
+    if (response.status === 503) {
+      return null; // camera unavailable — a real, current answer
+    }
+    if (!response.ok) {
+      throw new Error(`Unexpected GET /camera response: ${response.status}`);
+    }
+    return parseCameraSettingsObject(await response.json());
+  }, options);
+}
+
+/**
+ * `PUT /camera` — apply a partial update; omitted fields are left unchanged.
+ *
+ * 400 is a documented answer meaning "that value is not allowed, and NOTHING
+ * was changed", so it is RETURNED as `{kind: 'rejected'}` rather than thrown —
+ * `withHttpRetries` only retries thrown errors, and re-sending a value the
+ * device has already refused would just fail three more times.
+ *
+ * On success the device echoes the settings NOW in force, which may differ from
+ * what was sent if it clamped a value the fitted sensor cannot reach. Callers
+ * must render the echo, not their own optimistic copy.
+ */
+export async function putCameraSettings(
+  patch: Partial<CameraSettings>,
+  baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
+): Promise<CameraSettingsOutcome> {
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(
+      `${baseUrl}/camera`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+      timeoutMs,
+    );
+    if (response.status === 400) {
+      return { kind: 'rejected' };
+    }
+    if (response.status === 503) {
+      return { kind: 'unavailable' };
+    }
+    if (!response.ok) {
+      throw new Error(`Unexpected PUT /camera response: ${response.status}`);
+    }
+    const settings = parseCameraSettingsObject(await response.json());
+    return settings === null ? { kind: 'unavailable' } : { kind: 'applied', settings };
   }, options);
 }
 

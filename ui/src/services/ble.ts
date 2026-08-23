@@ -310,8 +310,37 @@ export function subscribeStatusTokens(
       payload.startsWith(`${BLE_PAYLOAD_TOKENS.PHOTO}:`)
     ) {
       onToken(payload);
+      return;
+    }
+    // Camera settings — the reply to GET_CAM and to an accepted SET_CAM:.
+    // Forwarded like any other reply; a REJECTED write sends nothing at all,
+    // so there is deliberately no failure token to allowlist here.
+    if (payload.startsWith(`${BLE_PAYLOAD_TOKENS.CAM}:`)) {
+      onToken(payload);
     }
   });
+}
+
+/**
+ * Ask the device for its camera settings; it replies with one `CAM:<csv>`
+ * notify, delivered through the Status subscription like every other reply.
+ */
+export async function queryCameraSettings(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.GET_CAM);
+}
+
+/**
+ * Change ONE camera setting. The device answers an accepted write with
+ * `CAM:<csv>` and a rejected one with SILENCE, so this resolving means only
+ * that the write reached the device — never that it was applied. The caller
+ * confirms by the `CAM:` notify arriving, or by a follow-up `GET_CAM`.
+ */
+export async function writeCameraSetting(
+  deviceId: string,
+  key: string,
+  value: string | number,
+): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.SET_CAM(key, value));
 }
 
 /** Non-mutating STATUS query; device replies with `TRANSPORT:<kind>`. */

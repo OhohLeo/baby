@@ -49,6 +49,27 @@ const fr: TranslationDictionary = {
     noDeviceSelected: 'Aucun appareil sélectionné',
     openDevicesHint:
       'Ouvrez Appareils depuis la barre latérale pour ajouter ou sélectionner un équipement.',
+    // --- Caméra ---------------------------------------------------------
+    // Voir en.ts : chaque libellé nomme le RÉSULTAT, jamais le mécanisme.
+    camera: 'Caméra',
+    cameraLightFrequency: 'Lumière intérieure',
+    cameraLightFrequency_hz50: '50 Hz',
+    cameraLightFrequency_hz60: '60 Hz',
+    cameraLightFrequency_auto: 'Détecter',
+    cameraExposureBias: 'Plus clair / plus sombre',
+    cameraLowLight: 'Faible luminosité',
+    cameraLowLight_on: 'Activé',
+    cameraLowLight_off: 'Désactivé',
+    cameraLowLight_auto: 'Auto',
+    cameraOrientation: 'Orientation',
+    cameraOrientation_normal: 'Normale',
+    cameraOrientation_flip: 'Verticale',
+    cameraOrientation_mirror: 'Miroir',
+    cameraOrientation_rotate180: '180°',
+    cameraSensor: 'Capteur',
+    cameraResolution: 'Résolution',
+    cameraRejected: 'La caméra a refusé ce réglage. Rien n’a été modifié.',
+    cameraUnreachable: 'Caméra injoignable. Ses réglages sont inchangés.',
     appVersion: "Version de l'application",
     language: 'Langue',
     // Autonymes, volontairement non traduits.
