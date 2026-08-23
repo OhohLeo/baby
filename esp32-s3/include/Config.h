@@ -190,13 +190,112 @@ constexpr size_t PHOTO_ID_MAX_DIGITS = 6;
 
 constexpr char HTTP_CONTENT_TYPE_JPEG[] = "image/jpeg";
 
-// Inactivity window for an ESTABLISHED Wi-Fi transport (STA or HOTSPOT). BLE
-// is only the trigger that brings Wi-Fi up, so the surface needs a lifetime of
-// its own — under the exclusivity invariant BLE is torn down for the whole
-// Wi-Fi session, so there is no heartbeat left to prove the app is still
-// there. Reset by every HTTP request
-// (noteActivity → noteHttpActivity → wifiManager::noteWifiActivity).
-//
+// ---------------------------------------------------------------------------
+// Fast photo preview (features/2026-08-22-2355-855c85cb-fast-photo-preview)
+// ---------------------------------------------------------------------------
+// GET /photos/{id}?size=full|preview. Unrecognised values are treated as
+// `full`: an invalid enum is a client bug, and answering 400 would create
+// exactly the "error that only exists because of this feature" the contract
+// forbids.
+constexpr char HTTP_ARG_PHOTO_SIZE[] = "size";
+constexpr char HTTP_PHOTO_SIZE_FULL[] = "full";
+constexpr char HTTP_PHOTO_SIZE_PREVIEW[] = "preview";
+
+// Which level of detail a response actually carries. Emitted on BOTH levels
+// and on 304 as well as 200 — the client's whole substitution test is
+// `X-Photo-Size !== "preview"`, with an ABSENT header meaning `full` (firmware
+// predating this feature ignores the query parameter and sends none).
+constexpr char HTTP_HEADER_PHOTO_SIZE[] = "X-Photo-Size";
+
+// Preview cache directive. 300 s, not 60: a user switching screens and back is
+// usually past a minute, so the shorter TTL bought almost nothing against the
+// re-open requirement. The window is the CLIENT's — the device never serves a
+// stale preview, because previewStore::clearAll() drops the cache whenever ids
+// may have been reissued (reconcileWithStorage) or the card may have changed
+// underneath us (resumeAfterMsc). `private`, never `public`: these are photos
+// of a child on a private link, and no shared cache may hold them.
+constexpr char HTTP_PREVIEW_CACHE_CONTROL[] = "private, max-age=300";
+
+// Derived-data directory, deliberately NOT PHOTO_DIR. Keeping thumbs out of
+// /photos means photoStore::reconcileWithStorage() — which linearly walks every
+// entry of that directory — sees exactly the entry count it sees today.
+// Co-locating would be SAFE (its strlen(base)==16 filter skips a longer thumb
+// name) but would double the cost of the one scan that already worries about a
+// card holding thousands of photos.
+constexpr char PREVIEW_DIR[] = "/thumbs";
+
+// Bounded wait in GET /photos/{id}?size=preview for a preview the Core-1 task
+// is still producing for THIS id. Runs inside WebServer::handleClient() on
+// loopTask, so it stalls other TCP traffic for its duration — the same trade
+// handleHttpCaptureRequest already makes, at a quarter of the budget. Only
+// reachable while a generation for the requested id is actually in flight, so
+// at most ONE request can ever be waiting; on expiry the handler serves the
+// full photo rather than erroring.
+constexpr uint32_t HTTP_PREVIEW_WAIT_TIMEOUT_MS = 1500;
+
+// Poll granularity for that wait. Short enough that the handler returns
+// promptly once Core 1 commits, long enough not to spin loopTask.
+constexpr uint32_t HTTP_PREVIEW_WAIT_POLL_MS = 10;
+
+// Smallest acceptable preview width in pixels. PreviewStore picks the LARGEST
+// tjpgd scale (1/8, 1/4, 1/2, 1/1) whose output width still reaches this, so
+// one number drives every sensor profile:
+//   UXGA 1600 -> 1/8 -> 200x150     QXGA 2048 -> 1/8 -> 256x192
+// Raising it to 320 selects 1/4 on both: ~1.6x the decode time (tjpgd skips
+// the IDCT ENTIRELY at 1/8, emitting the DC coefficient alone) and 4x the
+// RGB565 intermediate. Measure before changing it.
+#ifndef PHOTO_PREVIEW_MIN_WIDTH
+#define PHOTO_PREVIEW_MIN_WIDTH 160
+#endif
+constexpr uint16_t PREVIEW_MIN_WIDTH = PHOTO_PREVIEW_MIN_WIDTH;
+
+// JPEG quality for the preview encoder. NOTE THE INVERTED SCALE: this feeds
+// jpge via fmt2jpg_cb, where quality is 1..100 and HIGHER IS BETTER — the
+// opposite of the sensor's PHOTO_JPEG_QUALITY (0..63, lower is better).
+// Confusing the two produces either a 1 KB smear or a 60 KB "preview".
+#ifndef PHOTO_PREVIEW_JPEG_QUALITY
+#define PHOTO_PREVIEW_JPEG_QUALITY 70
+#endif
+constexpr uint8_t PREVIEW_JPEG_QUALITY = PHOTO_PREVIEW_JPEG_QUALITY;
+
+// Recent previews kept in PSRAM. With SD persistence this is a LATENCY cache,
+// not a correctness one — a miss costs a ~10 KB SD read, not a 500 KB transfer.
+#ifndef PHOTO_PREVIEW_CACHE_SLOTS
+#define PHOTO_PREVIEW_CACHE_SLOTS 3
+#endif
+constexpr size_t PREVIEW_CACHE_SLOTS = PHOTO_PREVIEW_CACHE_SLOTS;
+
+// Write a copy of each preview under PREVIEW_DIR. 0 leaves the PSRAM cache as
+// the only tier (previews then die with a reboot and with LRU eviction).
+#ifndef PHOTO_PREVIEW_PERSIST
+#define PHOTO_PREVIEW_PERSIST 1
+#endif
+
+// Maximum permitted aspect-ratio drift between a photo and its preview, in
+// parts per thousand. The contract requires both levels to share an aspect
+// ratio so the swap cannot change the shape of the picture. Integer division
+// by the tjpgd scale is exact for both shipping framesizes (1600x1200 ->
+// 200x150, 2048x1536 -> 256x192) but NOT in general — at 1/8 a 1284x968 mode
+// would drift 0.6% — so chooseScale() enforces this rather than assuming it.
+constexpr uint32_t PREVIEW_ASPECT_TOLERANCE_PPT = 5;
+
+// Hard ceiling on one encoded preview. At 200x150 / quality 70 the encoder
+// lands at 6-12 KB; 32 KB is a fence against a pathological high-entropy
+// frame, not a working size. Exceeding it aborts the encode and leaves the
+// photo preview-less (served full) rather than eating PSRAM and card space.
+constexpr size_t PREVIEW_MAX_BYTES = 32768;
+
+// Largest RGB565 intermediate PreviewStore will place in INTERNAL RAM when no
+// PSRAM is available (the `wokwi` env, whose mock frame is 64x48). Real
+// hardware needs 60-98 KB, far above this, so a board with PSRAM missing or
+// mis-strapped skips the preview instead of exhausting the internal heap.
+constexpr size_t PREVIEW_INTERNAL_FALLBACK_MAX = 8192;
+
+// Bounded acquisition for the PreviewStore metadata mutex. Only ever held
+// across pointer bookkeeping — never across a decode, an SD op or a socket
+// write — so a contended take means something is genuinely wrong.
+constexpr uint32_t PREVIEW_LOCK_TIMEOUT_MS = 200;
+
 // Anchored on the same "last HTTP request" instant as IDLE_TIMEOUT_MS —
 // lowering one without the other lets a joined-but-silent client hold the
 // device awake for the difference. Override for an E2E build that wants to
@@ -341,8 +440,8 @@ constexpr char BLE_PAYLOAD_PHOTO_FAILED[] = "PHOTO_FAILED";
 // Switchable transport (feature: switchable-transport / contracts/ble
 // gatt-profile.yaml). SWITCHING:<kind> is emitted mid-switch (the target
 // kind); SWITCH_FAILED:<kind> is emitted on a switch that fails, the device
-// staying on its prior transport (the requested kind). Colon concatenated by bleConnectivity::notifySwitch{,
-// Failed}, matching the NETWORKS / TRANSPORT style.
+// staying on its prior transport (the requested kind). Colon concatenated by
+// bleConnectivity::notifySwitch{, Failed}, matching the NETWORKS / TRANSPORT style.
 constexpr char BLE_PAYLOAD_SWITCHING[] = "SWITCHING";
 constexpr char BLE_PAYLOAD_SWITCH_FAILED[] = "SWITCH_FAILED";
 // SWITCH:ble bounded wait for a BLE central to (re-)subscribe on the link the

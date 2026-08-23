@@ -15,3 +15,8 @@ modules/*/android/build/
 
 # Reference-only external example apps (unmodified upstream code).
 examples/
+
+# Gradle build output from local Expo modules. Generated, never source — and
+# it breaks `format:check` (and therefore the pre-commit gate) the moment
+# anyone builds a native module locally.
+modules/*/android/build/

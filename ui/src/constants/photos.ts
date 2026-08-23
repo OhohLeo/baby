@@ -1,0 +1,92 @@
+/**
+ * Tunables for the two-tier photo preview.
+ *
+ * Lives apart from `constants/ble.ts`, which is about the BLE link and already
+ * carries fifteen timeouts. Everything here is about displaying and caching a
+ * photo that has already been captured.
+ */
+
+/**
+ * Ceiling on the THUMB leg (the `?size=preview` request), from the moment the
+ * request is issued to the moment its bytes are on disk.
+ *
+ * Deliberately far shorter than `PHOTO_PREVIEW_TIMEOUT_MS` (20 s), which bounds
+ * the FULL leg. The two expiries mean different things:
+ *
+ *   - Thumb expiry is NOT a user-visible error. It silently promotes to the
+ *     full leg, which is exactly today's behaviour, so declaring it early costs
+ *     nothing and stops a broken cheap leg from delaying the representation
+ *     that actually matters on a server that serves one connection at a time.
+ *   - Full-leg expiry, when nothing is on screen, IS the user-visible error, so
+ *     it keeps the conservative bound.
+ *
+ * 8 s sizing: `esp32_spec.md` puts the preview at 6-14 KB (hard-capped at 32 KB
+ * by the device's `PREVIEW_MAX_BYTES`) and measures SoftAP throughput at
+ * ~0.9 Mbit/s, so ~90 ms of wire time. The device may additionally sit in its
+ * own bounded wait for an in-progress preview (`HTTP_PREVIEW_WAIT_TIMEOUT_MS`,
+ * 1500 ms) before answering. 8 s leaves a large margin over both.
+ */
+export const PHOTO_THUMB_TIMEOUT_MS = 8_000;
+
+/**
+ * How many thumbs the on-disk cache keeps, newest first.
+ *
+ * Bounded by COUNT rather than bytes: thumbs are near-constant size, and a
+ * count is the direct answer to "how many recently viewed photos are worth
+ * keeping ready in the app". 20 x ~10 KB is ~200 KB in a directory the OS is
+ * free to reclaim at any time.
+ */
+export const PHOTO_CACHE_MAX_ENTRIES = 20;
+
+/**
+ * Age bound on a cached thumb.
+ *
+ * The primary defence against a device reissuing identifiers (NVS erase, SD
+ * swap) is the monotonicity purge in `photo-cache.ts` — a new photo id at or
+ * below the stored latest means the counter restarted. This is the backstop for
+ * the one case monotonicity cannot see: a wipe followed by FEWER photos than
+ * before, where the counter never revisits a cached id.
+ */
+export const PHOTO_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Cross-fade of the full-resolution layer over the thumb.
+ *
+ * Safe as a plain opacity fade only because both levels are derived from the
+ * SAME captured frame (contract: same instant, same exposure, same aspect
+ * ratio). The thumb layer stays FULLY opaque underneath throughout, so the
+ * composite is sharp-over-soft in perfect registration and improves
+ * monotonically — never a 50/50 average, never a contrast dip.
+ *
+ * If the device ever serves a preview from a SEPARATE exposure, this must
+ * revert to an instant flip: two moments blended at intermediate opacity ghost
+ * a moving subject and sweep a brightness step across the frame.
+ */
+export const PHOTO_REVEAL_DURATION_MS = 180;
+
+/**
+ * Whether the app fetches the full-resolution photo after the preview lands.
+ *
+ * The full-resolution leg is fully implemented, specified and tested — this is
+ * its default, not its absence. Flipping this to `true` turns it on with no
+ * other change: the layering, the cross-fade, the timeout, the `X-Photo-Size`
+ * substitution handling and their tests are all present in the shipped code.
+ *
+ * Currently `false` because the link is the bottleneck (~0.9 Mbit/s over the
+ * device hotspot, where the preview is ~10 KB against 250-500 KB for the full
+ * photo). The archive is unaffected: the device still captures and stores the
+ * full photo exactly as before, the app just does not pull it over the link.
+ *
+ * EXPLICITLY ANNOTATED `: boolean`, and it must stay that way. Inferred as the
+ * literal `false`, TypeScript narrows `fullUri` to `null`, every
+ * `fullUri !== null` test becomes provably false, and `tsc` fails the build
+ * with TS2367 on code that is correct and deliberately reachable.
+ *
+ * Turning it OFF has one non-obvious consequence, handled in `PhotosScreen`:
+ * the second leg never runs, so `full` stays `'idle'` forever. A settled thumb
+ * is therefore the TERMINAL state, not an intermediate one. The screen derives
+ * that from `fullUri === null` — the same condition that already covers the
+ * device answering a preview request with the full photo, which means the same
+ * thing: what is on screen is all that is coming.
+ */
+export const LOAD_FULL_PHOTO: boolean = false;

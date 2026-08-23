@@ -32,7 +32,32 @@ export function parsePhotoToken(payload: string): PhotoEvent | null {
   return { kind: 'photo', id: Number.parseInt(tail, 10) };
 }
 
-/** Build `GET /photos/{id}` URL — unpadded id, no query parameters. */
-export function photoUrl(baseUrl: string, id: number): string {
-  return `${baseUrl}/photos/${id}`;
+/**
+ * Level of detail for `GET /photos/{id}`, as pinned in
+ * `contracts/http/openapi.yaml` (`size` query parameter, `enum: [full, preview]`,
+ * `default: full`).
+ *
+ * Internally the two display layers are named `thumb` / `full` (a "preview" in
+ * this app is the whole card, a name every i18n key, Maestro string and
+ * Playwright selector already uses). `thumb` is this app's word; `preview` is
+ * the contract's. The mapping lives here and nowhere else — do not leak
+ * `thumb` onto the wire.
+ */
+export type PhotoTier = 'thumb' | 'full';
+
+/** Wire value of `X-Photo-Size` / the `size` query parameter for a tier. */
+const WIRE_SIZE: Record<PhotoTier, string> = { thumb: 'preview', full: 'full' };
+
+/**
+ * Build a `GET /photos/{id}` URL — unpadded id.
+ *
+ * `full` emits NO query parameter at all, so the URL is byte-identical to what
+ * every client produced before this feature existed. That is deliberate and
+ * load-bearing: browser HTTP cache entries, Fresco's URI-keyed disk cache, the
+ * Prism mock and the existing Playwright route all keep matching, and the
+ * contract's "absent means full" default makes it correct.
+ */
+export function photoUrl(baseUrl: string, id: number, tier: PhotoTier = 'full'): string {
+  const base = `${baseUrl}/photos/${id}`;
+  return tier === 'full' ? base : `${base}?size=${WIRE_SIZE[tier]}`;
 }

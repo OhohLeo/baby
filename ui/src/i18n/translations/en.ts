@@ -223,8 +223,22 @@ const en = {
     capturing: 'Capturing…',
     captureFailed: 'Capture failed. Try again.',
     loading: 'Loading photo…',
+    // Distinct from `loading` ON PURPOSE. `loading` means "nothing is on
+    // screen yet"; this one labels the small badge shown while the
+    // full-resolution photo streams in BEHIND a preview that is already
+    // visible. Reusing `loading` for the badge would break the Maestro
+    // by-elimination assertion in wifi-ap-photo.yaml, which waits for
+    // 'Loading photo…' to disappear as proof that a picture has landed.
+    loadingFull: 'Loading the full photo…',
     loadFailed: 'Could not load the photo.',
     retry: 'Retry',
+    // The `thumbOnly` retry: a preview IS on screen and only the
+    // full-resolution level failed. Given its own label rather than reusing
+    // `retry` because it is the sole thing distinguishing "preview showing,
+    // full photo failed" from "full photo showing" — both otherwise render
+    // just an image, and the Maestro flow pins the terminal state by
+    // asserting the absence of every non-terminal marker.
+    retryFullPhoto: 'Load the full photo',
     empty: 'No photo yet. Capture one to preview it here.',
     // Exclusive energy modes: in Low the photo screen captures over BLE and
     // viewing needs a mode switch — this replaces the old `needsWifi` copy.
@@ -421,8 +435,10 @@ export type TranslationDictionary = {
     capturing: string;
     captureFailed: string;
     loading: string;
+    loadingFull: string;
     loadFailed: string;
     retry: string;
+    retryFullPhoto: string;
     empty: string;
     waitingForWifi: string;
     needsBle: string;

@@ -13,6 +13,7 @@
 #include "DeepSleep.h"
 #include "Logger.h"
 #include "PhotoStore.h"
+#include "PreviewStore.h"
 #include "Storage.h"
 #include "esp_task_wdt.h"
 
@@ -40,6 +41,17 @@ SemaphoreHandle_t s_captureDoneSem = nullptr;
 #if LOG_ENABLE_FILE
 bool s_loggerFileStarted = false;
 #endif
+
+// The frame a successful capture left HELD for preview generation. Only ever
+// touched on the Core-1 task, between capturePhotoToStorage() returning true
+// and producePendingPreview() releasing the camera.
+struct PendingPreview {
+    uint32_t id = 0;
+    const uint8_t* data = nullptr;
+    size_t len = 0;
+    bool valid = false;
+};
+PendingPreview s_pendingPreview;
 
 // Reserve -> capture -> store -> commit. Returns true and sets `outId` only
 // when the JPEG is durably on the card. Runs on the Core-1 photo_capture task.
@@ -78,6 +90,13 @@ bool capturePhotoToStorage(uint32_t& outId) {
             LOG_WARNING(TAG_CAM, "Photo id %u collides with an existing file — reconciling",
                         static_cast<unsigned int>(id));
             (void)photoStore::reconcileWithStorage();
+            // The id space has just been reissued (NVS erased, or a card
+            // carrying photos moved between devices) — this is the ONLY event
+            // that can make a cached preview point at the wrong photo, so it
+            // is also the only place the cache must be dropped. Done at the
+            // call site rather than inside PhotoStore to keep the id counter
+            // free of preview concerns; see the note in PhotoStore.cpp.
+            previewStore::clearAll("reconcile");
             if (!photoStore::reserveId(id)) {
                 return false;
             }
@@ -97,16 +116,27 @@ bool capturePhotoToStorage(uint32_t& outId) {
     }
 
     const bool success = storage::saveFile(filename.data(), result.data, result.length);
-    camera::release();
     if (!success) {
+        camera::release();
         LOG_ERROR(TAG_CAM, "Photo save failed");
         return false;
     }
 
     if (!photoStore::commitId(id)) {
+        camera::release();
         LOG_ERROR(TAG_CAM, "Photo id commit failed after durable write");
         return false;
     }
+
+    // HOLD the frame: the preview is downscaled from this exact buffer, which
+    // is what makes the two levels the same instant at the same exposure. It
+    // costs nothing to hold — fb_count is 1, but the next capture is blocked by
+    // this single-threaded task being busy either way, not by frame ownership.
+    // producePendingPreview() releases it on every path.
+    s_pendingPreview.id = id;
+    s_pendingPreview.data = result.data;
+    s_pendingPreview.len = result.length;
+    s_pendingPreview.valid = true;
 
     outId = id;
     LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), result.length);
@@ -141,6 +171,36 @@ void runCaptureAttempt() {
 // request() cannot consume a stale give and return early.
 // s_captureDoneSem is never null here: startTask() creates it
 // before the task, and bails out without a task if the alloc fails.
+// Downscale the held frame into a preview, then release the frame. Runs AFTER
+// the capture result has been published to both transports and after
+// s_captureInFlight has cleared, so it adds exactly zero to capture latency:
+// POST /capture and PHOTO:<id> land at the same moment they land today.
+void producePendingPreview() {
+    if (!s_pendingPreview.valid) {
+        camera::release();  // idempotent; covers every failure path above
+        return;
+    }
+    // A CAPTURE that arrived during the SD write has already flipped
+    // s_captureInFlight back to true and latched a task notification. Producing
+    // a preview now would delay that capture by the whole decode, which the
+    // contract forbids — so drop it and let that photo be served full. The
+    // check is BEFORE the decode because jpg2rgb565() is a single
+    // uninterruptible call; there is no mid-decode abort.
+    if (s_captureInFlight) {
+        LOG_INFO(TAG_CAM, "[PREVIEW] skipped — capture pending");
+    } else if (previewStore::generate(s_pendingPreview.id, s_pendingPreview.data,
+                                      s_pendingPreview.len)) {
+#if PHOTO_PREVIEW_PERSIST
+        (void)previewStore::persist(s_pendingPreview.id);
+#endif
+    }
+    s_pendingPreview.valid = false;
+    s_pendingPreview.data = nullptr;
+    s_pendingPreview.len = 0;
+    s_pendingPreview.id = 0;
+    camera::release();
+}
+
 void photoCaptureTask(void* /*param*/) {
     LOG_INFO(TAG_CAM, "photo_capture task running on core %d", static_cast<int>(xPortGetCoreID()));
     for (;;) {
@@ -148,6 +208,8 @@ void photoCaptureTask(void* /*param*/) {
         runCaptureAttempt();
         xSemaphoreGive(s_captureDoneSem);
         s_captureInFlight = false;
+        // Strictly after the give and the clear — see producePendingPreview().
+        producePendingPreview();
     }
 }
 
@@ -252,7 +314,13 @@ void pauseForMsc() {
     }
 }
 
-void resumeAfterMsc() { s_captureBlocked = false; }
+void resumeAfterMsc() {
+    s_captureBlocked = false;
+    // A USB host has just had write access to the card, so a cached preview may
+    // no longer correspond to its id — or to a photo that still exists. Drop
+    // the lot; the thumb tier re-reads from the card, which is now authoritative.
+    previewStore::clearAll("msc-resume");
+}
 
 void queue() { s_captureRequested = true; }
 
