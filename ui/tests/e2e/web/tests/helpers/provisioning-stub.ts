@@ -120,6 +120,43 @@ export async function installProvisioningBluetoothStub(
       // like the firmware's single durable photo counter.
       let capturedIds = 0;
 
+      // Camera settings, shared by GET_CAM / SET_CAM: and GET / PUT /camera —
+      // one store, like the firmware's single NVS namespace. This is precisely
+      // what Prism cannot express: a PUT must change what the next GET returns,
+      // and a REJECTED write must change nothing at all.
+      const cameraVocab: Record<string, readonly string[]> = {
+        light_frequency: ['hz50', 'hz60', 'auto'],
+        exposure_bias: ['-2', '-1', '0', '1', '2'],
+        low_light: ['on', 'off', 'auto'],
+        orientation: ['normal', 'flip', 'mirror', 'rotate180'],
+      };
+      const camera: Record<string, string> = {
+        light_frequency: 'hz50',
+        exposure_bias: '0',
+        low_light: 'auto',
+        orientation: 'normal',
+      };
+      /** Strict, exactly like the device: unknown key or value changes nothing. */
+      const applyCamera = (key: string, value: string): boolean => {
+        const allowed = cameraVocab[key];
+        if (allowed === undefined || !allowed.includes(value)) return false;
+        camera[key] = value;
+        return true;
+      };
+      const cameraCsv = () =>
+        `light_frequency=${camera['light_frequency']},exposure_bias=${camera['exposure_bias']},` +
+        `low_light=${camera['low_light']},orientation=${camera['orientation']},` +
+        'sensor=OV3660,resolution=2048x1536,jpeg_quality=10';
+      const cameraJson = () => ({
+        light_frequency: camera['light_frequency'],
+        exposure_bias: Number(camera['exposure_bias']),
+        low_light: camera['low_light'],
+        orientation: camera['orientation'],
+        sensor: 'OV3660',
+        resolution: '2048x1536',
+        jpeg_quality: 10,
+      });
+
       // Single source of truth for BOTH wire surfaces: the device's active
       // transport. Only a `SWITCH:` moves it — the provisioning `CONNECT:`
       // flow reports association over its own tokens and leaves the device on
@@ -254,6 +291,19 @@ export async function installProvisioningBluetoothStub(
                   // PHOTO:<id> per attempt (gatt-profile Command block).
                   capturedIds += 1;
                   emit('PHOTO:' + capturedIds);
+                } else if (cmd === 'GET_CAM') {
+                  emit('CAM:' + cameraCsv());
+                } else if (cmd.startsWith('SET_CAM:')) {
+                  // Parse on the FIRST ':' then the FIRST '=', like the device.
+                  const rest = cmd.slice('SET_CAM:'.length);
+                  const eq = rest.indexOf('=');
+                  const key = eq > 0 ? rest.slice(0, eq) : '';
+                  const value = eq > 0 ? rest.slice(eq + 1) : '';
+                  // SILENCE on rejection is the contract — there is no failure
+                  // token, and the app detects it by the reply not arriving.
+                  if (applyCamera(key, value)) {
+                    emit('CAM:' + cameraCsv());
+                  }
                 } else if (cmd === 'PING') {
                   emit('PONG');
                 }
@@ -391,6 +441,31 @@ export async function installProvisioningBluetoothStub(
           if (!httpUp) throw new TypeError('Network request failed');
           capturedIds += 1;
           return new Response(JSON.stringify({ id: capturedIds }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/camera')) {
+          if (!httpUp) throw new TypeError('Network request failed');
+          if (init?.method === 'PUT') {
+            const patch = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+            // All-or-nothing, like the device: validate the whole patch onto a
+            // copy before committing any of it.
+            const staged: Array<[string, string]> = [];
+            for (const [key, value] of Object.entries(patch)) {
+              const token = String(value);
+              const allowed = cameraVocab[key];
+              if (allowed === undefined || !allowed.includes(token)) {
+                return new Response(JSON.stringify({ error: 'INVALID_VALUE' }), {
+                  status: 400,
+                  headers: { 'Content-Type': 'application/json' },
+                });
+              }
+              staged.push([key, token]);
+            }
+            for (const [key, token] of staged) camera[key] = token;
+          }
+          return new Response(JSON.stringify(cameraJson()), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });

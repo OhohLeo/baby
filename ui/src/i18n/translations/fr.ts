@@ -66,6 +66,7 @@ const fr: TranslationDictionary = {
     cameraOrientation_flip: 'Verticale',
     cameraOrientation_mirror: 'Miroir',
     cameraOrientation_rotate180: '180°',
+    cameraOptionSelected: '{{control}} : {{option}}, sélectionné',
     cameraSensor: 'Capteur',
     cameraResolution: 'Résolution',
     cameraRejected: 'La caméra a refusé ce réglage. Rien n’a été modifié.',

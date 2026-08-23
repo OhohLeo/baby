@@ -81,6 +81,11 @@ const en = {
     cameraOrientation_flip: 'Flip',
     cameraOrientation_mirror: 'Mirror',
     cameraOrientation_rotate180: '180°',
+    // Announced by a screen reader for the segment currently in force.
+    // Paper renders plain role="button" on web with no aria-checked, so
+    // without this a screen reader reads four equal options and never says
+    // which one is active — the one fact the control exists to convey.
+    cameraOptionSelected: '{{control}}: {{option}}, selected',
     cameraSensor: 'Sensor',
     cameraResolution: 'Resolution',
     // The device refused the value and changed NOTHING, so the controls still
@@ -355,6 +360,7 @@ export type TranslationDictionary = {
     cameraOrientation_flip: string;
     cameraOrientation_mirror: string;
     cameraOrientation_rotate180: string;
+    cameraOptionSelected: string;
     cameraSensor: string;
     cameraResolution: string;
     cameraRejected: string;

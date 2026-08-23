@@ -2,6 +2,7 @@ import React from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Text, SegmentedButtons } from 'react-native-paper';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import { useLocale } from '@/contexts/LocaleContext';
 
 export type CameraSettingOption = {
   value: string;
@@ -41,6 +42,7 @@ const CameraSettingRow: React.FC<CameraSettingRowProps> = ({
   onChange,
 }) => {
   const t = useThemeTokens();
+  const { t: translate } = useLocale();
 
   return (
     <View style={styles.row}>
@@ -51,7 +53,20 @@ const CameraSettingRow: React.FC<CameraSettingRowProps> = ({
         buttons={options.map((option) => ({
           value: option.value,
           label: option.label,
-          accessibilityLabel: `${label}: ${option.label}`,
+          // The label announces SELECTION, because nothing else does. Paper's
+          // SegmentedButtons renders plain `role="button"` on web with no
+          // `aria-checked` and no `aria-pressed`, so a screen reader reads out
+          // four equal options and never says which one is in force — the one
+          // fact the control exists to convey. Appending it here is the only
+          // lever the component's per-button config gives us, and it is also
+          // what makes the state assertable from the E2E suite.
+          accessibilityLabel:
+            option.value === value
+              ? translate('settings.cameraOptionSelected', {
+                  control: label,
+                  option: option.label,
+                })
+              : `${label}: ${option.label}`,
           disabled,
         }))}
       />
