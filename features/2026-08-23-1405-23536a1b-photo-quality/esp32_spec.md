@@ -156,6 +156,24 @@ resolution, so "5 frames" is ~200 ms at QVGA and ~1 s at QXGA.
 converges concurrently with logger init, SD mount, `PhotoStore` reconcile and
 radio bring-up. At capture time only the **remaining** budget is paid.
 
+**Measured on the bench** (real OV3660, 2026-08-23) — an earlier draft of this
+section called the warm-up "free", which it is not:
+
+| marker | before | after |
+|---|---|---|
+| logger initialised | 444 ms | 444 ms |
+| camera init complete | 1335 ms | **859 ms** |
+| cold boot reached | 1376 ms | 1404 ms |
+| sensor free-run before a wake-path capture | ~41 ms | **~545 ms** |
+
+`camera::init()` itself costs ~415 ms on OV3660, so moving it does not shorten
+`setup()` — it converts boot work that was happening anyway into convergence
+time. The drain then pays the §4.3.3 three-frame floor, measured at **165 ms**
+(~55 ms/frame at QXGA), not the full budget. 800 ms is the right number: it
+leaves ~234 ms of headroom on the wake path, enough for the 3-4 frames
+convergence needs, and a scene whose metering is still moving correctly spends
+more.
+
 ```cpp
 // CameraReal.cpp
 constexpr uint32_t WARMUP_BUDGET_MS = 800;   // cfg::CAMERA_WARMUP_BUDGET_MS
@@ -188,6 +206,15 @@ drainUntilWarm():
 converges while frames stream, which is the real explanation for
 [#305](https://github.com/espressif/esp32-camera/issues/305) (a reporter seeing
 a constant AEC value never called `esp_camera_fb_get()`).
+
+Verified on hardware: `[CAM] warmup converged after 3 frames in 165 ms
+(light=1455104)`. A non-zero, non-saturated `light` confirms the OV3660
+exposure/gain registers decode correctly, and the early exit fired instead of
+spending a deliberately inflated 15 s bench budget.
+
+`WARMUP_MIN_FRAMES = 3` puts a ~165 ms floor on any capture that arrives while
+the budget is still live. A capture arriving after the deadline pays nothing at
+all — `warmUp()` returns before touching the sensor.
 
 Watchdog: the drain runs on the Core-1 `photo_capture` task, which is not
 subscribed to the task WDT, and the Core-0 waiter already uses a chunked

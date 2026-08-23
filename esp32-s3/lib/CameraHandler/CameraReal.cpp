@@ -220,6 +220,111 @@ auto armWarmup() -> void { warm_until_ms = millis() + cfg::CAMERA_WARMUP_BUDGET_
 // drain loop into waiting another full period.
 auto warmupPending() -> bool { return static_cast<int32_t>(warm_until_ms - millis()) > 0; }
 
+// --- Scene metering readback -------------------------------------------------
+//
+// The sensor has already done the metering; this reads it back rather than
+// re-deriving it. That is the whole reason there is no scene classifier here: a
+// tiny CNN would cost ~300 KB of flash plus a tensor arena plus a training set
+// of this sensor's own frames, to infer a light level the AEC has already
+// measured and published in two registers.
+//
+// Used for convergence detection: `exposure * gain` is a monotone proxy for
+// scene light, so when it stops moving between frames the 3A loops have
+// settled and there is nothing left to wait for.
+
+// OV2640, bank-1 addresses (see the COM3 note above for the bit-8 encoding).
+constexpr int OV2640_GAIN = 0x100;
+constexpr int OV2640_REG04 = 0x104;
+constexpr int OV2640_AEC = 0x110;
+constexpr int OV2640_REG45 = 0x145;
+
+// OV3660 / OV5640 exposure (20-bit, 1/16 line) and gain (10-bit, 6.4 fixed).
+constexpr int OV_FAMILY_AEC_HI = 0x3500;
+constexpr int OV_FAMILY_AEC_MID = 0x3501;
+constexpr int OV_FAMILY_AEC_LO = 0x3502;
+constexpr int OV_FAMILY_GAIN_HI = 0x350A;
+constexpr int OV_FAMILY_GAIN_LO = 0x350B;
+
+// Frames that must be drained before an early exit is believed, so a pair of
+// identical reads taken before the sensor has produced anything new cannot be
+// mistaken for convergence.
+constexpr uint32_t WARMUP_MIN_FRAMES = 3;
+
+// Relative tolerance for "stopped moving", as a reciprocal: 16 => ~6%.
+constexpr uint32_t WARMUP_SETTLE_RECIP = 16;
+
+struct SceneStats {
+    uint32_t light;  // exposure * gain; 0 when unknown
+    bool valid;
+};
+
+auto readSceneStats(sensor_t* s) -> SceneStats {
+    if (s == nullptr || s->get_reg == nullptr) {
+        return {0, false};
+    }
+    int a = -1;
+    int b = -1;
+    int c = -1;
+    int d = -1;
+    uint32_t exposure = 0;
+    uint32_t gain = 0;
+
+    switch (s->id.PID) {
+        case OV2640_PID:
+            a = s->get_reg(s, OV2640_REG45, 0x3F);
+            b = s->get_reg(s, OV2640_AEC, 0xFF);
+            c = s->get_reg(s, OV2640_REG04, 0x03);
+            d = s->get_reg(s, OV2640_GAIN, 0xFF);
+            if (a < 0 || b < 0 || c < 0 || d < 0) {
+                return {0, false};
+            }
+            exposure = (static_cast<uint32_t>(a) << 10) | (static_cast<uint32_t>(b) << 2) |
+                       static_cast<uint32_t>(c);
+            gain = static_cast<uint32_t>(d);
+            break;
+
+        case OV3660_PID:
+        case OV5640_PID:
+            a = s->get_reg(s, OV_FAMILY_AEC_HI, 0x0F);
+            b = s->get_reg(s, OV_FAMILY_AEC_MID, 0xFF);
+            c = s->get_reg(s, OV_FAMILY_AEC_LO, 0xFF);
+            if (a < 0 || b < 0 || c < 0) {
+                return {0, false};
+            }
+            exposure = (static_cast<uint32_t>(a) << 16) | (static_cast<uint32_t>(b) << 8) |
+                       static_cast<uint32_t>(c);
+            a = s->get_reg(s, OV_FAMILY_GAIN_HI, 0x03);
+            b = s->get_reg(s, OV_FAMILY_GAIN_LO, 0xFF);
+            if (a < 0 || b < 0) {
+                return {0, false};
+            }
+            gain = (static_cast<uint32_t>(a) << 8) | static_cast<uint32_t>(b);
+            break;
+
+        default:
+            return {0, false};
+    }
+
+    // Bounded by construction: exposure < 2^20 and gain < 2^10 on the OV
+    // family, so the product cannot overflow 32 bits.
+    return {exposure * gain, true};
+}
+
+// True when two consecutive readings agree closely enough to call the metering
+// settled. A failed I2C read is never treated as agreement — an unknown reading
+// falls back to spending the full budget, which is the safe direction.
+auto settled(SceneStats a, SceneStats b) -> bool {
+    if (!a.valid || !b.valid) {
+        return false;
+    }
+    const uint32_t hi = a.light > b.light ? a.light : b.light;
+    const uint32_t lo = a.light > b.light ? b.light : a.light;
+    if (hi == 0) {
+        return false;  // no light reading yet; not the same as "converged dark"
+    }
+    return (hi - lo) * WARMUP_SETTLE_RECIP <= hi;
+}
+
 // Spend whatever is left of the warm-up budget before the keeper frame.
 //
 // Normally a no-op: init() runs early in setup() and the budget has already
@@ -234,8 +339,12 @@ auto warmUp() -> void {
     if (!warmupPending()) {
         return;
     }
+    sensor_t* s = esp_camera_sensor_get();
     const uint32_t started = millis();
     uint32_t drained = 0;
+    bool converged = false;
+    SceneStats prev = readSceneStats(s);
+
     while (warmupPending()) {
         camera_fb_t* fb = esp_camera_fb_get();
         if (fb == nullptr) {
@@ -248,9 +357,22 @@ auto warmUp() -> void {
         }
         esp_camera_fb_return(fb);
         drained++;
+
+        // Polled BETWEEN grabs, deliberately: the sensor's AEC only advances
+        // while frames are streaming, so a tight read loop would see a frozen
+        // value and conclude it had converged when nothing had happened yet.
+        const SceneStats cur = readSceneStats(s);
+        if (drained >= WARMUP_MIN_FRAMES && settled(prev, cur)) {
+            converged = true;
+            break;
+        }
+        prev = cur;
     }
-    LOG_INFO(TAG_CAM, "[CAM] warmup drained %lu frames in %lu ms",
-             static_cast<unsigned long>(drained), static_cast<unsigned long>(millis() - started));
+
+    LOG_INFO(TAG_CAM, "[CAM] warmup %s after %lu frames in %lu ms (light=%lu)",
+             converged ? "converged" : "budget spent", static_cast<unsigned long>(drained),
+             static_cast<unsigned long>(millis() - started),
+             static_cast<unsigned long>(prev.valid ? prev.light : 0));
 }
 
 }  // namespace

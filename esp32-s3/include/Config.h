@@ -80,7 +80,12 @@ constexpr size_t MAX_JPEG_SIZE = 4096;
 // Tune from the bench: measure shutter -> [SAVED] on real hardware. Below the
 // 500 ms chunked take in CaptureService (which feeds the WDT), so no watchdog
 // interaction.
-constexpr uint32_t CAMERA_WARMUP_BUDGET_MS = 800;
+// Overridable so the bench can exercise and time the drain without editing
+// source: -DCAMERA_WARMUP_BUDGET_MS_OVERRIDE=<ms>.
+#ifndef CAMERA_WARMUP_BUDGET_MS_OVERRIDE
+#define CAMERA_WARMUP_BUDGET_MS_OVERRIDE 800
+#endif
+constexpr uint32_t CAMERA_WARMUP_BUDGET_MS = CAMERA_WARMUP_BUDGET_MS_OVERRIDE;
 
 // Frame buffers. 2 + CAMERA_GRAB_LATEST is what lets the sensor free-run and
 // converge DURING boot instead of on the shutter path.
