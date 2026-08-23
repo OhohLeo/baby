@@ -60,7 +60,7 @@ while [[ $# -gt 0 ]]; do
         # them would build one firmware and flash a different one.
         --enable-usb-msc) export USB_MSC=1; shift ;;
         build)     ENV=""; shift ;;  # explicit "build only" — use default_envs
-        wokwi|realhw|realhw_ov3660|realhw_ov2640)
+        wokwi|realhw|realhw_ov3660|realhw_ov5640)
                    ENV="$1"; shift ;;
         *)         error "Unknown option: $1"; usage 1 ;;
     esac
@@ -112,8 +112,9 @@ fi
 case "${CAMERA^^}" in
     OV3660) DEPLOY_ENV="realhw_ov3660" ;;
     OV2640) DEPLOY_ENV="realhw" ;;
+    OV5640) DEPLOY_ENV="realhw_ov5640" ;;
     *)
-        error "Unsupported camera: '$CAMERA' (expected OV3660 or OV2640)"
+        error "Unsupported camera: '$CAMERA' (expected OV3660, OV2640 or OV5640)"
         exit 1
         ;;
 esac

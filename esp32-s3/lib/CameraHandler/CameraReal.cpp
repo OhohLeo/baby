@@ -46,6 +46,77 @@ constexpr int XCLK_FREQ_HZ = 20000000;
 #define PHOTO_JPEG_QUALITY 10
 #endif
 
+// Vendor tweak carried over from CameraWebServer.ino. This family
+// oversaturates; the native saturation range here is -4..+4, so -2 is a
+// half-step rather than a rail.
+constexpr int OV_FAMILY_BRIGHTNESS = 1;
+constexpr int OV_FAMILY_SATURATION = -2;
+
+// Undoes the 2x cap esp_camera_init() forces on OV2640 (see applyBaseProfile).
+// Higher ceiling = brighter dim rooms, at the cost of more noise. This is the
+// one genuine judgement call in the profile; bench it, and note that the
+// runtime `low_light` setting will drive exactly this knob.
+#ifndef OV2640_GAIN_CEILING
+#define OV2640_GAIN_CEILING GAINCEILING_16X
+#endif
+
+// Corrections to esp32-camera's own defaults. Every line here fixes something
+// the driver gets wrong for this hardware; none of it is a taste choice, and
+// none of it is exposed on the wire.
+//
+// Dispatched on the RUNTIME sensor id rather than the CAMERA_SENSOR build flag,
+// so a module that is not the one the firmware was built for still gets the
+// corrections that match the silicon actually fitted.
+auto applyBaseProfile(sensor_t* s) -> void {
+    if (s == nullptr) {
+        LOG_WARNING(TAG_CAM, "No sensor handle — base profile skipped");
+        return;
+    }
+    switch (s->id.PID) {
+        case OV2640_PID:
+            // esp_camera_init() runs set_gainceiling(GAINCEILING_2X) for every
+            // OV2640, overriding the 8x this sensor's own init table sets. That
+            // cap is a leading cause of dark indoor photos. The enum semantics
+            // are correct HERE (COM9[7:5]) — unlike the OV3660/OV5640 branch.
+            s->set_gainceiling(s, OV2640_GAIN_CEILING);
+            // The same block explicitly disables bad-pixel correction. wpc and
+            // lenc are already enabled by it; only bpc needs undoing.
+            s->set_bpc(s, 1);
+            // Deliberately NOT touched: wpc / lenc / raw_gma / dcw and the AWB,
+            // AEC and AGC loops are already correct at init. set_sharpness and
+            // set_denoise are hard `return -1` stubs on this sensor.
+            break;
+
+        case OV3660_PID:
+        case OV5640_PID:
+            // ov3660.c and ov5640.c ship byte-identical setter implementations,
+            // so these two share a branch.
+            s->set_brightness(s, OV_FAMILY_BRIGHTNESS);
+            s->set_saturation(s, OV_FAMILY_SATURATION);
+            if (s->id.PID == OV3660_PID) {
+                // Mounting orientation, not a sensor property — kept exactly as
+                // it was for OV3660 so this commit changes no image geometry.
+                // Becomes the default for the runtime `orientation` setting.
+                // Left alone for OV5640: that env is new and unverified, so
+                // guessing a flip would be worse than not flipping.
+                s->set_vflip(s, 1);
+            }
+            // NEVER call set_gainceiling on this family. The setter writes its
+            // RAW argument as a 6.4 fixed-point gain into 0x3A18/0x3A19, not the
+            // enum: GAINCEILING_16X (enum value 3) would write 3, i.e. a 0.19x
+            // ceiling — "you may not apply gain". The init-table default is
+            // 0x00F8 = 15.5x and is what we want. Same trap for set_sharpness /
+            // set_denoise, which work here but disable auto-sharpen and amplify
+            // sensor noise.
+            break;
+
+        default:
+            LOG_WARNING(TAG_CAM, "Unknown sensor PID 0x%04x — driver defaults kept",
+                        static_cast<unsigned>(s->id.PID));
+            break;
+    }
+}
+
 camera_fb_t* current_fb = nullptr;
 
 // Deadline after which the sensor's 3A loops are assumed converged. Armed by
@@ -135,14 +206,7 @@ auto init() -> bool {
         return false;
     }
 
-    sensor_t* s = esp_camera_sensor_get();
-#if CAMERA_SENSOR == OV3660
-    if (s->id.PID == OV3660_PID) {
-        s->set_vflip(s, 1);
-        s->set_brightness(s, 1);
-        s->set_saturation(s, -2);
-    }
-#endif
+    applyBaseProfile(esp_camera_sensor_get());
 
     // Start the clock NOW, not at the shutter. Everything setup() does after
     // this point — bootConfig, USB MSC, the Core-1 task, the BLE stack,

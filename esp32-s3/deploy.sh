@@ -15,6 +15,7 @@
 # Supported cameras map to PlatformIO envs (see platformio.ini):
 #   OV3660 -> realhw_ov3660
 #   OV2640 -> realhw
+#   OV5640 -> realhw_ov5640   (UNVERIFIED on hardware — see platformio.ini)
 #
 # --enable-usb-msc sets USB_MSC=1, which makes scripts/usb_msc_flag.py strip the
 # board's -DARDUINO_USB_MODE=1 (USB-Serial-JTAG) and build in USB-OTG mode with
@@ -69,8 +70,9 @@ done
 case "${CAMERA^^}" in
     OV3660) ENV="realhw_ov3660" ;;
     OV2640) ENV="realhw" ;;
+    OV5640) ENV="realhw_ov5640" ;;
     *)
-        echo "Unsupported camera: '$CAMERA' (expected OV3660 or OV2640)" >&2
+        echo "Unsupported camera: '$CAMERA' (expected OV3660, OV2640 or OV5640)" >&2
         exit 1
         ;;
 esac
