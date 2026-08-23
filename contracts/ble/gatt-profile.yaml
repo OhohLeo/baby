@@ -47,6 +47,8 @@ services:
       #              (logged and ignored) and no PREF: token is ever emitted.
       #  - NEW (remote-photo): CAPTURE (trigger one JPEG capture → PHOTO:<id>
       #              or PHOTO_FAILED notify).
+      #  - NEW (photo-quality): GET_CAM / SET_CAM:<key>=<value> (read and
+      #              change the camera settings → CAM:<csv> notify).
       #  - NEW (switchable-transport): SWITCH:<kind> (request active-transport
       #              switch → SWITCHING:<kind>, then TRANSPORT:<kind> on
       #              success or SWITCH_FAILED:<kind> on failure; see below).
@@ -103,6 +105,46 @@ services:
       # ignored (logged); the in-flight attempt's single notification is the
       # only reply. CAPTURE is a valid command and resets the inactivity
       # timer like every other opcode.
+      #
+      # GET_CAM / SET_CAM:<key>=<value> (NORMATIVE, photo-quality): read and
+      # change the camera settings. HTTP parity is GET /camera and
+      # PUT /camera (contracts/http/openapi.yaml).
+      #
+      # GET_CAM is a bare UTF-8 string with no argument. Both opcodes answer
+      # with exactly one CAM:<csv> Status notify carrying the settings now in
+      # force.
+      #
+      # SET_CAM:<key>=<value> parses on the FIRST ':' like every other
+      # prefixed opcode, then splits the remainder on the FIRST '='. One key
+      # per command — a client changing several settings sends several
+      # commands, which keeps the payload inside the smallest negotiated MTU
+      # without a continuation protocol.
+      #
+      #   key              value
+      #   light_frequency  hz50 | hz60 | auto
+      #   exposure_bias    -2 | -1 | 0 | 1 | 2
+      #   low_light        on | off | auto
+      #   orientation      normal | flip | mirror | rotate180
+      #
+      # An unknown key, or a value outside the set above, is REJECTED
+      # SILENTLY: no CAM: notify is emitted and the settings in force are left
+      # unchanged (the same rejection shape the retired SET_PREF: used, and
+      # HTTP 400 on PUT /camera). A client that needs confirmation follows up
+      # with GET_CAM.
+      #
+      # These are SEMANTIC settings, not raw sensor registers, and that is
+      # load-bearing rather than stylistic: the same esp32-camera setter has
+      # incompatible meanings across the supported sensors (set_aec2 is an AEC
+      # algorithm select on one family and night mode on the other; set_dcw is
+      # downsizing on one and advanced AWB on the other; set_gainceiling takes
+      # an enum on one and a raw fixed-point gain on the other). A client
+      # driving registers directly would be wrong on at least one sensor. The
+      # device maps each setting to whatever the fitted silicon needs.
+      #
+      # Settings persist across power cycles and deep sleep. A change takes
+      # effect on the NEXT capture, not one already in flight, and restarts
+      # the sensor's settling period. Both opcodes are valid commands and
+      # reset the inactivity timer like every other opcode.
       #
       # PING is the link-level heartbeat: the device resets its inactivity
       # timer on it (as on any valid command) and acks it with a PONG Status
@@ -198,6 +240,35 @@ services:
       # capture attempt; bare token, no reason argument. Never emit both
       # PHOTO:<id> and PHOTO_FAILED for the same attempt. When no central is
       # subscribed to Status, notifications are fire-and-forget (not queued).
+      #
+      # CAM:<csv> (NORMATIVE, photo-quality): the camera settings now in
+      # force. Emitted exactly once in reply to GET_CAM, and once in reply to
+      # a SET_CAM: that was accepted. A REJECTED SET_CAM: emits nothing (see
+      # the Command characteristic), so the absence of this token is the
+      # rejection signal.
+      #
+      # <csv> is comma-separated key=value pairs. Parse by splitting the token
+      # on the FIRST ":" only, then the remainder on ",", then each pair on
+      # its FIRST "=". No value in this vocabulary contains "," or "=".
+      #
+      #   CAM:light_frequency=hz50,exposure_bias=0,low_light=auto,
+      #       orientation=normal,sensor=OV3660,resolution=2048x1536,
+      #       jpeg_quality=10
+      #   (one line on the wire; wrapped here only for readability)
+      #
+      # The first four keys are the writable settings and mirror the
+      # SET_CAM: vocabulary exactly. sensor, resolution and jpeg_quality are
+      # READ-ONLY facts about the fitted camera, for display. Order is not
+      # guaranteed and the app MUST ignore keys it does not recognise, so
+      # read-only keys can be added without breaking a client.
+      #
+      # exposure_bias MAY differ from a value just written, if the fitted
+      # sensor's range is narrower than the wire range — which is why an
+      # accepted SET_CAM: echoes the full settings rather than acking bare.
+      #
+      # The whole payload fits the smallest negotiated MTU comfortably; unlike
+      # NETWORKS:<csv> it is bounded by a fixed vocabulary, so there is no
+      # truncation rule.
       #
       # TRANSPORT:<kind> (NORMATIVE, v2): reply to STATUS. <kind> ∈ wifi_sta,
       # wifi_hotspot, ble, idle. `ble` is reported when the BLE Baby
