@@ -130,9 +130,16 @@ bool capturePhotoToStorage(uint32_t& outId) {
 
     // HOLD the frame: the preview is downscaled from this exact buffer, which
     // is what makes the two levels the same instant at the same exposure. It
-    // costs nothing to hold — fb_count is 1, but the next capture is blocked by
-    // this single-threaded task being busy either way, not by frame ownership.
+    // costs nothing to hold — the next capture is blocked by this
+    // single-threaded task being busy either way, not by frame ownership.
     // producePendingPreview() releases it on every path.
+    //
+    // (Was written when fb_count was 1. At cfg::CAMERA_FRAME_BUFFERS = 2 the
+    // driver keeps refilling the OTHER buffer while this one is held, so the
+    // hold is still safe — esp_camera_fb_get() marks a buffer in use until it
+    // is returned — but the SD write below now runs against concurrent capture
+    // DMA into PSRAM. If [SAVED] timing regresses on the bench, that is the
+    // first thing to look at.)
     s_pendingPreview.id = id;
     s_pendingPreview.data = result.data;
     s_pendingPreview.len = result.length;

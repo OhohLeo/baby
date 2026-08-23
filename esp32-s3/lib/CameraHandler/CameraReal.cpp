@@ -1,6 +1,9 @@
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
 
+#include <Arduino.h>  // millis() — the warm-up budget is wall-clock
+
 #include "CameraHandler.h"
+#include "Config.h"
 #include "Logger.h"
 #include "esp_camera.h"
 
@@ -45,6 +48,50 @@ constexpr int XCLK_FREQ_HZ = 20000000;
 
 camera_fb_t* current_fb = nullptr;
 
+// Deadline after which the sensor's 3A loops are assumed converged. Armed by
+// init() and re-armed by any settings change, because ISP/AEC/AWB register
+// writes only take effect on SUBSEQUENT frames, not immediately.
+uint32_t warm_until_ms = 0;
+
+auto armWarmup() -> void { warm_until_ms = millis() + cfg::CAMERA_WARMUP_BUDGET_MS; }
+
+// Signed difference so the millis() rollover at ~49.7 days cannot wedge the
+// drain loop into waiting another full period.
+auto warmupPending() -> bool { return static_cast<int32_t>(warm_until_ms - millis()) > 0; }
+
+// Spend whatever is left of the warm-up budget before the keeper frame.
+//
+// Normally a no-op: init() runs early in setup() and the budget has already
+// elapsed by the time a shutter press reaches Core 1. When it does drain, each
+// get/return cycle costs one frame period — returning the buffer is what lets
+// the driver capture a fresh frame, which is also why this cannot be replaced
+// by a plain delay() at fb_count 1.
+//
+// Runs on the Core-1 photo_capture task, which is not subscribed to the task
+// WDT; the Core-0 waiter feeds the WDT with its own chunked take.
+auto warmUp() -> void {
+    if (!warmupPending()) {
+        return;
+    }
+    const uint32_t started = millis();
+    uint32_t drained = 0;
+    while (warmupPending()) {
+        camera_fb_t* fb = esp_camera_fb_get();
+        if (fb == nullptr) {
+            // Never spin on a failing sensor: the capture below will report the
+            // real error. Leaving the deadline armed would re-enter this loop
+            // on every subsequent attempt.
+            LOG_WARNING(TAG_CAM, "[CAM] warmup aborted — frame grab failed");
+            warm_until_ms = millis();
+            break;
+        }
+        esp_camera_fb_return(fb);
+        drained++;
+    }
+    LOG_INFO(TAG_CAM, "[CAM] warmup drained %lu frames in %lu ms",
+             static_cast<unsigned long>(drained), static_cast<unsigned long>(millis() - started));
+}
+
 }  // namespace
 
 namespace camera_real {
@@ -73,8 +120,14 @@ auto init() -> bool {
     config.pixel_format = PIXFORMAT_JPEG;
     config.frame_size = PHOTO_FRAMESIZE;
     config.jpeg_quality = PHOTO_JPEG_QUALITY;
-    config.fb_count = 1;
+    config.fb_count = cfg::CAMERA_FRAME_BUFFERS;
     config.fb_location = CAMERA_FB_IN_PSRAM;
+    // Set EXPLICITLY. The `= {}` zero-init above yields CAMERA_GRAB_WHEN_EMPTY,
+    // which with more than one buffer would leave stale frames queued; LATEST
+    // keeps the queue at fb_count-1 so a completed frame evicts the oldest.
+    // Documented as a no-op at fb_count 1 (cfg::CAMERA_FRAME_BUFFERS escape
+    // hatch), which is why the warm-up drain below does not depend on it.
+    config.grab_mode = CAMERA_GRAB_LATEST;
 
     esp_err_t err = esp_camera_init(&config);
     if (err != ESP_OK) {
@@ -91,6 +144,13 @@ auto init() -> bool {
     }
 #endif
 
+    // Start the clock NOW, not at the shutter. Everything setup() does after
+    // this point — bootConfig, USB MSC, the Core-1 task, the BLE stack,
+    // advertising — is time the sensor spends converging for free.
+    armWarmup();
+    LOG_INFO(TAG_CAM, "[CAM] warmup armed (%lu ms budget)",
+             static_cast<unsigned long>(cfg::CAMERA_WARMUP_BUDGET_MS));
+
     LOG_INFO(TAG_CAM, "Camera initialized successfully");
     return true;
 }
@@ -101,6 +161,11 @@ auto capture() -> camera::CaptureResult {
         esp_camera_fb_return(current_fb);
         current_fb = nullptr;
     }
+
+    // Ordering matters: AFTER the defensive release above (so the drain has a
+    // buffer to cycle) and BEFORE the keeper grab. Normally returns instantly —
+    // see cfg::CAMERA_WARMUP_BUDGET_MS.
+    warmUp();
 
     current_fb = esp_camera_fb_get();
     if (current_fb == nullptr) {

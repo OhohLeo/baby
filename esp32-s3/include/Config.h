@@ -63,6 +63,45 @@ constexpr size_t MAX_JPEG_SIZE = 1048576;
 constexpr size_t MAX_JPEG_SIZE = 4096;
 #endif
 
+// --- Camera warm-up (features/2026-08-23-1405-23536a1b-photo-quality §4.3) ---
+//
+// The sensor's AEC/AGC/AWB are closed loops that need frames to converge. The
+// device deep-sleeps and re-runs setup() on every wake, so WITHOUT this budget
+// every photo — not just the first after boot — is taken before the camera has
+// settled. That is the dark / colour-cast result.
+//
+// Spent as WALL-CLOCK, not a frame count: frame rate varies ~5x with
+// resolution, so "discard 5 frames" means ~200 ms at QVGA and ~1 s at QXGA.
+// The clock starts at camera::init(), which runs early in setup(), so the
+// budget is normally already spent by the time the shutter is pressed and
+// camera::warmUp() returns without draining anything. Only the REMAINDER is
+// ever paid on the capture path.
+//
+// Tune from the bench: measure shutter -> [SAVED] on real hardware. Below the
+// 500 ms chunked take in CaptureService (which feeds the WDT), so no watchdog
+// interaction.
+constexpr uint32_t CAMERA_WARMUP_BUDGET_MS = 800;
+
+// Frame buffers. 2 + CAMERA_GRAB_LATEST is what lets the sensor free-run and
+// converge DURING boot instead of on the shutter path.
+//
+// At fb_count 1 the driver captures one frame at init, fills its only buffer,
+// and then STOPS — so esp_camera_fb_get() hands back a frame taken microseconds
+// after power-on no matter how long the device has been awake. Waiting cannot
+// fix that; only returning the buffer lets a fresh frame be captured. Note
+// CAMERA_GRAB_LATEST is documented as a no-op at fb_count 1.
+//
+// Cost: one extra W*H/5 buffer in PSRAM (~262 KB at SXGA, ~629 KB at QXGA
+// against 8 MB) and continuous capture DMA for the whole session.
+//
+// ESCAPE HATCH: set this to 1 to stop the continuous background DMA. Warm-up
+// still works — it just gets paid at the shutter instead of during boot. Try
+// that first if the radios destabilise, before reverting anything.
+#ifndef CAMERA_FB_COUNT
+#define CAMERA_FB_COUNT 2
+#endif
+constexpr size_t CAMERA_FRAME_BUFFERS = CAMERA_FB_COUNT;
+
 constexpr size_t FILENAME_BUF_SIZE = 32;
 
 // Directory on the SD card where captured photos are stored. Created on demand
