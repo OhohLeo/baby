@@ -60,6 +60,96 @@ constexpr int OV_FAMILY_SATURATION = -2;
 #define OV2640_GAIN_CEILING GAINCEILING_16X
 #endif
 
+// Default mains frequency, overridable per build. 50 Hz covers Europe, most of
+// Asia and Africa; set -DCAMERA_LIGHT_FREQ_DEFAULT=1 for 60 Hz (North America,
+// Japan) or =2 for sensor auto-detect. Becomes the NVS default for the runtime
+// `light_frequency` setting.
+#ifndef CAMERA_LIGHT_FREQ_DEFAULT
+#define CAMERA_LIGHT_FREQ_DEFAULT 0
+#endif
+
+// --- OV2640 COM3, bank-1 register 0x0C ---
+//
+// The bank lives in bit 8 of the address for get_reg/set_reg
+// (read_reg(sensor, (reg >> 8) & 0x01, reg & 0xFF), BANK_DSP=0 BANK_SENSOR=1),
+// so sensor-bank 0x0C is addressed as 0x10C. Do NOT write BANK_SEL (0xFF)
+// directly: ov2640.c caches the current bank in a file-static, and a raw write
+// desyncs that cache so subsequent driver writes land in the wrong bank.
+constexpr int OV2640_COM3 = 0x10C;
+constexpr int OV2640_COM3_BAND_MASK = 0x06;
+constexpr int OV2640_COM3_BAND_60HZ = 0x00;
+constexpr int OV2640_COM3_BAND_AUTO = 0x02;
+constexpr int OV2640_COM3_BAND_50HZ = 0x04;
+
+// --- OV3660 / OV5640 ---
+// 0x3C01 bit7: 1 = manual band selection, 0 = auto-detect.
+// 0x3C00 bit2: 1 = 50 Hz, 0 = 60 Hz (only consulted in manual mode).
+constexpr int OV_FAMILY_HZ_CTRL01 = 0x3C01;
+constexpr int OV_FAMILY_HZ_CTRL01_MANUAL = 0x80;
+constexpr int OV_FAMILY_HZ_CTRL00 = 0x3C00;
+constexpr int OV_FAMILY_HZ_CTRL00_50HZ = 0x04;
+
+auto lightFrequencyName(camera::LightFrequency f) -> const char* {
+    switch (f) {
+        case camera::LightFrequency::Hz60:
+            return "60Hz";
+        case camera::LightFrequency::Auto:
+            return "auto";
+        case camera::LightFrequency::Hz50:
+        default:
+            return "50Hz";
+    }
+}
+
+// Select the mains-flicker band filter.
+//
+// This is the one image-quality control esp32-camera has no setter for. The
+// upstream request has been open with no maintainer reply since 2021
+// (esp32-camera#233), so the generic register API is the only route.
+//
+// Both sensor families already RUN a banding filter with both periods
+// programmed; only the selector is wrong. On OV2640 the driver never writes
+// COM3 at all — the COM3_BAND_* constants in ov2640_regs.h are dead code — so
+// the chip sits at its 60 Hz reset default. On OV3660/OV5640 the settings table
+// hard-codes manual 50 Hz. Under artificial light, getting this wrong is
+// visible on every single photo.
+auto applyLightFrequency(sensor_t* s, camera::LightFrequency freq) -> void {
+    if (s == nullptr || s->set_reg == nullptr) {
+        return;
+    }
+    switch (s->id.PID) {
+        case OV2640_PID: {
+            int band = OV2640_COM3_BAND_50HZ;
+            if (freq == camera::LightFrequency::Hz60) {
+                band = OV2640_COM3_BAND_60HZ;
+            } else if (freq == camera::LightFrequency::Auto) {
+                band = OV2640_COM3_BAND_AUTO;
+            }
+            s->set_reg(s, OV2640_COM3, OV2640_COM3_BAND_MASK, band);
+            break;
+        }
+
+        case OV3660_PID:
+        case OV5640_PID:
+            if (freq == camera::LightFrequency::Auto) {
+                // Clearing the manual bit hands the decision to the sensor. The
+                // OV5640 datasheet says the auto-detect tuning registers want
+                // vendor support, so this is the least reliable of the three.
+                s->set_reg(s, OV_FAMILY_HZ_CTRL01, OV_FAMILY_HZ_CTRL01_MANUAL, 0x00);
+                break;
+            }
+            s->set_reg(s, OV_FAMILY_HZ_CTRL01, OV_FAMILY_HZ_CTRL01_MANUAL,
+                       OV_FAMILY_HZ_CTRL01_MANUAL);
+            s->set_reg(s, OV_FAMILY_HZ_CTRL00, OV_FAMILY_HZ_CTRL00_50HZ,
+                       freq == camera::LightFrequency::Hz50 ? OV_FAMILY_HZ_CTRL00_50HZ : 0x00);
+            break;
+
+        default:
+            return;  // unknown silicon: leave the driver's defaults alone
+    }
+    LOG_INFO(TAG_CAM, "[CAM] light frequency %s", lightFrequencyName(freq));
+}
+
 // Corrections to esp32-camera's own defaults. Every line here fixes something
 // the driver gets wrong for this hardware; none of it is a taste choice, and
 // none of it is exposed on the wire.
@@ -206,7 +296,9 @@ auto init() -> bool {
         return false;
     }
 
-    applyBaseProfile(esp_camera_sensor_get());
+    sensor_t* sensor = esp_camera_sensor_get();
+    applyBaseProfile(sensor);
+    applyLightFrequency(sensor, static_cast<camera::LightFrequency>(CAMERA_LIGHT_FREQ_DEFAULT));
 
     // Start the clock NOW, not at the shutter. Everything setup() does after
     // this point — bootConfig, USB MSC, the Core-1 task, the BLE stack,
