@@ -134,6 +134,13 @@ paths:
         This endpoint only reads; capture is triggered via the control endpoint
         `POST /capture` (HTTP parity for the BLE `CAPTURE` opcode; see
         feature.md §2.1).
+
+
+        A photo is offered at two levels of detail, selected with the optional
+        `size` parameter and always reported back in `X-Photo-Size`. Both are
+        derived from the SAME captured frame, so they share the instant, the
+        exposure and the aspect ratio, and differ only in pixel dimensions and
+        byte count. A photo has one identity and two representations.
       tags:
         - Photos
       parameters:
@@ -147,6 +154,21 @@ paths:
             type: string
             pattern: '^[0-9]{1,6}$'
             example: "42"
+        - name: size
+          in: query
+          required: false
+          description: >-
+            Level of detail. `full` (the default, and what a client that omits
+            the parameter receives) returns the archived JPEG unchanged.
+            `preview` returns a much smaller JPEG of the SAME captured frame
+            when the device has one; when it does not, the device serves the
+            FULL photo with `200` — never an error. Unrecognised values are
+            treated as `full`. Inspect `X-Photo-Size` on the response to learn
+            which level was actually served.
+          schema:
+            type: string
+            enum: [full, preview]
+            default: full
         - name: If-None-Match
           in: header
           required: false
@@ -169,18 +191,46 @@ paths:
                 minimum: 0
             ETag:
               description: >-
-                Validator `"p<id>-<size>"`. A photo id's file is written once
-                per capture, so id+size identifies the stored bytes.
+                Validator, distinct per level of detail so a cached preview can
+                never satisfy a full-resolution revalidation. Full tier is
+                `"p<id>-<bytes>"`, unchanged from before this parameter
+                existed, so caches populated by older clients stay valid.
+                Preview tier is `"p<id>-p-<bytes>"`; the `-p-` infix cannot
+                occur in the full form, so the two can never collide. A photo
+                id's file is written once per capture, so id+bytes identifies
+                the stored bytes.
               schema:
                 type: string
                 example: '"p42-98303"'
             Cache-Control:
               description: >-
-                `no-cache` — clients MUST revalidate with `If-None-Match`
-                before reusing a cached copy.
+                Per level of detail. Full tier is `no-cache` (unchanged):
+                clients MUST revalidate with `If-None-Match` before reusing a
+                cached copy. Preview tier is `private, max-age=300`, so
+                re-opening a photo within five minutes costs no round trip at
+                all; `private` because these are images from a personal device
+                and no shared cache may store them. Staleness is capped at five
+                minutes and self-heals with no user action, and the device
+                additionally drops its own preview cache whenever identifiers
+                may have been reissued, so it never serves a stale preview even
+                inside that window.
               schema:
                 type: string
                 example: no-cache
+            X-Photo-Size:
+              description: >-
+                Which level of detail this response actually carries. Present
+                on EVERY `200` and `304` of this endpoint, at both levels — a
+                client needs it to confirm `preview` as much as to detect
+                `full`. A client that asked for `preview` and reads `full` has
+                been served the substitution and can skip its own
+                full-resolution follow-up. An ABSENT header MUST be read as
+                `full`: firmware predating this parameter ignores it and sends
+                no header, which is the same substitution.
+              schema:
+                type: string
+                enum: [full, preview]
+                example: preview
           content:
             image/jpeg:
               schema:
@@ -196,6 +246,16 @@ paths:
               schema:
                 type: string
                 example: '"p42-98303"'
+            X-Photo-Size:
+              description: >-
+                Same level of detail as the 200 response would have carried.
+                Emitted on the 304 as well, because a warm client revalidating
+                its cache is exactly the client that most needs to know which
+                level it holds.
+              schema:
+                type: string
+                enum: [full, preview]
+                example: preview
         '400':
           description: Malformed identifier (non-numeric, empty, or more than 6 digits)
           content:

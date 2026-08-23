@@ -12,6 +12,7 @@
 #include "HttpServer.h"
 #include "Logger.h"
 #include "PowerSession.h"
+#include "PreviewStore.h"
 #include "RgbLed.h"
 #include "Storage.h"
 #include "Transport.h"
@@ -65,6 +66,9 @@ void setup() {
     initLogger();
     // SD mutex must exist before the Core-1 capture task can contend for it.
     storage::initSdLock();
+    // Same reason: the preview cache is written on Core 1 and read on loopTask,
+    // so its metadata mutex must exist before either can touch it.
+    previewStore::init();
     // Serialise logger SD flush against Core-1 capture / HTTP (Logger stays
     // Storage-agnostic via function-pointer hooks).
     logger::setSdLockHooks(storage::lockSd, storage::unlockSd);

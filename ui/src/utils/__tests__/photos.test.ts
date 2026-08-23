@@ -28,6 +28,24 @@ describe('photoUrl', () => {
     expect(photoUrl('http://192.168.1.42', 42)).toBe('http://192.168.1.42/photos/42');
     expect(photoUrl('http://192.168.1.42', 0)).toBe('http://192.168.1.42/photos/0');
   });
+
+  it('keeps the full tier byte-identical to the pre-feature URL', () => {
+    // Load-bearing, not cosmetic: browser HTTP cache entries, Fresco's
+    // URI-keyed disk cache, the Prism mock and the existing Playwright route
+    // all key on this exact string. The contract's `default: full` is what
+    // makes omitting the parameter correct.
+    expect(photoUrl('http://192.168.1.42', 42, 'full')).toBe('http://192.168.1.42/photos/42');
+    expect(photoUrl('http://192.168.1.42', 42, 'full')).toBe(photoUrl('http://192.168.1.42', 42));
+  });
+
+  it('asks for the preview level with the contract wire value', () => {
+    // `thumb` is this app's internal layer name; `preview` is the contract's
+    // enum value. The wire must never see `thumb`.
+    expect(photoUrl('http://192.168.1.42', 42, 'thumb')).toBe(
+      'http://192.168.1.42/photos/42?size=preview',
+    );
+    expect(photoUrl('http://192.168.1.42', 42, 'thumb')).not.toContain('thumb');
+  });
 });
 
 describe('PHOTO_ID_PATTERN', () => {

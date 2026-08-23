@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { makeDevice } from '@/__tests__/test-support';
 import { PHOTO_CAPTURE_TIMEOUT_MS } from '@/constants/ble';
+import { PHOTO_THUMB_TIMEOUT_MS } from '@/constants/photos';
 import type { Device } from '@/types/device';
 
 import PhotosScreen from '@/screens/PhotosScreen';
@@ -26,6 +27,49 @@ const mockPostCapture = jest.fn();
 jest.mock('@/services/http', () => ({
   __esModule: true,
   postCapture: (...args: unknown[]) => mockPostCapture(...args),
+}));
+
+/**
+ * `LOAD_FULL_PHOTO` ships defaulted OFF, but the full-resolution leg is live,
+ * contract-required code — so its behaviour has to stay asserted. A getter
+ * rather than a fixed value: the screen reads the flag on every render, so
+ * flipping `mockFlags` mid-suite switches modes without re-requiring modules.
+ * Defaults to the real shipped value so anything that does not opt in
+ * exercises what users actually get.
+ */
+const mockFlags = { loadFullPhoto: false };
+jest.mock('@/constants/photos', () => {
+  const actual = jest.requireActual('@/constants/photos');
+  // `defineProperty` rather than a getter inside the object literal: the
+  // spread would INVOKE the getter while building the module object, which
+  // happens on the first import — before `mockFlags` has been initialised.
+  return Object.defineProperty({ ...actual }, 'LOAD_FULL_PHOTO', {
+    get: () => mockFlags.loadFullPhoto,
+    enumerable: true,
+  });
+});
+
+/** Force the full-resolution leg on for one test. */
+function withFullPhoto() {
+  mockFlags.loadFullPhoto = true;
+}
+
+const mockGetCachedThumb = jest.fn();
+const mockCacheThumb = jest.fn();
+const mockPurgeDeviceThumbs = jest.fn();
+jest.mock('@/utils/photo-cache', () => ({
+  __esModule: true,
+  getCachedThumb: (...args: unknown[]) => mockGetCachedThumb(...args),
+  cacheThumb: (...args: unknown[]) => mockCacheThumb(...args),
+  purgeDeviceThumbs: (...args: unknown[]) => mockPurgeDeviceThumbs(...args),
+}));
+
+// `Image.prefetch` does not exist on the jest react-native mock, where Image is
+// a host string — which is exactly why the call lives in its own module.
+const mockSeedImageCache = jest.fn();
+jest.mock('@/utils/image-prefetch', () => ({
+  __esModule: true,
+  seedImageCache: (...args: unknown[]) => mockSeedImageCache(...args),
 }));
 
 // Shared stubs — see `@/__tests__/test-support` for why they are not inline.
@@ -154,6 +198,11 @@ describe('PhotosScreen', () => {
     mockPhotoHandlers = null;
     mockPanelDevice = { ...mockBaseDevice };
     Object.keys(mockLatestByDeviceId).forEach((k) => delete mockLatestByDeviceId[k]);
+    mockFlags.loadFullPhoto = false;
+    mockGetCachedThumb.mockReset().mockReturnValue(null);
+    mockCacheThumb.mockReset().mockResolvedValue(null);
+    mockPurgeDeviceThumbs.mockClear();
+    mockSeedImageCache.mockClear();
   });
 
   afterEach(() => {
@@ -363,6 +412,293 @@ describe('PhotosScreen', () => {
 
       // Twice on purpose: once as the preview state, once as the capture hint.
       expect(screen.getAllByText('photos.waitingForWifi').length).toBeGreaterThan(0);
+    });
+  });
+
+  /**
+   * Two-tier preview: a small `?size=preview` layer shown immediately, with
+   * the full-resolution photo revealed over it once it lands.
+   */
+  describe('two-tier preview', () => {
+    const THUMB_URL = 'http://192.168.4.1/photos/7?size=preview';
+    const FULL_URL = 'http://192.168.4.1/photos/7';
+
+    /** Every mounted <Image>, in tree order: thumb first, full second. */
+    function images() {
+      return screen.UNSAFE_root.findAll((n) => String(n.type) === 'Image');
+    }
+    function uris() {
+      return images().map((n) => (n.props as { source: { uri: string } }).source.uri);
+    }
+
+    function renderWithPhoto() {
+      mockPanelDevice = makeHighDevice();
+      mockLatestByDeviceId[mockPanelDevice.id] = 7;
+      render(<PhotosScreen />);
+    }
+
+    async function settle() {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+
+    /** Fire a load-lifecycle event on one layer and let React flush. */
+    async function fireOn(layer: number, event: 'load' | 'error' | 'loadStart') {
+      await act(async () => {
+        fireEvent(images()[layer], event);
+      });
+    }
+
+    /**
+     * Render with a cached-miss thumb that resolves to `level`, then walk the
+     * thumb layer to `outcome`. Returns with the full layer mounted (unless
+     * the device substituted the full photo, in which case there isn't one).
+     */
+    async function thumbArrives(level: 'preview' | 'full' | 'unknown', uri = 'file:///t.jpg') {
+      mockCacheThumb.mockResolvedValue({ uri, level });
+      renderWithPhoto();
+      await settle();
+      await fireOn(0, 'load');
+    }
+
+    it('renders a cached thumb with no network request at all', async () => {
+      mockGetCachedThumb.mockReturnValue({ uri: 'file:///cache/dev-7.jpg', level: 'preview' });
+      renderWithPhoto();
+      await settle();
+
+      expect(uris()).toContain('file:///cache/dev-7.jpg');
+      expect(mockCacheThumb).not.toHaveBeenCalled();
+    });
+
+    it('requests the preview level on a cache miss and renders the file it wrote', async () => {
+      mockCacheThumb.mockResolvedValue({ uri: 'file:///cache/dev-7.jpg', level: 'preview' });
+      renderWithPhoto();
+      await settle();
+
+      expect(mockCacheThumb).toHaveBeenCalledTimes(1);
+      expect(mockCacheThumb.mock.calls[0][2]).toBe(THUMB_URL);
+      expect(uris()).toContain('file:///cache/dev-7.jpg');
+    });
+
+    it('falls back to the network URL when the cache fails, with no error shown', async () => {
+      mockCacheThumb.mockResolvedValue(null);
+      renderWithPhoto();
+      await settle();
+
+      expect(uris()).toContain(THUMB_URL);
+      expect(screen.queryByText('photos.loadFailed')).toBeNull();
+    });
+
+    it('mounts the full layer only after the thumb settles, and keeps the thumb', async () => {
+      withFullPhoto();
+      mockCacheThumb.mockResolvedValue({ uri: 'file:///t.jpg', level: 'preview' });
+      renderWithPhoto();
+      await settle();
+
+      // Thumb alone until its load resolves — the full leg must not race it
+      // onto a server that serves one connection at a time.
+      expect(uris()).toEqual(['file:///t.jpg']);
+
+      await fireOn(0, 'load');
+      expect(uris()).toEqual(['file:///t.jpg', FULL_URL]);
+    });
+
+    it('shows the full photo without unmounting the thumb underneath', async () => {
+      withFullPhoto();
+      await thumbArrives('preview');
+      await fireOn(1, 'load');
+
+      // Both layers still mounted: dropping the bottom one at the swap is the
+      // classic blank-frame bug.
+      expect(uris()).toEqual(['file:///t.jpg', FULL_URL]);
+      expect(screen.getByLabelText('photos.previewLabel')).toBeTruthy();
+      expect(screen.queryByText('photos.loadFailed')).toBeNull();
+      expect(screen.queryByLabelText('photos.loadingFull')).toBeNull();
+    });
+
+    it('KEEPS the preview on screen when the full photo fails', async () => {
+      withFullPhoto();
+      // The acceptance criterion this whole feature turns on: a visible
+      // picture is never replaced by an error message.
+      await thumbArrives('preview');
+      await fireOn(1, 'error');
+
+      expect(uris()).toContain('file:///t.jpg');
+      expect(screen.queryByText('photos.loadFailed')).toBeNull();
+      // Its own label, not `photos.retry`: this marker is the only thing that
+      // tells "preview up, full photo failed" from "full photo up" for an E2E
+      // runner, since both render nothing but an image.
+      expect(screen.getByLabelText('photos.retryFullPhoto')).toBeTruthy();
+    });
+
+    it('surfaces an error only when BOTH levels fail', async () => {
+      withFullPhoto();
+      mockCacheThumb.mockResolvedValue(null);
+      renderWithPhoto();
+      await settle();
+      await fireOn(0, 'error');
+      await fireOn(1, 'error');
+
+      expect(screen.getByText('photos.loadFailed')).toBeTruthy();
+      expect(screen.getByLabelText('photos.retry')).toBeTruthy();
+    });
+
+    it('promotes to the full leg silently when the thumb fails', async () => {
+      withFullPhoto();
+      mockCacheThumb.mockResolvedValue(null);
+      renderWithPhoto();
+      await settle();
+      await fireOn(0, 'error');
+
+      expect(uris()).toContain(FULL_URL);
+      expect(screen.queryByText('photos.loadFailed')).toBeNull();
+    });
+
+    it('suppresses the second request when the device served the full photo', async () => {
+      withFullPhoto();
+      // X-Photo-Size: full — old firmware, or a preview it could not produce.
+      // The bytes on screen ARE the full photo; fetching again would put two
+      // 250-500 KB streams on a single-connection server.
+      await thumbArrives('full', THUMB_URL);
+
+      expect(uris()).toEqual([THUMB_URL]);
+      expect(uris()).not.toContain(FULL_URL);
+      expect(screen.getByLabelText('photos.previewLabel')).toBeTruthy();
+    });
+
+    it('still runs the full leg when the served level is unknown', async () => {
+      withFullPhoto();
+      // The header-blind path. Collapsing 'unknown' to 'full' here would pin
+      // the app at preview resolution forever.
+      await thumbArrives('unknown', THUMB_URL);
+
+      expect(uris()).toEqual([THUMB_URL, FULL_URL]);
+    });
+
+    it('keeps every load handler identity-stable across the thumb resolving', async () => {
+      withFullPhoto();
+      // THE regression guard. react-native-web keeps onLoadStart/onLoad/
+      // onError in the deps of its internal load effect, and that effect
+      // aborts the in-flight request when it re-runs. A full-layer handler
+      // whose identity changed when the thumb finished would restart a
+      // half-downloaded 250-500 KB photo — silently, with no failing test
+      // anywhere else.
+      mockCacheThumb.mockResolvedValue({ uri: 'file:///t.jpg', level: 'preview' });
+      mockPanelDevice = makeHighDevice();
+      mockLatestByDeviceId[mockPanelDevice.id] = 7;
+      const { rerender } = render(<PhotosScreen />);
+      await settle();
+      await act(async () => {
+        fireEvent(images()[0], 'load');
+      });
+
+      type Handlers = { onLoad: unknown; onError: unknown; onLoadStart: unknown };
+      const before = images()[1].props as Handlers;
+      // The realistic churn: `updateDevice` rebuilds the Device object on
+      // every patch (a TRANSPORT: token, an HTTP status sync, a retry tick),
+      // so the screen re-renders constantly with the same photo on screen.
+      await act(async () => {
+        mockPanelDevice = makeHighDevice();
+        rerender(<PhotosScreen />);
+      });
+      const after = images()[1].props as Handlers;
+
+      expect(Object.is(before.onLoad, after.onLoad)).toBe(true);
+      expect(Object.is(before.onError, after.onError)).toBe(true);
+      expect(Object.is(before.onLoadStart, after.onLoadStart)).toBe(true);
+    });
+
+    it('seeds the platform image cache once per thumb', async () => {
+      await thumbArrives('preview');
+      await fireOn(0, 'load');
+
+      expect(mockSeedImageCache).toHaveBeenCalledTimes(1);
+      expect(mockSeedImageCache).toHaveBeenCalledWith('file:///t.jpg');
+    });
+
+    it('does not touch the network when the device is not reachable', async () => {
+      mockPanelDevice = makeHighDevice({ wifiState: 'disconnected', ip: undefined });
+      mockLatestByDeviceId[mockPanelDevice.id] = 7;
+      render(<PhotosScreen />);
+      await settle();
+
+      expect(screen.getAllByText('photos.waitingForWifi').length).toBeGreaterThan(0);
+      expect(mockCacheThumb).not.toHaveBeenCalled();
+      expect(images()).toHaveLength(0);
+    });
+
+    it('gives up on the thumb after PHOTO_THUMB_TIMEOUT_MS and moves on', async () => {
+      withFullPhoto();
+      mockCacheThumb.mockResolvedValue(null);
+      renderWithPhoto();
+      await settle();
+      await fireOn(0, 'loadStart');
+      await act(async () => {
+        jest.advanceTimersByTime(PHOTO_THUMB_TIMEOUT_MS + 1);
+      });
+
+      expect(uris()).toContain(FULL_URL);
+      expect(screen.queryByText('photos.loadFailed')).toBeNull();
+    });
+    /**
+     * The shipped default. `LOAD_FULL_PHOTO` is off, so no second leg ever
+     * runs and `full` stays `'idle'` forever — which makes a settled thumb the
+     * TERMINAL state. Get this wrong and the card strands: a loaded thumb sits
+     * under a permanent "loading the full photo" badge, and a failed thumb
+     * spins forever waiting for a leg that will never report.
+     */
+    describe('with LOAD_FULL_PHOTO off (the shipped default)', () => {
+      it('never requests the full-resolution photo', async () => {
+        await thumbArrives('preview');
+
+        expect(uris()).toEqual(['file:///t.jpg']);
+        expect(uris()).not.toContain(FULL_URL);
+        // Only the preview level was ever asked for.
+        expect(mockCacheThumb.mock.calls[0][2]).toBe(THUMB_URL);
+      });
+
+      it('treats a settled thumb as the finished state, not a loading one', async () => {
+        await thumbArrives('preview');
+
+        // The photo is labelled and no progress affordance is left behind.
+        expect(screen.getByLabelText('photos.previewLabel')).toBeTruthy();
+        expect(screen.queryByLabelText('photos.loadingFull')).toBeNull();
+        expect(screen.queryByLabelText('photos.retryFullPhoto')).toBeNull();
+        expect(screen.queryByText('photos.loadFailed')).toBeNull();
+      });
+
+      it('surfaces an error when the thumb fails, rather than spinning forever', async () => {
+        // With no second leg to wait on, a failed thumb is the end of the
+        // road. The old condition required `full === 'failed'`, which can
+        // never happen while the switch is off.
+        mockCacheThumb.mockResolvedValue(null);
+        renderWithPhoto();
+        await settle();
+        await fireOn(0, 'error');
+
+        expect(screen.getByText('photos.loadFailed')).toBeTruthy();
+        expect(screen.getByLabelText('photos.retry')).toBeTruthy();
+      });
+
+      it('still displays full-resolution bytes the device substituted', async () => {
+        // `X-Photo-Size: full` handling is independent of the switch: whatever
+        // the device sent for the preview request is simply displayed.
+        await thumbArrives('full', THUMB_URL);
+
+        expect(uris()).toEqual([THUMB_URL]);
+        expect(screen.getByLabelText('photos.previewLabel')).toBeTruthy();
+      });
+
+      it('still serves a cached thumb with no network request', async () => {
+        // The disk cache is untouched by the switch.
+        mockGetCachedThumb.mockReturnValue({ uri: 'file:///cache/x.jpg', level: 'preview' });
+        renderWithPhoto();
+        await settle();
+
+        expect(uris()).toEqual(['file:///cache/x.jpg']);
+        expect(mockCacheThumb).not.toHaveBeenCalled();
+      });
     });
   });
 });

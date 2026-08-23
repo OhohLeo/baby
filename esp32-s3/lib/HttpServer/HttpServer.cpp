@@ -13,6 +13,7 @@
 #include "DeepSleep.h"
 #include "Logger.h"
 #include "PhotoStore.h"
+#include "PreviewStore.h"
 #include "Storage.h"
 #include "WifiManager.h"
 
@@ -221,6 +222,56 @@ void handleGetPhotoNoId() {
     pServer->send(400, "application/json", "{\"error\":\"invalid photo id\"}");
 }
 
+// Stream a pinned preview straight out of PSRAM. Same chunked write loop and
+// same watchdog/deadline contract as the full path, but with NO SdLock and no
+// File handle — which is exactly what lets a cached preview be served while a
+// USB host owns the card.
+static void sendPreview(uint32_t id, const previewStore::Handle& preview) {
+    // Headers BEFORE the If-None-Match branch, deliberately: WebServer emits
+    // queued headers on whichever send() runs, so putting X-Photo-Size below
+    // the branch would strip it from every 304 — and a client whose entire
+    // substitution test is "is this header `preview`?" would then misread every
+    // revalidation as a fallback to the full photo.
+    std::array<char, 40> etag{};
+    snprintf(etag.data(), etag.size(), "\"p%u-p-%u\"", static_cast<unsigned int>(id),
+             static_cast<unsigned int>(preview.len));
+    pServer->sendHeader("ETag", etag.data());
+    pServer->sendHeader("Cache-Control", cfg::HTTP_PREVIEW_CACHE_CONTROL);
+    pServer->sendHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_PREVIEW);
+    if (pServer->header("If-None-Match") == etag.data()) {
+        pServer->send(304, cfg::HTTP_CONTENT_TYPE_JPEG, "");
+        return;
+    }
+
+    pServer->setContentLength(preview.len);
+    pServer->send(200, cfg::HTTP_CONTENT_TYPE_JPEG, "");
+
+    WiFiClient client = pServer->client();
+    client.setNoDelay(true);
+    const uint32_t txStartMs = millis();
+    size_t sent = 0;
+    while (sent < preview.len && client.connected()) {
+        esp_task_wdt_reset();
+        if (millis() - txStartMs > cfg::HTTP_TRANSFER_DEADLINE_MS) {
+            LOG_WARNING(TAG_HTTP, "Preview %u transfer deadline — dropping wedged client",
+                        static_cast<unsigned int>(id));
+            break;
+        }
+        const size_t remaining = preview.len - sent;
+        const size_t toWrite = std::min(remaining, cfg::HTTP_PHOTO_TX_CHUNK_SIZE);
+        const size_t written = client.write(preview.data + sent, toWrite);
+        if (written == 0) {
+            break;  // peer gone
+        }
+        sent += written;
+    }
+    const uint32_t elapsedMs = millis() - txStartMs;
+    LOG_INFO(TAG_HTTP, "Preview %u sent: %zu/%zu bytes in %lu ms (RSSI %d dBm, heap %u)",
+             static_cast<unsigned int>(id), sent, preview.len,
+             static_cast<unsigned long>(elapsedMs), static_cast<int>(WiFi.RSSI()),
+             static_cast<unsigned int>(ESP.getFreeHeap()));
+}
+
 void handleGetPhoto() {
     noteActivity();
     if (s_transferPowerHook != nullptr) {
@@ -231,6 +282,43 @@ void handleGetPhoto() {
     if (!photoStore::parseId(raw.c_str(), id)) {
         pServer->send(400, "application/json", "{\"error\":\"invalid photo id\"}");
         return;
+    }
+
+    // Level of detail. An unrecognised value is treated as `full`: an invalid
+    // enum is a client bug, and answering 400 would create exactly the "error
+    // that only exists because of this feature" the contract forbids. An absent
+    // parameter takes the existing path with zero behavioural change.
+    const String sizeArg = pServer->arg(cfg::HTTP_ARG_PHOTO_SIZE);
+    const bool wantPreview = sizeArg == cfg::HTTP_PHOTO_SIZE_PREVIEW;
+    if (!wantPreview && sizeArg.length() > 0 && sizeArg != cfg::HTTP_PHOTO_SIZE_FULL) {
+        LOG_WARNING(TAG_HTTP, "Unknown size '%s' — serving full", sizeArg.c_str());
+    }
+
+    // The preview tiers run BEFORE the mount check on purpose: tier 1 is pure
+    // RAM, so a cached preview is served correctly while USB MSC owns the card
+    // and storage::isSuspended() is true. A miss falls through to the full path
+    // and produces today's 503/404, unchanged.
+    if (wantPreview) {
+        // TIER 0 — the app requests the preview ~30 ms after the capture
+        // response, so the common case is hit-in-progress. This bounded wait is
+        // what buys the sub-second picture. Reachable only while a generation
+        // for THIS id is in flight, so at most one request can ever be waiting.
+        if (previewStore::isGenerating(id)) {
+            (void)previewStore::waitFor(id, cfg::HTTP_PREVIEW_WAIT_TIMEOUT_MS);
+        }
+        // TIER 1 — PSRAM LRU. TIER 2 — the thumb on the card, promoted into the
+        // LRU so the next open is a tier-1 hit.
+        previewStore::Handle preview = previewStore::acquire(id);
+        if (!preview.valid) {
+            preview = previewStore::acquireFromStorage(id);
+        }
+        if (preview.valid) {
+            sendPreview(id, preview);
+            previewStore::release(preview);
+            return;
+        }
+        // TIER 3 — no preview anywhere. Never an error: fall through to full.
+        LOG_INFO(TAG_HTTP, "Preview %u miss — serving full", static_cast<unsigned int>(id));
     }
 
     if (!storage::ensureMounted()) {
@@ -266,11 +354,15 @@ void handleGetPhoto() {
     // every use (a saturated-id overwrite is still caught) while letting a
     // remount of an unchanged photo cost a ~100-byte 304 instead of another
     // full stream through this single-connection server.
-    std::array<char, 32> etag{};
+    std::array<char, 40> etag{};
     snprintf(etag.data(), etag.size(), "\"p%u-%u\"", static_cast<unsigned int>(id),
              static_cast<unsigned int>(expected));
     pServer->sendHeader("ETag", etag.data());
     pServer->sendHeader("Cache-Control", "no-cache");
+    // Above the If-None-Match branch so it rides the 304 too — see sendPreview.
+    // On this path the value is always `full`, which is how a client that ASKED
+    // for a preview detects the substitution.
+    pServer->sendHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_FULL);
     if (pServer->header("If-None-Match") == etag.data()) {
         {
             storage::SdLock guard;

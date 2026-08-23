@@ -30,6 +30,11 @@ from bleak_conftest import real_ble_device, status_collector  # noqa: F401
 # conftest by name, so its fixture has to be imported here to be registered.
 from usb_msc_conftest import usb_msc_console  # noqa: F401
 
+# Same story again for the photo detail-tier witnesses: `preview_http.py` is a
+# helper module, not a conftest, so its fixtures have to be imported here to be
+# registered with pytest.
+from preview_http import captured_photo_id, device_http_ip  # noqa: F401
+
 
 def pytest_configure(config: pytest.Config) -> None:
     """Register custom markers so `-m "not bleak"` does not warn."""

@@ -45,6 +45,34 @@ jest.mock('react-native', () => ({
   TextInput: 'TextInput',
   Image: 'Image',
   ActivityIndicator: 'ActivityIndicator',
+  // Reveal animation for the two-layer photo preview. `timing().start()`
+  // completes synchronously so tests observe the settled opacity without
+  // fake timers; `Value` records the last value so a test can assert the
+  // reduce-motion path jumped straight to 1.
+  Animated: {
+    View: 'Animated.View',
+    Value: class AnimatedValueMock {
+      value: number;
+      constructor(value: number) {
+        this.value = value;
+      }
+      setValue(next: number) {
+        this.value = next;
+      }
+    },
+    timing: (value: { setValue(n: number): void }, config: { toValue: number }) => ({
+      start: (cb?: (r: { finished: boolean }) => void) => {
+        value.setValue(config.toValue);
+        cb?.({ finished: true });
+      },
+      stop: () => {},
+    }),
+  },
+  Easing: { out: (fn: unknown) => fn, quad: (t: number) => t },
+  AccessibilityInfo: {
+    isReduceMotionEnabled: jest.fn(async () => false),
+    addEventListener: jest.fn(() => ({ remove: jest.fn() })),
+  },
   Linking: { openSettings: jest.fn(), openURL: jest.fn() },
   AppState: {
     currentState: 'active',
@@ -94,3 +122,32 @@ jest.mock('expo-constants', () => ({
 }));
 
 export {};
+
+// `expo-file-system` reaches expo-modules-core at import time, which needs
+// `__DEV__` and a native runtime. Only `photo-cache.ts` touches it, and its own
+// suite installs a richer in-memory fake over this one.
+jest.mock('expo-file-system', () => ({
+  File: class FileStub {
+    exists = false;
+    size = 0;
+    uri = '';
+    name = '';
+    lastModified: number | null = null;
+    create() {}
+    delete() {}
+    moveSync() {}
+    writableStream() {
+      return null;
+    }
+  },
+  Directory: class DirectoryStub {
+    exists = true;
+    create() {}
+    list(): unknown[] {
+      return [];
+    }
+  },
+  Paths: { cache: {} },
+}));
+
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));

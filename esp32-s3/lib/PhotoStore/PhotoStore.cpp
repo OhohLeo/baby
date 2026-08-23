@@ -161,6 +161,12 @@ bool reconcileWithStorage() {
     }
     // Scan completed and the counter is consistent with the card — only now is
     // there nothing left for a second reconcile to discover.
+    //
+    // CALLER OBLIGATION: reissuing the id space invalidates any cached preview
+    // keyed by id. The single caller (src/CaptureService.cpp) calls
+    // previewStore::clearAll("reconcile") right after this; a new caller must
+    // do the same. Not done here so the id counter stays free of preview
+    // concerns.
     s_reconciled = true;
     return true;
 }
