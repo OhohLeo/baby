@@ -153,11 +153,14 @@ const LibraryScreen = () => {
     },
   ]);
 
-  // Both halves of "a new photo appears at the top immediately": this one for
-  // a capture the user asks for here, and `useDeviceBleSession` for one taken
-  // by pressing the button on the camera itself. The index insert dates the
-  // photo to NOW rather than to the refresh that would otherwise discover it,
-  // which is the only way a timeline built on discovery dates gets real days.
+  // The capture the user asks for HERE. A photo taken by pressing the button on
+  // the camera arrives as a `PHOTO:<id>` announcement instead and is handled by
+  // `utils/status-effects`, which both transports share — so this path covers
+  // only the case where the app already knows the id from the HTTP response.
+  //
+  // Either way the index insert dates the photo to NOW rather than to the
+  // refresh that would otherwise discover it, which is the only way a timeline
+  // built on discovery dates gets real days.
   const notePhotoCaptured = usePhotoIndexStore((state) => state.notePhotoCaptured);
   const onCaptured = useCallback(
     (capturedDeviceId: string, photoId: number) => {
