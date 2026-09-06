@@ -88,6 +88,17 @@ bool waitFor(uint32_t id, uint32_t timeoutMs);
 // (capture::resumeAfterMsc). `reason` is a short label for the log line.
 void clearAll(const char* reason);
 
+// Drop every preview whose photo id is strictly below `before` — cache slots
+// AND the thumbs on the card.
+//
+// The counterpart to `photoStore::removeBelow`, and it must be called with the
+// same bound. A thumb outliving its photo is not merely stale: it occupies the
+// card that releasing the photo was meant to free, so skipping this turns a
+// release into a partial one that looks complete.
+//
+// Touches the card; call from loop() only.
+void evictBelow(uint32_t before);
+
 // Test helper: release every buffer and reset the statics.
 void resetForTest();
 

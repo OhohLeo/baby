@@ -8,6 +8,8 @@
 #include <freertos/semphr.h>
 
 #include <array>
+#include <cctype>
+#include <cstdlib>
 #include <cstring>
 
 #include "Config.h"
@@ -651,6 +653,104 @@ void previewStore::clearAll(const char* reason) {
     if (dropped > 0) {
         LOG_INFO(TAG_CAM, "[PREVIEW] cache cleared (%s), %u entries dropped",
                  reason != nullptr ? reason : "?", dropped);
+    }
+}
+
+// `photo_<6 digits>.jpg` in the thumb directory → the photo id it derives from.
+// Same shape `thumbPath` writes, read back.
+static bool thumbIdFromEntryName(const char* name, uint32_t& outId) {
+    const char* base = strrchr(name, '/');
+    base = (base != nullptr) ? (base + 1) : name;
+    constexpr size_t kNameLen = 6 + 6 + 4;  // photo_ + digits + .jpg
+    if (strlen(base) != kNameLen || strncmp(base, "photo_", 6) != 0 ||
+        strcmp(base + 12, ".jpg") != 0) {
+        return false;
+    }
+    char digits[7] = {};
+    memcpy(digits, base + 6, 6);
+    for (size_t i = 0; i < 6; ++i) {
+        if (isdigit(static_cast<unsigned char>(digits[i])) == 0) {
+            return false;
+        }
+    }
+    outId = static_cast<uint32_t>(strtoul(digits, nullptr, 10));
+    return true;
+}
+
+void previewStore::evictBelow(uint32_t before) {
+    if (before == 0) {
+        return;
+    }
+
+    // Cache slots first, and under the meta lock like every other slot walk.
+    // Doing the card first would leave a window where a reader matched a slot
+    // whose thumb had just been deleted.
+    {
+        MetaLock lock;
+        if (!lock.held()) {
+            LOG_WARNING(TAG_CAM, "[PREVIEW] cache lock busy — slots not evicted");
+        } else {
+            for (size_t i = 0; i < cfg::PREVIEW_CACHE_SLOTS; ++i) {
+                if (s_slots[i].filling || s_slots[i].id == 0 || s_slots[i].id >= before) {
+                    // A mid-fill reservation belongs to the other core and its
+                    // photo is by definition not being released — the release
+                    // only covers ids the phone has already collected.
+                    continue;
+                }
+                // Unmatchable rather than freed, exactly as clearAll does: a
+                // reader may be streaming from this buffer right now and holds
+                // its own pointer and length.
+                s_slots[i].id = 0;
+                s_slots[i].len = 0;
+                s_slots[i].lastUsed = 0;
+            }
+        }
+    }
+
+    if (storage::isSuspended() || !storage::ensureMounted()) {
+        return;
+    }
+    storage::SdLock sdGuard;
+    if (!sdGuard.held()) {
+        LOG_WARNING(TAG_CAM, "[PREVIEW] SD bus busy — thumbs not evicted");
+        return;
+    }
+    // One directory walk, not one `exists()` per candidate id: `before` grows
+    // with the counter, so probing every id below it would cost hundreds of
+    // card round trips today and thousands later, to find a handful of files.
+    File dir = SD_MMC.open(cfg::PREVIEW_DIR);
+    if (!dir || !dir.isDirectory()) {
+        return;
+    }
+    std::array<uint32_t, cfg::PHOTO_RELEASE_BATCH_MAX> doomed{};
+    size_t count = 0;
+    while (count < doomed.size()) {
+        File entry = dir.openNextFile();
+        if (!entry) {
+            break;
+        }
+        uint32_t id = 0;
+        if (thumbIdFromEntryName(entry.name(), id) && id < before) {
+            doomed[count] = id;
+            ++count;
+        }
+        entry.close();
+    }
+    dir.close();
+
+    // Collected first, removed after: deleting while walking the same handle
+    // is undefined on FAT.
+    std::array<char, cfg::FILENAME_BUF_SIZE> path{};
+    unsigned int dropped = 0;
+    for (size_t i = 0; i < count; ++i) {
+        previewStore::thumbPath(path.data(), path.size(), doomed[i]);
+        if (SD_MMC.remove(path.data())) {
+            ++dropped;
+        }
+    }
+    if (dropped > 0) {
+        LOG_INFO(TAG_CAM, "[PREVIEW] %u thumbs evicted below %u", dropped,
+                 static_cast<unsigned int>(before));
     }
 }
 
