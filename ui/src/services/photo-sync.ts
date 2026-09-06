@@ -6,6 +6,7 @@ import {
   PHOTO_THUMB_TIMEOUT_MS,
   SYNC_FULL_PHOTOS,
 } from '@/constants/photos';
+import * as deviceLane from '@/services/device-lane';
 import { fetchPhotoIndex } from '@/services/http';
 import * as photoBytes from '@/services/photo-bytes';
 import { usePhotoIndexStore } from '@/stores/photo-index-store';
@@ -69,8 +70,6 @@ const IDLE: SyncProgress = {
 let session: SyncSession | null = null;
 let appActive = true;
 let userPaused = false;
-/** Depth of `hold()` calls. Non-zero means something the user asked for is busy. */
-let held = 0;
 
 let running = false;
 let inFlight: AbortController | null = null;
@@ -82,6 +81,11 @@ let priority: number[] = [];
 
 let progress: SyncProgress = IDLE;
 const listeners = new Set<() => void>();
+
+// Resume as soon as whatever the user asked for is done with the lane.
+deviceLane.subscribeLane(() => {
+  kick();
+});
 
 /** Injectable so tests do not have to burn real time on the pacing gap. */
 let sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -189,26 +193,6 @@ export function setUserPaused(paused: boolean): void {
   kick();
 }
 
-/**
- * Silence the engine while something the user asked for is in flight.
- *
- * The device takes one visitor at a time and may sit in its own bounded wait
- * before answering, so a capture issued mid-sweep queues behind a photo. Five
- * lines, and a whole class of "the shutter took four seconds" complaints.
- */
-export function hold(): () => void {
-  held += 1;
-  let released = false;
-  return () => {
-    if (released) {
-      return;
-    }
-    released = true;
-    held -= 1;
-    kick();
-  };
-}
-
 /** The ids currently on screen. Called from `onViewableItemsChanged`. */
 export function setVisible(ids: readonly number[]): void {
   visible = [...ids];
@@ -240,7 +224,7 @@ function canRun(): boolean {
     session.baseUrl !== null &&
     appActive &&
     !userPaused &&
-    held === 0
+    !deviceLane.isHeld()
   );
 }
 
@@ -483,7 +467,6 @@ export const __testing = {
     session = null;
     appActive = true;
     userPaused = false;
-    held = 0;
     running = false;
     inFlight?.abort();
     inFlight = null;

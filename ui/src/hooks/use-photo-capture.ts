@@ -5,6 +5,7 @@ import {
   PHOTO_CAPTURE_TIMEOUT_MS,
 } from '@/constants/ble';
 import * as ble from '@/services/ble';
+import * as deviceLane from '@/services/device-lane';
 import { postCapture } from '@/services/http';
 import { usePhotosStore } from '@/stores/photos-store';
 import type { Device } from '@/types/device';
@@ -133,6 +134,12 @@ export function usePhotoCapture(
     setCapturing(true);
 
     if (canCaptureHttp) {
+      // Silence the background sweep for the duration. The device serves one
+      // visitor at a time and may sit in its own bounded wait before
+      // answering, so without this the shutter queues behind a photo already
+      // streaming — seconds of nothing, for the one action the user is
+      // actually watching.
+      const release = deviceLane.hold();
       // `POST /capture` is synchronous — the response IS the result, id
       // included — so there is no `PHOTO:<id>` BLE wait to bound and
       // `PHOTO_CAPTURE_TIMEOUT_MS` / `captureTimerRef` do not apply on this
@@ -154,6 +161,8 @@ export function usePhotoCapture(
       } catch (err) {
         console.warn('usePhotoCapture: postCapture failed', err);
         finishCapture(true);
+      } finally {
+        release();
       }
       return;
     }

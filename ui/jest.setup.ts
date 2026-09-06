@@ -210,3 +210,22 @@ jest.mock('expo-file-system', () => ({
 }));
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+
+// `react-native-mmkv` reaches its Nitro host object at import time, so any
+// suite whose graph touches a persisted store would explode under
+// `testEnvironment: 'node'`. An in-memory map is enough for every one of them;
+// the store suites install their own richer fake over this.
+jest.mock('@/utils/mmkv', () => {
+  const memory = new Map<string, string>();
+  return {
+    zustandStorage: {
+      getItem: (name: string) => memory.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        memory.set(name, value);
+      },
+      removeItem: (name: string) => {
+        memory.delete(name);
+      },
+    },
+  };
+});

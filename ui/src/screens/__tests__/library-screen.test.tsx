@@ -38,7 +38,13 @@ jest.mock(
 jest.mock('react-native-paper', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const rn = require('react-native');
-  return { Text: rn.Text, Button: rn.Pressable, Icon: () => null };
+  return {
+    Text: rn.Text,
+    Button: rn.Pressable,
+    Icon: () => null,
+    ActivityIndicator: rn.ActivityIndicator,
+    FAB: rn.Pressable,
+  };
 });
 
 jest.mock('@/utils/mmkv', () => ({
@@ -59,6 +65,14 @@ jest.mock('@/utils/photo-archive', () => ({
   purgeDeviceArchive: jest.fn(),
 }));
 
+// The capture control brings the BLE service into this screen's graph, and
+// `react-native-ble-plx` reaches its native host object at import time.
+jest.mock('@/services/ble', () => ({
+  __esModule: true,
+  capturePhoto: jest.fn(),
+  subscribePhotoEvents: () => ({ remove: jest.fn(), ready: Promise.resolve() }),
+}));
+
 const mockSetVisible = jest.fn();
 const mockProgress = {
   total: 0,
@@ -75,6 +89,7 @@ jest.mock('@/services/photo-sync', () => ({
   forceSync: jest.fn(),
   subscribeProgress: () => () => undefined,
   getProgress: () => mockProgress,
+  requestPriority: jest.fn(),
 }));
 
 const mockOpenDevices = jest.fn();
@@ -272,5 +287,42 @@ describe('Bluetooth mode', () => {
 
     expect(screen.getByLabelText(tileLabel(2, 'library.stateThumb'))).toBeTruthy();
     expect(screen.getByLabelText(tileLabel(1, 'library.stateIndexOnly'))).toBeTruthy();
+  });
+});
+
+describe('taking a photo from the library', () => {
+  it('offers the control, and it works over Wi-Fi', () => {
+    mockDevice = makeDevice({
+      id: DEV,
+      connectionMode: 'wifi_network',
+      ip: '192.168.1.9',
+      wifiState: 'connected',
+    });
+    render(<LibraryScreen />);
+    expect(screen.getByLabelText('photos.capture')).toBeTruthy();
+  });
+
+  it('puts the new photo at the top immediately, dated now', () => {
+    // Not "at the next refresh": a timeline built on discovery dates only ever
+    // gets real days from photos the app watched being taken.
+    const before = Date.now();
+    usePhotoIndexStore.getState().notePhotoCaptured(DEV, 42, before);
+
+    const index = usePhotoIndexStore.getState().byDevice[DEV]!;
+    expect(index.photos[0]?.id).toBe(42);
+    expect(index.firstSeenTs[42]).toBe(before);
+  });
+
+  it('is disabled rather than hidden when the link cannot carry a capture', () => {
+    mockDevice = makeDevice({
+      id: DEV,
+      connectionMode: 'wifi_network',
+      ip: '192.168.1.9',
+      wifiState: 'disconnected',
+      btState: 'disconnected',
+    });
+    render(<LibraryScreen />);
+    // Hiding it would move the layout every time the transport changed.
+    expect(screen.getByLabelText('photos.capture').props.disabled).toBe(true);
   });
 });

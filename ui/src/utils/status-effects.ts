@@ -21,6 +21,13 @@ export type StatusEffectContext = {
   /** Suppresses the transport paint while a bluetooth switch is mid-flight. */
   bluetoothSwitchInFlight: boolean;
   setLatestPhotoId: (deviceId: string, id: number) => void;
+  /**
+   * Puts a witnessed capture straight into the photo library's index, dated to
+   * now. Without it a photo taken by pressing the button on the camera would
+   * not reach the timeline until the next index refresh — and would then be
+   * dated to that refresh, because the device has no clock of its own.
+   */
+  notePhotoCaptured: (deviceId: string, id: number, atMs: number) => void;
   pushNotification: (kind: NotificationKind, title: string) => void;
   translate: (key: Key, params?: Record<string, string | number>) => string;
   updateDevice: (deviceId: string, updates: Partial<Device>) => void;
@@ -35,6 +42,7 @@ export function handleStatusToken(raw: string, ctx: StatusEffectContext): void {
   const photoEvent = parsePhotoToken(raw);
   if (photoEvent?.kind === 'photo') {
     ctx.setLatestPhotoId(ctx.deviceId, photoEvent.id);
+    ctx.notePhotoCaptured(ctx.deviceId, photoEvent.id, Date.now());
     ctx.pushNotification(
       'photo',
       ctx.translate('photos.notification', {
@@ -65,5 +73,5 @@ export function handleStatusToken(raw: string, ctx: StatusEffectContext): void {
  */
 export type StatusEffectDeps = Pick<
   StatusEffectContext,
-  'setLatestPhotoId' | 'pushNotification' | 'translate'
+  'setLatestPhotoId' | 'notePhotoCaptured' | 'pushNotification' | 'translate'
 >;

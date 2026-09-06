@@ -1,10 +1,10 @@
 import { SYNC_FULL_PHOTOS } from '@/constants/photos';
 import * as photoBytes from '@/services/photo-bytes';
+import { hold, resetLane } from '@/services/device-lane';
 import {
   __testing,
   forceSync,
   getProgress,
-  hold,
   requestPriority,
   setAppActive,
   setSession,
@@ -71,6 +71,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   __testing.reset();
+  resetLane();
   __testing.setSleep(async () => undefined);
   levels = new Map();
   jest.spyOn(photoBytes, 'getBytes').mockImplementation((_device, id) => {

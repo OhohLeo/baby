@@ -9,7 +9,7 @@ import {
   type NativeSyntheticEvent,
   type ViewToken,
 } from 'react-native';
-import { Button, Text } from 'react-native-paper';
+import { ActivityIndicator, Button, FAB, Text } from 'react-native-paper';
 import AppBar from '@/components/AppBar';
 import LibraryHeader from '@/components/LibraryHeader';
 import M3Card from '@/components/M3Card';
@@ -20,9 +20,11 @@ import TimelineScrubber from '@/components/TimelineScrubber';
 import { PHOTO_GRID_GAP, SCRUBBER_MIN_SCREENS, SCRUBBER_WIDTH } from '@/constants/photos';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useLocale } from '@/contexts/LocaleContext';
+import { usePhotoCapture } from '@/hooks/use-photo-capture';
 import { usePhotoSyncProgress } from '@/hooks/use-photo-sync';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import * as photoSync from '@/services/photo-sync';
+import { mapIcon } from '@/constants/icons';
 import { selectDeviceIndex, usePhotoIndexStore } from '@/stores/photo-index-store';
 import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import { buildTimeline, type TimelineItem } from '@/utils/photo-timeline';
@@ -166,6 +168,21 @@ const LibraryScreen = () => {
     },
   ]);
 
+  // Both halves of "a new photo appears at the top immediately": this one for
+  // a capture the user asks for here, and `useDeviceBleSession` for one taken
+  // by pressing the button on the camera itself. The index insert dates the
+  // photo to NOW rather than to the refresh that would otherwise discover it,
+  // which is the only way a timeline built on discovery dates gets real days.
+  const notePhotoCaptured = usePhotoIndexStore((state) => state.notePhotoCaptured);
+  const onCaptured = useCallback(
+    (capturedDeviceId: string, photoId: number) => {
+      notePhotoCaptured(capturedDeviceId, photoId, Date.now());
+      photoSync.requestPriority(photoId);
+    },
+    [notePhotoCaptured],
+  );
+  const { capture, capturing, canCapture } = usePhotoCapture(device, onCaptured);
+
   const togglePause = useCallback(() => {
     photoSync.setUserPaused(!progress.paused);
   }, [progress.paused]);
@@ -270,6 +287,25 @@ const LibraryScreen = () => {
         )}
       </View>
 
+      {/* Above the scrubber, out of the way of the last row. Disabled rather
+          than hidden when the link cannot carry a capture: the control is part
+          of the screen's shape, and hiding it would move the layout each time
+          the transport changed. */}
+      <FAB
+        icon={mapIcon('photo_camera')}
+        style={styles.fab}
+        onPress={() => {
+          void capture();
+        }}
+        disabled={!canCapture || capturing}
+        accessibilityLabel={translate('photos.capture')}
+      />
+      {capturing && (
+        <View style={styles.capturing} pointerEvents="none">
+          <ActivityIndicator />
+        </View>
+      )}
+
       {openId !== null && deviceId !== null && (
         <PhotoViewer
           deviceId={deviceId}
@@ -317,6 +353,8 @@ const styles = StyleSheet.create({
   body: { fontSize: 15, textAlign: 'center' },
   hint: { fontSize: 13, textAlign: 'center' },
   empty: { fontSize: 15, textAlign: 'center', marginTop: 48 },
+  fab: { position: 'absolute', right: 18, bottom: 22 },
+  capturing: { position: 'absolute', right: 34, bottom: 38 },
 });
 
 export default LibraryScreen;

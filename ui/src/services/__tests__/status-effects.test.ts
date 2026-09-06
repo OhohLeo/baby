@@ -6,14 +6,17 @@ import { handleStatusToken, type StatusEffectContext } from '@/utils/status-effe
 function makeCtx(overrides: Partial<StatusEffectContext> = {}): {
   ctx: StatusEffectContext;
   setLatestPhotoId: jest.Mock;
+  notePhotoCaptured: jest.Mock;
   pushNotification: jest.Mock;
   updateDevice: jest.Mock;
 } {
   const setLatestPhotoId = jest.fn();
+  const notePhotoCaptured = jest.fn();
   const pushNotification = jest.fn();
   const updateDevice = jest.fn();
   return {
     setLatestPhotoId,
+    notePhotoCaptured,
     pushNotification,
     updateDevice,
     ctx: {
@@ -21,6 +24,7 @@ function makeCtx(overrides: Partial<StatusEffectContext> = {}): {
       deviceShort: 'Baby',
       bluetoothSwitchInFlight: false,
       setLatestPhotoId,
+      notePhotoCaptured,
       pushNotification,
       translate: ((key: string) => key) as StatusEffectContext['translate'],
       updateDevice,
@@ -35,6 +39,21 @@ describe('handleStatusToken', () => {
     handleStatusToken('PHOTO:42', ctx);
     expect(setLatestPhotoId).toHaveBeenCalledWith('dev-1', 42);
     expect(pushNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts the photo in the library index, whichever transport delivered it', () => {
+    // The handler is shared, so a capture announced over Wi-Fi SSE reaches the
+    // timeline exactly as a Bluetooth one does — and dated to now, which is the
+    // only real date the app can have for a device with no clock.
+    const { ctx, notePhotoCaptured } = makeCtx();
+    handleStatusToken('PHOTO:42', ctx);
+    expect(notePhotoCaptured).toHaveBeenCalledWith('dev-1', 42, expect.any(Number));
+  });
+
+  it('does not put a failed capture in the index', () => {
+    const { ctx, notePhotoCaptured } = makeCtx();
+    handleStatusToken('PHOTO_FAILED', ctx);
+    expect(notePhotoCaptured).not.toHaveBeenCalled();
   });
 
   it('does not announce a failed capture', () => {
