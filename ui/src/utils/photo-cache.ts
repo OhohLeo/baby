@@ -1,6 +1,7 @@
 import { PHOTO_CACHE_MAX_AGE_MS, PHOTO_CACHE_MAX_ENTRIES } from '@/constants/photos';
 import {
   download,
+  listStored,
   makeStore,
   pruneByCount,
   purgeDevice,
@@ -93,6 +94,11 @@ export async function cacheThumb(
 
   pruneByCount(THUMBS, PHOTO_CACHE_MAX_ENTRIES, PHOTO_CACHE_MAX_AGE_MS, TAG);
   return { uri: result.uri, level: 'preview' };
+}
+
+/** Every cached thumb on disk for one device. Used to reconcile against the index. */
+export function listCachedThumbs(deviceId: string): { id: number; bytes: number }[] {
+  return listStored(THUMBS, deviceId, TAG);
 }
 
 /**
