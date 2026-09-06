@@ -362,10 +362,10 @@ export async function uploadFile(
  * `GET /photos` — the photo index: which photos the device holds and how large
  * each one is, newest first. Never pixels.
  *
- * `after` is one knob doing two jobs, because the ordering is total and
- * descending: a caller that already knows photo 447 passes it and receives only
- * what has appeared since, and the same parameter walks a large archive
- * downwards a page at a time.
+ * Two cursors for two genuinely different needs: `after` refreshes (only what
+ * has appeared since the id the caller already knows) and `before` walks
+ * backwards through an archive still being discovered, a page at a time. They
+ * are opposite directions of travel, so passing both is a caller error.
  *
  * A `404` is reported as an EMPTY index rather than an error, and that is the
  * important line in this function: firmware predating this endpoint answers 404
@@ -379,12 +379,15 @@ export async function uploadFile(
  */
 export async function fetchPhotoIndex(
   baseUrl: string = API_BASE,
-  params: { after?: number; limit?: number } = {},
+  params: { after?: number; before?: number; limit?: number } = {},
   options?: HttpRequestOptions,
 ): Promise<PhotoIndexPage> {
   const query = new URLSearchParams();
   if (params.after !== undefined) {
     query.set('after', String(params.after));
+  }
+  if (params.before !== undefined) {
+    query.set('before', String(params.before));
   }
   if (params.limit !== undefined) {
     query.set('limit', String(params.limit));

@@ -442,3 +442,27 @@ describe('fetchPhotoIndex', () => {
     await expect(fetchPhotoIndex('http://device', {}, FAST)).rejects.toThrow();
   });
 });
+
+describe('fetchPhotoIndex paging cursors', () => {
+  const originalFetch = globalThis.fetch;
+  const FAST = { timeoutMs: 1000, retryDelaysMs: [] };
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('walks backwards with before, which after cannot express', () => {
+    const mock = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ latest: 447, photos: [] }),
+    })) as unknown as typeof fetch;
+    globalThis.fetch = mock;
+
+    return fetchPhotoIndex('http://device', { before: 248, limit: 200 }, FAST).then(() => {
+      expect((mock as unknown as jest.Mock).mock.calls[0][0]).toBe(
+        'http://device/photos?before=248&limit=200',
+      );
+    });
+  });
+});

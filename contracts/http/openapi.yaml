@@ -136,11 +136,16 @@ paths:
         `GET /photos/{id}`, unchanged.
 
 
-        `after` makes the common case nearly free: a client that already knows
-        photo 447 asks `?after=447` and receives only what has appeared since.
-        The same parameter walks a large archive downwards a page at a time, so
-        the device never has to hold a whole index in heap. Both are the same
-        knob because the ordering is total and descending.
+        Two cursors, because a client has two genuinely different needs and one
+        parameter cannot serve both. `after` refreshes: a client that already
+        knows photo 447 asks `?after=447` and receives only what has appeared
+        since, which is nearly free. `before` walks backwards through an archive
+        the client is still discovering, one page at a time, so the device never
+        has to hold a whole index in heap.
+
+
+        Supplying both is a client error and the device MAY reject it with
+        `400`; the two describe opposite directions of travel.
 
 
         A client MUST tolerate an id it has seen before appearing again with a
@@ -153,14 +158,28 @@ paths:
           in: query
           required: false
           description: >-
-            Return only identifiers strictly greater than this one. Absent means
-            start from the newest photo. A value at or above `latest` yields an
-            empty `photos` array with `200`, never `404`.
+            Refresh cursor. Return only identifiers strictly GREATER than this
+            one — what has appeared since the client last looked. A value at or
+            above `latest` yields an empty `photos` array with `200`, never
+            `404`.
           schema:
             type: integer
             minimum: 0
             maximum: 999999
             example: 400
+        - name: before
+          in: query
+          required: false
+          description: >-
+            Paging cursor. Return only identifiers strictly LESS than this one,
+            continuing the descending listing. A client walks a large archive by
+            passing the lowest id of the page it just received. Absent means
+            start at the newest photo.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 999999
+            example: 248
         - name: limit
           in: query
           required: false
