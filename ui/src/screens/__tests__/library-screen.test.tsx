@@ -60,9 +60,21 @@ jest.mock('@/utils/photo-archive', () => ({
 }));
 
 const mockSetVisible = jest.fn();
+const mockProgress = {
+  total: 0,
+  withThumb: 0,
+  withFull: 0,
+  phase: 'idle',
+  paused: false,
+  syncing: false,
+};
 jest.mock('@/services/photo-sync', () => ({
   __esModule: true,
   setVisible: (...args: unknown[]) => mockSetVisible(...args),
+  setUserPaused: jest.fn(),
+  forceSync: jest.fn(),
+  subscribeProgress: () => () => undefined,
+  getProgress: () => mockProgress,
 }));
 
 const mockOpenDevices = jest.fn();

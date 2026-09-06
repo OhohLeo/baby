@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { Button, Text } from 'react-native-paper';
 import AppBar from '@/components/AppBar';
+import LibraryHeader from '@/components/LibraryHeader';
 import M3Card from '@/components/M3Card';
 import PhotoDayHeader from '@/components/PhotoDayHeader';
 import PhotoTile from '@/components/PhotoTile';
@@ -18,9 +19,11 @@ import TimelineScrubber from '@/components/TimelineScrubber';
 import { PHOTO_GRID_GAP, SCRUBBER_MIN_SCREENS, SCRUBBER_WIDTH } from '@/constants/photos';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useLocale } from '@/contexts/LocaleContext';
+import { usePhotoSyncProgress } from '@/hooks/use-photo-sync';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import * as photoSync from '@/services/photo-sync';
 import { selectDeviceIndex, usePhotoIndexStore } from '@/stores/photo-index-store';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import { buildTimeline, type TimelineItem } from '@/utils/photo-timeline';
 
 /**
@@ -44,6 +47,16 @@ const LibraryScreen = () => {
   const index = usePhotoIndexStore((state) =>
     deviceId === null ? undefined : selectDeviceIndex(state, deviceId),
   );
+  const progress = usePhotoSyncProgress();
+
+  // Pixels are HTTP-only and HTTP exists only while Wi-Fi is the active
+  // transport, so Bluetooth is not "offline" — it is a different, complete
+  // state with its own line of copy.
+  const canFetch = device !== null && isWifiMode(connectionModeOf(device));
+  const online =
+    canFetch &&
+    device.ip != null &&
+    (device.wifiState === 'connected' || device.wifiState === 'error');
 
   // Starts at a sensible width so the first frame is never zero-height, then is
   // corrected by the container's own layout. `onLayout` rather than
@@ -152,6 +165,10 @@ const LibraryScreen = () => {
     },
   ]);
 
+  const togglePause = useCallback(() => {
+    photoSync.setUserPaused(!progress.paused);
+  }, [progress.paused]);
+
   const openPhoto = useCallback((_photoId: number) => {
     // The viewer arrives in its own commit; until then a tap is inert rather
     // than half-wired.
@@ -206,7 +223,14 @@ const LibraryScreen = () => {
 
   return (
     <View style={[styles.container, { backgroundColor: t.bg }]}>
-      <AppBar title={translate('library.title')} />
+      <LibraryHeader
+        title={translate('library.title')}
+        progress={progress}
+        online={online}
+        canFetch={canFetch}
+        onLinkPress={photoSync.forceSync}
+        onPauseToggle={togglePause}
+      />
       <View style={styles.listArea} onLayout={onLayout}>
         {timeline.items.length === 0 ? (
           <Text style={[styles.empty, { color: t.onSurfaceVar }]}>
