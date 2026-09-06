@@ -178,3 +178,35 @@ export const PHOTO_SYNC_MAX_ATTEMPTS = 3;
 
 /** How long the completed sync readout stays on screen before disappearing. */
 export const SYNC_READOUT_LINGER_MS = 5_000;
+
+/**
+ * Grid geometry, from the mockup: four square tiles edge to edge with hairline
+ * gaps, so the photos read as one surface rather than a set of cards.
+ *
+ * Columns and gap are constants; the CELL is derived from the measured width of
+ * the list (see `photo-timeline.ts`), because the rail, the scrubber and the
+ * screen itself all differ between a phone, a tablet and a split screen.
+ */
+export const PHOTO_GRID_COLS = 4;
+export const PHOTO_GRID_GAP = 3;
+
+/**
+ * Height of a sticky day header.
+ *
+ * A fixed number rather than a measurement, and that is what makes the whole
+ * timeline layout exact: with one constant header height and one derived row
+ * height, a prefix-sum table gives `getItemLayout` in O(1) and hands the
+ * scrubber every month's offset before the first frame. Measuring would mean
+ * knowing only the offsets of headers that have already rendered — which are
+ * precisely the ones the scrubber does not need.
+ */
+export const PHOTO_DAY_HEADER_HEIGHT = 44;
+
+/** Width of the scrubber rail. Reserved in the layout, never overlaid. */
+export const SCRUBBER_WIDTH = 38;
+
+/**
+ * The archive must be at least this many screens tall before the scrubber
+ * appears. Below it, ordinary scrolling is faster than aiming at a rail.
+ */
+export const SCRUBBER_MIN_SCREENS = 4;
