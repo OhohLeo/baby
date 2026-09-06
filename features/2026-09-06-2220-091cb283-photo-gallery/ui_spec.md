@@ -265,12 +265,25 @@ accepts) and a **URL predicate** rather than a glob for `/photos/*` (`capture.sp
 the two levels differ only by the `size` query parameter. Selectors are `accessibilityLabel`
 only.
 
-- **Archive renders** — Prism serves `GET /photos`; day sections and counts appear.
-- **A tile fills in** — placeholder → preview for a visible tile.
-- **The rail seeks** — dragging it moves the list to another part of the archive.
-- **The viewer opens** — full screen, correct footer for the level held.
-- **Bluetooth issues no photo request** — route counting asserts zero `/photos/*` calls.
-- **The readout clears** — sync progress disappears once the archive is complete.
+- **Archive renders** — day sections and tiles appear from a routed `GET /photos`.
+- **A tile fills in** — placeholder → preview for the newest photo.
+- **No full photo is requested on web** — the archive is a no-op there, so each
+  such request would transfer 250-500 KB and store nothing.
+- **The viewer opens** — full screen, with the level held in its footer.
+- **Bluetooth issues no photo request at all** — route counting asserts zero calls
+  to `/photos` and `/photos/*`.
+
+The index goes through `window.fetch`, which the provisioning stub patches but
+does not handle, so it falls through to the network where `page.route` sees it;
+a photo is an `<img>` load that never went through `fetch` at all. Both are
+routed on a URL predicate, not a glob.
+
+⚠️ **Not covered here: "the timeline keeps its shape across a mode switch."** The
+return to Bluetooth is disabled on web by design — Web Bluetooth only prompts on
+a user gesture, and `settings-transport-switch.spec.ts` asserts that disablement
+as intended behaviour. The claim is covered in
+`screens/__tests__/library-screen.test.tsx`, which can construct a Bluetooth
+device against a populated index directly.
 
 **Maestro** — no new flow this iteration. Android flows must be stateless-bench safe (fresh
 install *and* remembered device), and every library assertion beyond "the destination exists"

@@ -36,3 +36,5 @@
 [2026-09-06T23:26:00Z] main implemented: commit 17 `feat(ui): capture from the library`.
 [2026-09-06T23:35:00Z] ui issue: with SYNC_FULL_PHOTOS on, the engine attempted the full-photo phase on web, where the archive is a no-op. Every photo would have earned three futile 250-500 KB requests before being parked — spending the very link the engine exists to protect, to store nothing.
 [2026-09-06T23:35:00Z] main resolved: `ARCHIVE_AVAILABLE` exported from photo-archive as a platform capability (true native, false web); the engine skips the full phase, and the priority path with it, when there is nowhere to keep the result.
+[2026-09-06T23:52:00Z] ui issue: the web E2E scenario "the timeline keeps its shape across a mode switch" cannot run — the Bluetooth segment is disabled on web, and `settings-transport-switch.spec.ts` asserts that disablement as intended (Web Bluetooth only ever prompts on a user gesture).
+[2026-09-06T23:52:00Z] main resolved: scenario dropped from library.spec.ts with the reason recorded in its docstring; the claim is covered in screens/__tests__/library-screen.test.tsx, which constructs a Bluetooth device against a populated index directly.

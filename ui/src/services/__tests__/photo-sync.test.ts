@@ -29,10 +29,17 @@ jest.mock('@/utils/photo-cache', () => ({
 }));
 
 const mockArchivePhoto = jest.fn();
+// `ARCHIVE_AVAILABLE` is a platform capability, not a setting: true on native,
+// false on web, where there is nowhere to keep a full photo. A test that omits
+// it silently disables the whole full-photo phase.
+const mockArchive = { available: true };
 jest.mock('@/utils/photo-archive', () => ({
   __esModule: true,
   archivePhoto: (...args: unknown[]) => mockArchivePhoto(...args),
   purgeDeviceArchive: jest.fn(),
+  get ARCHIVE_AVAILABLE() {
+    return mockArchive.available;
+  },
 }));
 
 jest.mock('@/utils/mmkv', () => ({
@@ -70,6 +77,7 @@ async function settle(): Promise<void> {
 }
 
 beforeEach(() => {
+  mockArchive.available = true;
   __testing.reset();
   resetLane();
   __testing.setSleep(async () => undefined);
@@ -197,6 +205,33 @@ describe('ordering', () => {
     await settle();
 
     expect(seen[0]).toBe(1);
+  });
+});
+
+describe('platforms with nowhere to keep a full photo', () => {
+  it('does not request one at all', async () => {
+    // On web the archive is a no-op, so every full request would transfer
+    // 250-500 KB and store nothing, then be retried twice more before the
+    // photo was parked — spending the very link the engine exists to protect.
+    mockArchive.available = false;
+    seedIndex(2, 1);
+
+    setSession(WIFI);
+    await settle();
+
+    expect(mockCacheThumb).toHaveBeenCalled();
+    expect(mockArchivePhoto).not.toHaveBeenCalled();
+  });
+
+  it('still serves a photo the viewer asked for, as a preview', async () => {
+    mockArchive.available = false;
+    seedIndex(2, 1);
+    setSession(WIFI);
+    requestPriority(1);
+    await settle();
+
+    expect(mockCacheThumb.mock.calls.map((call) => call[1])).toContain(1);
+    expect(mockArchivePhoto).not.toHaveBeenCalled();
   });
 });
 

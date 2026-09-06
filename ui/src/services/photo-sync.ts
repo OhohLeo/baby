@@ -10,7 +10,7 @@ import * as deviceLane from '@/services/device-lane';
 import { fetchPhotoIndex } from '@/services/http';
 import * as photoBytes from '@/services/photo-bytes';
 import { usePhotoIndexStore } from '@/stores/photo-index-store';
-import { archivePhoto } from '@/utils/photo-archive';
+import { archivePhoto, ARCHIVE_AVAILABLE } from '@/utils/photo-archive';
 import { cacheThumb } from '@/utils/photo-cache';
 import { PHOTO_PREVIEW_TIMEOUT_MS, photoUrl } from '@/utils/photos';
 
@@ -253,7 +253,7 @@ function nextWork(deviceId: string): Work | null {
     if (level === 'index') {
       return { kind: 'preview', id };
     }
-    if (level === 'thumb') {
+    if (level === 'thumb' && SYNC_FULL_PHOTOS && ARCHIVE_AVAILABLE) {
       return { kind: 'full', id };
     }
   }
@@ -275,7 +275,10 @@ function nextWork(deviceId: string): Work | null {
     }
   }
 
-  if (!SYNC_FULL_PHOTOS) {
+  // No sweep when it is switched off, and none on a platform that cannot keep
+  // what it fetches: on web every full request would fail after transferring
+  // its bytes, which is the worst of both.
+  if (!SYNC_FULL_PHOTOS || !ARCHIVE_AVAILABLE) {
     return null;
   }
 

@@ -51,6 +51,16 @@ const ARCHIVE = makeStore('document', 'photo-full');
 export type ArchivedPhoto = { uri: string; bytes: number } | null;
 
 /**
+ * Whether this platform can keep full photos at all.
+ *
+ * `false` on web, where there is no filesystem to keep them in. The sync engine
+ * reads this before its full-photo phase: without it, every photo would earn
+ * three futile 250-500 KB requests before being parked — spending the very link
+ * the engine exists to protect, to store nothing.
+ */
+export const ARCHIVE_AVAILABLE = true;
+
+/**
  * Synchronous lookup, so a tile can consult the archive during render without
  * an extra state round trip — the same two-stat probe the preview cache does.
  */
