@@ -252,6 +252,27 @@ describe('the sweep always makes progress', () => {
   });
 });
 
+describe('a photo announced in Bluetooth mode', () => {
+  it('is served first when Wi-Fi comes back, and nothing is requested meanwhile', async () => {
+    // The announcement path calls requestPriority whatever the transport. In
+    // Bluetooth the engine cannot run — the device's HTTP surface is down — so
+    // the id has to WAIT rather than be dropped, and be honoured the moment the
+    // link can carry it. Losing it here would mean the photo the user just took
+    // is the last one to arrive.
+    seedIndex(5, 4, 3, 2, 1);
+    setSession(BLUETOOTH);
+    requestPriority(1);
+    await settle();
+    expect(mockCacheThumb).not.toHaveBeenCalled();
+
+    const seen = recordPreviews();
+    setSession(WIFI);
+    await settle();
+
+    expect(seen[0]).toBe(1);
+  });
+});
+
 describe('never asking twice', () => {
   it('skips photos the phone already holds', async () => {
     seedIndex(3, 2, 1);

@@ -7,16 +7,19 @@ function makeCtx(overrides: Partial<StatusEffectContext> = {}): {
   ctx: StatusEffectContext;
   setLatestPhotoId: jest.Mock;
   notePhotoCaptured: jest.Mock;
+  requestPhotoPriority: jest.Mock;
   pushNotification: jest.Mock;
   updateDevice: jest.Mock;
 } {
   const setLatestPhotoId = jest.fn();
   const notePhotoCaptured = jest.fn();
+  const requestPhotoPriority = jest.fn();
   const pushNotification = jest.fn();
   const updateDevice = jest.fn();
   return {
     setLatestPhotoId,
     notePhotoCaptured,
+    requestPhotoPriority,
     pushNotification,
     updateDevice,
     ctx: {
@@ -25,6 +28,7 @@ function makeCtx(overrides: Partial<StatusEffectContext> = {}): {
       bluetoothSwitchInFlight: false,
       setLatestPhotoId,
       notePhotoCaptured,
+      requestPhotoPriority,
       pushNotification,
       translate: ((key: string) => key) as StatusEffectContext['translate'],
       updateDevice,
@@ -48,6 +52,21 @@ describe('handleStatusToken', () => {
     const { ctx, notePhotoCaptured } = makeCtx();
     handleStatusToken('PHOTO:42', ctx);
     expect(notePhotoCaptured).toHaveBeenCalledWith('dev-1', 42, expect.any(Number));
+  });
+
+  it('fetches the announced photo instead of leaving it for the sweep', () => {
+    // Recording the id is not enough. The sweep would reach it eventually — and
+    // if the queue has already run dry, never, because nothing else restarts
+    // the engine. The photo the user just took is the one they are waiting for.
+    const { ctx, requestPhotoPriority } = makeCtx();
+    handleStatusToken('PHOTO:42', ctx);
+    expect(requestPhotoPriority).toHaveBeenCalledWith(42);
+  });
+
+  it('asks for nothing when the capture failed', () => {
+    const { ctx, requestPhotoPriority } = makeCtx();
+    handleStatusToken('PHOTO_FAILED', ctx);
+    expect(requestPhotoPriority).not.toHaveBeenCalled();
   });
 
   it('does not put a failed capture in the index', () => {

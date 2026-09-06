@@ -1,13 +1,14 @@
 import { useMemo } from 'react';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
+import * as photoSync from '@/services/photo-sync';
 import { usePhotoIndexStore } from '@/stores/photo-index-store';
 import { usePhotosStore } from '@/stores/photos-store';
 import type { StatusEffectDeps } from '@/utils/status-effects';
 
 /**
- * The subscriptions a device event can reach: the latest-photo store, the photo
- * library's index, the Notification Center and the translator.
+ * What a device event can reach: the latest-photo store, the photo library's
+ * index and its fetch queue, the Notification Center, and the translator.
  *
  * Shared by the Bluetooth session and the Wi-Fi event session so neither has to
  * restate which stores an event touches — and so adding a fourth later is one
@@ -23,7 +24,16 @@ export function useStatusEffectDeps(): StatusEffectDeps {
   // effect owns a network subscription, that is a teardown and reconnect per
   // render, self-sustaining through any event that patches the device.
   return useMemo(
-    () => ({ translate, pushNotification, setLatestPhotoId, notePhotoCaptured }),
+    () => ({
+      translate,
+      pushNotification,
+      setLatestPhotoId,
+      notePhotoCaptured,
+      // A module function, not a hook value: it is stable for the app's
+      // lifetime, so it costs the memo nothing and cannot cycle the effects
+      // that depend on this object.
+      requestPhotoPriority: photoSync.requestPriority,
+    }),
     [translate, pushNotification, setLatestPhotoId, notePhotoCaptured],
   );
 }
