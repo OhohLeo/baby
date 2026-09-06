@@ -1,0 +1,24 @@
+# Negotiation Log — 2026-09-07-0038-07ac4987-photo-release
+# Append-only. One line per action. Never edit or delete prior lines.
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = esp32 | ui | main | hitl
+#   action = issue | resolved | implemented | tested | resumed
+
+[2026-09-07T00:20:00Z] ui issue: a photo announced by either transport was recorded in the index but never fetched. requestPriority had two callers, the viewer and the capture FAB; notePhotoCaptured does not kick the engine, so once the queue ran dry an announced photo was not collected at all.
+[2026-09-07T00:20:00Z] hitl resolved: the announcement itself requests priority, added to handleStatusToken — the one path both transports already share, so BLE and SSE gain it together.
+[2026-09-07T00:22:00Z] ui issue: AppShell mounted a device session only for `device.transport === 'bluetooth'`, which records how a device was ADDED rather than how it is connected. A device found by mDNS or entered by hand had no event subscription at all, which silently defeats the feature above for those devices.
+[2026-09-07T00:22:00Z] hitl resolved: mount the session for every device and let its internal guards choose the transport, in its own commit with its own test. DeviceBleSession renamed DeviceSession — it has carried both halves since the dual-transport work, and the old name says the opposite.
+[2026-09-07T00:30:00Z] ui issue: the phone's archive was a 512 MB bounded cache evicting oldest-first. Once the device releases what the phone collects, the phone holds the ONLY copy, so eviction destroys photographs silently and in the worst order.
+[2026-09-07T00:30:00Z] hitl resolved: eviction removed entirely rather than made conditional. A per-photo "the device no longer has this" flag would degenerate — the device releases everything collected, so nearly every photo would carry it — while costing persisted state that can drift. The free-space floor that already existed is the only bound: short of room the archive stops ACCEPTING and the device keeps its copies.
+[2026-09-07T00:36:00Z] esp32 issue: tests/unit/test_http_server has not compiled since the async HTTP refactor (capture seam changed from `CaptureOutcome (*)(uint32_t&)` to `CaptureOutcome (*)()`), and nothing noticed because `pio test` was wired into neither build.sh nor test.sh — no gate ever compiled a unit suite.
+[2026-09-07T00:36:00Z] main resolved: `test.sh unit` compiles the suites and `all` runs it; the stale seam is repaired. Compiling needs no hardware and catches exactly this class of drift; executing needs a board and stays opt-in as `test.sh unit run`. Scoped to one environment — the four differ by camera module, which does not decide whether a suite compiles. Pre-existing defects, not caused by this feature.
+[2026-09-07T00:41:00Z] main implemented: commit 1 `fix(esp32): compile the unit suites in the gate again` — verified by realhw:test_http_server [PASSED].
+[2026-09-07T00:44:00Z] main implemented: commit 2 `feat(contracts): let the camera release collected photos` — DELETE /photos?before, PhotoReleaseResult, spectral clean.
+[2026-09-07T00:46:00Z] main implemented: commits 3-4 — announcement-driven fetch, eviction removed.
+[2026-09-07T00:48:00Z] esp32 issue: `previewStore::evictBelow` as first written probed `SD_MMC.exists()` for every id below the bound. `before` grows with the counter, so that is hundreds of card round trips today and thousands later, to find a handful of files.
+[2026-09-07T00:48:00Z] main resolved: one directory walk of the thumb directory, entries filtered by id, collected then removed — the same shape photoStore::removeBelow uses, and for the same reason (deleting while walking one handle is undefined on FAT).
+[2026-09-07T00:52:00Z] esp32 issue: `photoSizeBytes` re-opened every listed photo to report its size, one card round trip per entry, when the directory walk that found the id already had it.
+[2026-09-07T00:52:00Z] main resolved: `photoStore::listIds` returns sizes alongside ids from the same walk.
+[2026-09-07T00:55:00Z] main implemented: commit 5 `feat(esp32): list the photos on the card, and release them` — build SUCCESS (RAM 24.7%, Flash 37.1%), lint 0 HIGH. Both routes defer their card work to tick() through ONE shared slot rather than two more single-slot tables; DELETE added to the CORS methods, without which a browser client never passes preflight.
+[2026-09-07T00:58:00Z] main implemented: commit 6 `feat(ui): tell the camera what this phone now holds` — safeUpTo reads the DISK, never the store, and claims only a contiguous run from the oldest photo. A suffix cannot be claimed: the engine collects newest-first, so "release below the top of what I have" would delete exactly what has not been collected.
+[2026-09-07T01:00:00Z] main implemented: commit 7 `fix(ui): subscribe every device to its events, not just BLE ones`.
