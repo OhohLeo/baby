@@ -18,7 +18,7 @@ tags:
   - name: Data Transfer
     description: File upload and data transfer endpoints
   - name: Photos
-    description: JPEG photo retrieval by identifier
+    description: Photo index and JPEG retrieval by identifier
   - name: Control
     description: >-
       Transport-parity control endpoints (Wi-Fi provisioning, sleep, capture,
@@ -116,6 +116,80 @@ paths:
                 $ref: '#/components/schemas/DeviceStatus'
         '500':
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /photos:
+    get:
+      operationId: listPhotos
+      summary: List the photos the device holds
+      description: >-
+        The photo index: identifiers and sizes, newest first. This is the only
+        way a client can learn that a photo exists without having witnessed its
+        capture, and it is deliberately cheap — the index for several hundred
+        photos is a few kilobytes, against 250-500 KB for one full photo.
+
+
+        Listing NEVER produces pixels. Fetching a picture remains
+        `GET /photos/{id}`, unchanged.
+
+
+        `after` makes the common case nearly free: a client that already knows
+        photo 447 asks `?after=447` and receives only what has appeared since.
+        The same parameter walks a large archive downwards a page at a time, so
+        the device never has to hold a whole index in heap. Both are the same
+        knob because the ordering is total and descending.
+
+
+        A client MUST tolerate an id it has seen before appearing again with a
+        different `bytes`: that means the device's counter restarted and the id
+        now denotes a different picture (see `PhotoIndexPage.latest`).
+      tags:
+        - Photos
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: >-
+            Return only identifiers strictly greater than this one. Absent means
+            start from the newest photo. A value at or above `latest` yields an
+            empty `photos` array with `200`, never `404`.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 999999
+            example: 400
+        - name: limit
+          in: query
+          required: false
+          description: >-
+            Maximum entries in this page. The device MAY return fewer. Values
+            above the maximum are clamped rather than rejected.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+      responses:
+        '200':
+          description: One page of the index, newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoIndexPage'
+              example:
+                latest: 447
+                photos:
+                  - id: 447
+                    bytes: 412300
+                  - id: 446
+                    bytes: 398112
+                  - id: 445
+                    bytes: 421904
+        '503':
+          description: Storage subsystem unavailable; the index cannot be produced
           content:
             application/json:
               schema:
@@ -853,6 +927,63 @@ components:
           description: Available storage in bytes
           example: 1073741824
       required: [mode, current_transport, storage_free]
+      additionalProperties: false
+
+    PhotoIndexPage:
+      type: object
+      description: >-
+        One page of the photo index: which photos the device holds and how
+        large each one is, NEWEST FIRST. Identifiers only — this endpoint
+        never carries pixels, which stay on `GET /photos/{id}`.
+
+
+        No capture time is reported, and none can be: the device has no wall
+        clock (the only temporal quantity it can produce is uptime, see
+        `LogStreamEvent.time`). A client that wants to date a photo must do so
+        from its own clock, at the moment it first learns the photo exists.
+      properties:
+        latest:
+          type: integer
+          description: >-
+            Highest identifier currently stored, independent of paging. A value
+            LOWER than one previously observed means the device's counter
+            restarted (NVS erase, SD swap) and every identifier a client has
+            cached for this device may now denote a different picture.
+          minimum: 0
+          maximum: 999999
+          example: 447
+        photos:
+          type: array
+          description: >-
+            Entries in DESCENDING identifier order. Empty when the device holds
+            nothing, or when `after` is already at `latest` — never an error.
+          items:
+            $ref: '#/components/schemas/PhotoIndexEntry'
+      required: [latest, photos]
+      additionalProperties: false
+
+    PhotoIndexEntry:
+      type: object
+      description: >-
+        One photo, as the index describes it. `id` is the same unpadded decimal
+        identifier announced over BLE as `PHOTO:<id>` and accepted by
+        `GET /photos/{id}`, so an indexed photo and a captured photo are the
+        same object under the same name.
+      properties:
+        id:
+          type: integer
+          description: Stored photo identifier in 0–999999 (no zero-padding)
+          minimum: 0
+          maximum: 999999
+          example: 447
+        bytes:
+          type: integer
+          description: >-
+            Size of the FULL photo in bytes, as stored. The preview
+            representation is smaller and its size is not reported here.
+          minimum: 0
+          example: 412300
+      required: [id, bytes]
       additionalProperties: false
 
     WifiScanResult:
