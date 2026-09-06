@@ -100,6 +100,17 @@ jest.mock('./modules/local-hotspot', () => ({
   },
 }));
 
+// Same JSI-at-import-time rationale as local-hotspot above, for
+// `@/services/wifi-lock` → `ui/modules/wifi-lock`.
+jest.mock('./modules/wifi-lock', () => ({
+  __esModule: true,
+  default: {
+    acquire: jest.fn(() => true),
+    release: jest.fn(),
+    isHeld: jest.fn(() => false),
+  },
+}));
+
 jest.mock('expo-router', () => ({
   useRouter: () => ({ navigate: jest.fn(), push: jest.fn(), replace: jest.fn() }),
   // NavRail reads usePathname() to mark the active destination; without it the

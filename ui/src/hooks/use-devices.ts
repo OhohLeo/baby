@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Device, DevicePatch } from '@/types/device';
 import { normalizeDevice } from '@/utils/device-helpers';
+import { acquireWifiLock, releaseWifiLock } from '@/services/wifi-lock';
 
 const STORAGE_KEY = '@devices';
 
@@ -50,6 +51,23 @@ export function useDevices() {
     };
     loadDevices();
   }, []);
+
+  // Hold the Android Wi-Fi performance lock exactly while some device has a
+  // live Wi-Fi link (the Wi-Fi half of `isDeviceReachable`). The bench traced
+  // the erratic transfer throughput to CLIENT-side Wi-Fi power save quantising
+  // the link to the 102.4 ms beacon interval; the lock turns it off while
+  // transfers are possible. Declarative on `devices` — rather than calls at
+  // each switch site — so it also covers a relaunch that re-establishes a
+  // session, device removal, and every future path that flips `wifiState`.
+  useEffect(() => {
+    const wifiLinkUp = devices.some((d) => d.ip != null && d.wifiState === 'connected');
+    if (wifiLinkUp) {
+      acquireWifiLock();
+    } else {
+      releaseWifiLock();
+    }
+  }, [devices]);
+  useEffect(() => () => releaseWifiLock(), []);
 
   const addDevice = useCallback((device: Device) => {
     const normalized = normalizeDevice(device);
