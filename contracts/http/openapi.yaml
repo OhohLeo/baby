@@ -213,6 +213,72 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+    delete:
+      operationId: releasePhotos
+      summary: Release photos the client has safely stored
+      description: >-
+        Delete every stored photo whose identifier is strictly LESS than
+        `before`, freeing the card for new captures.
+
+
+        THE DEVICE IS A BUFFER, NOT AN ARCHIVE (NORMATIVE). Once a client holds
+        a photo at full resolution it tells the device so, and the device gives
+        the space back. The consequence a client MUST accept: a photo it has
+        confirmed holding will stop appearing in `GET /photos`, and that absence
+        is NORMAL — it is not a counter reset, not an error, and not a reason to
+        drop anything the client has stored. `PhotoIndexPage.latest` is reported
+        from the durable counter rather than from the files on the card
+        precisely so the two situations stay distinguishable.
+
+
+        ONLY THE CLIENT CAN KNOW WHAT IT HOLDS (NORMATIVE). The device does not
+        infer that a photo was received because it served it — a transfer can
+        drop after the last byte leaves. `before` MUST therefore be derived from
+        what the client has verified on its own storage, never from what it
+        requested.
+
+
+        No race with a concurrent capture: a capture in flight is assigned an
+        identifier from the same monotonic counter, so it is strictly greater
+        than anything a client could already hold, and therefore never inside
+        the deleted range.
+
+
+        Idempotent. Deleting a range that is already gone is a success with
+        `deleted: 0`, because the caller's intent — "these need not exist any
+        more" — is satisfied either way.
+      tags:
+        - Photos
+      parameters:
+        - name: before
+          in: query
+          required: false
+          description: >-
+            Delete identifiers strictly below this one. Absent or `0` deletes
+            nothing and answers `200`, so a client with nothing to release does
+            not need a special case.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 999999
+            example: 300
+      responses:
+        '200':
+          description: The release was applied; the counts describe what it did
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhotoReleaseResult'
+              example:
+                deleted: 148
+                freed: 60217344
+        '503':
+          description: Storage subsystem unavailable; nothing was deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
 
   /photos/{id}:
     get:
@@ -979,6 +1045,29 @@ components:
           items:
             $ref: '#/components/schemas/PhotoIndexEntry'
       required: [latest, photos]
+      additionalProperties: false
+
+    PhotoReleaseResult:
+      type: object
+      description: >-
+        What a release actually did. `deleted` can be lower than the client
+        expected — a photo already gone is not an error — and `freed` is the
+        space that returned to the card.
+      properties:
+        deleted:
+          type: integer
+          description: Photos removed by this call.
+          minimum: 0
+          example: 148
+        freed:
+          type: integer
+          description: >-
+            Bytes returned to the card by this call, summed from the files
+            actually removed. NOT the card's free space, which is sampled
+            periodically and will not reflect this immediately.
+          minimum: 0
+          example: 60217344
+      required: [deleted, freed]
       additionalProperties: false
 
     PhotoIndexEntry:
