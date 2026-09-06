@@ -90,3 +90,27 @@ export const PHOTO_REVEAL_DURATION_MS = 180;
  * thing: what is on screen is all that is coming.
  */
 export const LOAD_FULL_PHOTO: boolean = false;
+
+/**
+ * Byte budget for the full-photo archive.
+ *
+ * Bounded by BYTES, not by count, unlike `PHOTO_CACHE_MAX_ENTRIES`. Previews
+ * are near-constant size, so a count answers "how many recent photos are worth
+ * keeping ready". Full photos run 250-500 KB each, so a count answers nothing
+ * the user cares about — what runs out is space.
+ *
+ * 512 MB is roughly 1300 photos at the observed average. The point of the
+ * feature is to KEEP them, so this is deliberately generous; eviction is
+ * oldest-first, and losing a full costs only a re-download, never a picture on
+ * the timeline (a preview is never evicted from here).
+ */
+export const PHOTO_ARCHIVE_MAX_BYTES = 512 * 1024 * 1024;
+
+/**
+ * Free space below which the archive stops writing.
+ *
+ * The budget above bounds what the archive keeps; this bounds what it is
+ * willing to take from everything else on the phone. Without it, a device with
+ * 200 MB free and a 512 MB budget would fill the disk and be within its rights.
+ */
+export const PHOTO_ARCHIVE_MIN_FREE_BYTES = 256 * 1024 * 1024;

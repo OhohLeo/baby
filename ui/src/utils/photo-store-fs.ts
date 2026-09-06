@@ -294,3 +294,90 @@ export function pruneByCount(
     console.warn(`[${tag}] prune failed`, err);
   }
 }
+
+/** Every photo this store holds for one device, with its size on disk. */
+export function listStored(
+  store: PhotoFileStore,
+  deviceId: string,
+  tag: string,
+): { id: number; bytes: number }[] {
+  const prefix = `${sanitize(deviceId)}-`;
+  const found: { id: number; bytes: number }[] = [];
+  try {
+    const dir = storeDir(store);
+    if (!dir.exists) {
+      return found;
+    }
+    for (const entry of dir.list()) {
+      if (!(entry instanceof File) || !entry.name.startsWith(prefix)) {
+        continue;
+      }
+      if (entry.name.endsWith(PART_SUFFIX)) {
+        continue;
+      }
+      // `<sanitized device>-<id>.jpg`. The device part may itself contain `-`,
+      // so take the LAST segment rather than splitting from the left.
+      const stem = entry.name.slice(prefix.length).replace(/\.jpg$/, '');
+      const id = Number.parseInt(stem, 10);
+      if (Number.isInteger(id) && String(id) === stem && entry.size > 0) {
+        found.push({ id, bytes: entry.size });
+      }
+    }
+  } catch (err) {
+    console.warn(`[${tag}] list failed`, err);
+  }
+  return found;
+}
+
+/**
+ * Bound a store by total bytes, evicting oldest first.
+ *
+ * Counting is the right bound for previews, which are near-constant size, and
+ * the wrong one for full photos, which run 250-500 KB each: twenty of them is
+ * either 5 MB or 10 MB depending on the scene, and neither number is what the
+ * user's phone actually has. Bytes are what runs out, so bytes are the bound.
+ */
+export function pruneByBytes(store: PhotoFileStore, maxBytes: number, tag: string): void {
+  try {
+    const dir = storeDir(store);
+    const files = sweep(dir, Date.now());
+
+    let total = 0;
+    for (const file of files) {
+      total += file.size;
+    }
+    if (total <= maxBytes) {
+      return;
+    }
+
+    // Oldest first: the archive fills newest-first, so the tail is both the
+    // least recently written and the least likely to be looked at next.
+    files.sort((a, b) => (a.lastModified ?? 0) - (b.lastModified ?? 0));
+    for (const file of files) {
+      if (total <= maxBytes) {
+        return;
+      }
+      total -= file.size;
+      file.delete();
+    }
+  } catch (err) {
+    console.warn(`[${tag}] prune failed`, err);
+  }
+}
+
+/**
+ * Free space right now, or `null` if it cannot be determined.
+ *
+ * A store that keeps hundreds of megabytes must not be the reason a phone runs
+ * out of room. `null` means "unknown", and an unknown must not block a write:
+ * degrading to "carry on" matches the never-throws contract, where a failure to
+ * measure is never itself a failure.
+ */
+export function availableBytes(tag: string): number | null {
+  try {
+    return Paths.availableDiskSpace;
+  } catch (err) {
+    console.warn(`[${tag}] free space unavailable`, err);
+    return null;
+  }
+}
