@@ -32,6 +32,45 @@ jest.mock('react-native', () => ({
     addEventListener: jest.fn(),
     removeEventListener: jest.fn(),
   },
+  // Virtualised lists are real components in RN, not host views, so a host
+  // string would never invoke `renderItem` and every list-based screen would
+  // render an empty tree under test. This stub renders the whole `data` array
+  // eagerly — windowing is RN's business, not an assertion's — and still
+  // forwards every prop onto a host element, so a test can reach in and
+  // exercise `getItemLayout` or read `stickyHeaderIndices` directly.
+  FlatList: (props: {
+    data?: readonly unknown[];
+    renderItem?: (info: { item: unknown; index: number }) => unknown;
+    keyExtractor?: (item: unknown, index: number) => string;
+    ListHeaderComponent?: unknown;
+    ListEmptyComponent?: unknown;
+  }) => {
+    const react = jest.requireActual('react');
+    const { data, renderItem, keyExtractor, ListHeaderComponent, ListEmptyComponent } = props;
+    const items = data ?? [];
+    const wrap = (key: string, child: unknown) =>
+      react.createElement(react.Fragment, { key }, child);
+    const body =
+      items.length === 0
+        ? [wrap('empty', ListEmptyComponent ?? null)]
+        : items.map((item, index) =>
+            wrap(
+              keyExtractor ? keyExtractor(item, index) : String(index),
+              renderItem ? renderItem({ item, index }) : null,
+            ),
+          );
+    return react.createElement('FlatList', props, [
+      wrap('header', ListHeaderComponent ?? null),
+      ...body,
+    ]);
+  },
+  // `PanResponder.create` returns handlers RN spreads onto a view. Handing the
+  // config straight back through `panHandlers` lets a test drive a synthetic
+  // drag by calling `onPanResponderMove` itself: `testEnvironment: 'node'` has
+  // no touch system to produce one.
+  PanResponder: {
+    create: (config: Record<string, unknown>) => ({ panHandlers: { panConfig: config } }),
+  },
   View: 'View',
   ScrollView: 'ScrollView',
   StyleSheet: { create: <T>(s: T): T => s, flatten: <T>(s: T): T => s },
