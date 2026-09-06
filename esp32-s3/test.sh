@@ -9,12 +9,12 @@ success() { echo -e "\033[1;32m[PASS]\033[0m $*"; }
 error() { echo -e "\033[1;31m[FAIL]\033[0m $*" >&2; }
 
 usage() {
-    echo "Usage: $0 {run|lint|e2e|all} [arg]"
-    echo "  (Building firmware + test suites is now handled by ./build.sh.)"
+    echo "Usage: $0 {run|lint|unit|e2e|all} [arg]"
     echo "  run   - Upload firmware to hardware"
     echo "  lint  - Run static analysis (fail on HIGH defects)"
+    echo "  unit  - Compile the Unity suites (add 'run' to also execute on target)"
     echo "  e2e   - Run E2E tests (sub-mode: simulate|real|both, default both)"
-    echo "  all   - Build (via ./build.sh) + lint (full CI gate)"
+    echo "  all   - Build + lint + compile the unit suites (full CI gate)"
     exit "${1:-0}"
 }
 
@@ -28,6 +28,34 @@ lint() {
     info "Running static analysis..."
     pio check -d "$SCRIPT_DIR" --skip-packages --fail-on-defect=high
     success "Lint passed (0 HIGH defects)"
+}
+
+# Unit suites (tests/unit/**, Unity on target).
+#
+# COMPILING them is the part that belongs in CI. `pio run` builds src/ only, so
+# for a long time nothing compiled tests/unit at all — and a seam that changed
+# under them (the async refactor turned `CaptureOutcome (*)(uint32_t&)` into
+# `CaptureOutcome (*)()`) left test_http_server unbuildable with nothing to
+# notice. A compile is hardware-free and catches exactly that.
+#
+# RUNNING them needs a board or Wokwi, so it stays opt-in: `./test.sh unit run`.
+#
+# Scoped to ONE environment. The four envs differ by camera module and upload
+# settings, none of which decides whether a suite compiles — building all four
+# multiplies the gate's cost by four and its coverage by nothing.
+UNIT_ENV="${UNIT_ENV:-realhw}"
+
+unit() {
+    local mode="${1:-compile}"
+    if [ "$mode" = "run" ]; then
+        info "Running unit suites on target (env=$UNIT_ENV)..."
+        pio test -d "$SCRIPT_DIR" -e "$UNIT_ENV"
+        success "Unit suites passed"
+        return
+    fi
+    info "Compiling unit suites (env=$UNIT_ENV, no hardware needed)..."
+    pio test -d "$SCRIPT_DIR" -e "$UNIT_ENV" --without-uploading --without-testing
+    success "Unit suites compile"
 }
 
 # E2E mode selector. Explicitly selects which ESP32-S3 E2E tests to run:
@@ -129,6 +157,7 @@ all() {
     info "Running full CI gate..."
     "$SCRIPT_DIR/build.sh" build
     lint
+    unit compile
     success "All checks passed"
 }
 
@@ -136,6 +165,7 @@ case "$MODE" in
     "") usage 1 ;;
     run) run ;;
     lint) lint ;;
+    unit) unit "${2:-compile}" ;;
     e2e) e2e "${2:-both}" ;;
     all) all ;;
     *)

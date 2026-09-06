@@ -35,7 +35,9 @@ void testHttpServerDoubleStop() {
 
 void testHttpServerStartRegistersPhotoRoute() {
     // Request-level behaviour is covered by E2E; this asserts start() still
-    // succeeds after registering UriBraces("/photos/{}") and the no-id routes.
+    // succeeds after registering the `/photos` prefix matcher and the rest.
+    // (`UriBraces` went with the async refactor: path templates need
+    // ASYNCWEBSERVER_REGEX, which drags std::regex onto the target.)
     httpServer::start();
     TEST_ASSERT_TRUE(httpServer::isRunning());
     httpServer::stop();
@@ -106,9 +108,16 @@ void testHttpServerTransportSwitchOutcomeCoverage() {
     httpServer::setTransportSwitchHandler(nullptr);
 }
 
-static httpServer::CaptureOutcome fakeCaptureHandler(uint32_t& outId) {
-    outId = 42;
-    return httpServer::CaptureOutcome::Ok;
+static httpServer::CaptureOutcome fakeCaptureHandler() { return httpServer::CaptureOutcome::Ok; }
+
+// The async refactor split "start the capture" from "collect its result": the
+// handler now only kicks the Core-1 worker, and tick() polls this probe from
+// loop() to resolve the paused request. A test that only injected the handler
+// would leave POST /capture without the half that answers it.
+static bool fakeCaptureResultProbe(bool& ok, uint32_t& id) {
+    ok = true;
+    id = 42;
+    return true;
 }
 
 // Same link-time guard as testHttpServerAcceptsInjectedTransportHooks: the
@@ -117,11 +126,13 @@ static httpServer::CaptureOutcome fakeCaptureHandler(uint32_t& outId) {
 // never an `extern`. This file linking is the regression.
 void testHttpServerAcceptsInjectedCaptureHandler() {
     httpServer::setCaptureHandler(fakeCaptureHandler);
+    httpServer::setCaptureResultProbe(fakeCaptureResultProbe);
     httpServer::start();
     TEST_ASSERT_TRUE(httpServer::isRunning());
     httpServer::stop();
     TEST_ASSERT_FALSE(httpServer::isRunning());
     httpServer::setCaptureHandler(nullptr);
+    httpServer::setCaptureResultProbe(nullptr);
 }
 
 // stop() must clear the in-flight upload flag: an upload torn down with the
