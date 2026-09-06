@@ -8,6 +8,7 @@ import {
 } from '@/constants/photos';
 import * as deviceLane from '@/services/device-lane';
 import { fetchPhotoIndex } from '@/services/http';
+import { forgetClaims, releaseCollected } from '@/services/photo-release';
 import * as photoBytes from '@/services/photo-bytes';
 import { usePhotoIndexStore } from '@/stores/photo-index-store';
 import type { PhotoMeta } from '@/types/photo';
@@ -203,6 +204,7 @@ export function setSession(next: SyncSession | null): void {
     visible = [];
     indexSyncedFor = null;
     resetScan();
+    forgetClaims();
   }
   session = next;
   if (next === null) {
@@ -501,6 +503,11 @@ async function loop(): Promise<void> {
       }
       const work = nextWork(current.deviceId);
       if (work === null) {
+        // Nothing left to fetch, so this is where the phone can honestly tell
+        // the device what it holds — after a pass, not after each photo: the
+        // device answers one visitor at a time, and a request per photo would
+        // double the control traffic on the link the transfers just used.
+        await releaseCollected(current.deviceId, current.baseUrl).catch(() => null);
         publishProgress({
           ...countLevels(current.deviceId),
           phase: 'idle',

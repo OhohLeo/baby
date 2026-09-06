@@ -61,6 +61,11 @@ const PhotoIndexEntrySchema = z.object({
   bytes: z.number().int().min(0),
 });
 
+const PhotoReleaseResultSchema = z.object({
+  deleted: z.number().int().min(0),
+  freed: z.number().int().min(0),
+});
+
 const PhotoIndexPageSchema = z.object({
   latest: z.number().int().min(0),
   photos: z.array(PhotoIndexEntrySchema),
@@ -401,4 +406,44 @@ export async function fetchPhotoIndex(
     const data = await response.json();
     return PhotoIndexPageSchema.parse(data);
   }, options);
+}
+
+/**
+ * `DELETE /photos?before=<id>` — tell the device it can let go of everything
+ * below `before`, because this phone has it.
+ *
+ * Returns `null` rather than throwing on ANY failure, including a device that
+ * does not implement the endpoint. Releasing is housekeeping: nothing the user
+ * asked for depends on it, the device simply keeps its photos a little longer,
+ * and the next pass tries again. A thrown error here would surface as a failure
+ * of the download that had in fact succeeded.
+ *
+ * The caller must have verified on its own storage that it holds every photo in
+ * the range — see `photo-release.ts`. This function does not and cannot check
+ * that.
+ */
+export async function releasePhotos(
+  baseUrl: string,
+  before: number,
+  options?: HttpRequestOptions,
+): Promise<{ deleted: number; freed: number } | null> {
+  try {
+    return await withHttpRetries(async (timeoutMs) => {
+      const response = await fetchWithTimeout(
+        `${baseUrl}/photos?before=${before}`,
+        { method: 'DELETE' },
+        timeoutMs,
+      );
+      if (!response.ok) {
+        // Includes the 404/405 a device predating this endpoint answers, and
+        // the 503 it answers while the card is busy. Both mean "not now".
+        return null;
+      }
+      const data = await response.json();
+      return PhotoReleaseResultSchema.parse(data);
+    }, options);
+  } catch (err) {
+    console.warn('releasePhotos failed', err);
+    return null;
+  }
 }
