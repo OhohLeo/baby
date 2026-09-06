@@ -1,0 +1,217 @@
+import React, { useCallback, useMemo, useState } from 'react';
+import { FlatList, StyleSheet, View, type LayoutChangeEvent, type ViewToken } from 'react-native';
+import { Button, Text } from 'react-native-paper';
+import AppBar from '@/components/AppBar';
+import M3Card from '@/components/M3Card';
+import PhotoDayHeader from '@/components/PhotoDayHeader';
+import PhotoTile from '@/components/PhotoTile';
+import { PHOTO_GRID_GAP } from '@/constants/photos';
+import { useDevicesPanel } from '@/contexts/DevicesContext';
+import { useLocale } from '@/contexts/LocaleContext';
+import { useThemeTokens } from '@/hooks/use-theme-tokens';
+import * as photoSync from '@/services/photo-sync';
+import { selectDeviceIndex, usePhotoIndexStore } from '@/stores/photo-index-store';
+import { buildTimeline, type TimelineItem } from '@/utils/photo-timeline';
+
+/**
+ * The whole archive, newest first, grouped by day.
+ *
+ * Reads; it does not fetch. The engine that fills the archive is mounted in
+ * `AppShell`, above the router, so it keeps running when the user leaves this
+ * screen — which is the point of filling in the background.
+ *
+ * The list is a `FlatList` over pre-chunked rows with an exact `getItemLayout`
+ * from `photo-timeline.ts`; see that module for why it is not a `SectionList`.
+ */
+
+const LibraryScreen = () => {
+  const t = useThemeTokens();
+  const { t: translate, locale } = useLocale();
+  const { devices, selectedDevice, openDevices } = useDevicesPanel();
+  const device = selectedDevice ?? devices[0] ?? null;
+  const deviceId = device?.id ?? null;
+
+  const index = usePhotoIndexStore((state) =>
+    deviceId === null ? undefined : selectDeviceIndex(state, deviceId),
+  );
+
+  // Starts at a sensible width so the first frame is never zero-height, then is
+  // corrected by the container's own layout. `onLayout` rather than
+  // `useWindowDimensions` because what matters is the width left AFTER the nav
+  // rail and, later, the scrubber — which only the container knows.
+  const [listWidth, setListWidth] = useState(0);
+
+  // Resolved once, at mount. `Date.now()` in the memo body is an impure call
+  // during render (the React Compiler rules are enforced here), and "Today"
+  // only has to be right for the session the user is in — a timeline that
+  // silently relabelled its top section at midnight would be stranger than one
+  // that waits for the next visit.
+  const [now] = useState(() => Date.now());
+  const onLayout = useCallback((event: LayoutChangeEvent) => {
+    setListWidth(event.nativeEvent.layout.width);
+  }, []);
+
+  const timeline = useMemo(
+    () =>
+      buildTimeline({
+        photos: index?.photos ?? [],
+        firstSeenTs: index?.firstSeenTs ?? {},
+        hiddenIds: index?.hiddenIds ?? [],
+        listWidth,
+        locale,
+        now,
+        labels: {
+          today: translate('library.today'),
+          yesterday: translate('library.yesterday'),
+        },
+      }),
+    // Deliberately NOT depending on the sync progress or on what each photo
+    // holds: those change hundreds of times per sweep and change nothing about
+    // the layout. Rebuilding here would relayout the whole list on every
+    // downloaded preview.
+    [index, listWidth, locale, now, translate],
+  );
+
+  const dayLabelOf = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const item of timeline.items) {
+      if (item.kind === 'header') {
+        byKey.set(item.dayKey, item.label);
+      }
+    }
+    return byKey;
+  }, [timeline]);
+
+  const getItemLayout = useCallback(
+    (_: unknown, i: number) => ({
+      length: (timeline.offsets[i + 1] ?? 0) - (timeline.offsets[i] ?? 0),
+      offset: timeline.offsets[i] ?? 0,
+      index: i,
+    }),
+    [timeline],
+  );
+
+  // Created once. RN throws "Changing onViewableItemsChanged on the fly is not
+  // supported", and the `useState(() => …)` idiom is what `PhotosScreen`
+  // already uses for a value that must be stable but cannot be a ref read
+  // during render.
+  const [viewabilityPairs] = useState(() => [
+    {
+      viewabilityConfig: { itemVisiblePercentThreshold: 10, minimumViewTime: 80 },
+      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ViewToken[] }) => {
+        const ids: number[] = [];
+        for (const token of viewableItems) {
+          const item = token.item as TimelineItem | undefined;
+          if (item?.kind === 'row') {
+            ids.push(...item.ids);
+          }
+        }
+        // A plain module call, not a setState: scrolling must cost zero
+        // renders, and the engine is not React state.
+        photoSync.setVisible(ids);
+      },
+    },
+  ]);
+
+  const openPhoto = useCallback((_photoId: number) => {
+    // The viewer arrives in its own commit; until then a tap is inert rather
+    // than half-wired.
+  }, []);
+
+  const renderItem = useCallback(
+    ({ item }: { item: TimelineItem }) => {
+      if (item.kind === 'header') {
+        return <PhotoDayHeader label={item.label} count={item.count} />;
+      }
+      return (
+        <View style={[styles.row, { height: timeline.rowHeight, gap: PHOTO_GRID_GAP }]}>
+          {item.ids.map((id) => (
+            <PhotoTile
+              key={id}
+              deviceId={deviceId ?? ''}
+              photoId={id}
+              size={timeline.cellSize}
+              dayLabel={dayLabelOf.get(item.dayKey) ?? ''}
+              timeLabel={timeLabelOf(index?.firstSeenTs[id], locale)}
+              onPress={openPhoto}
+            />
+          ))}
+        </View>
+      );
+    },
+    [timeline, deviceId, dayLabelOf, index, locale, openPhoto],
+  );
+
+  if (device === null) {
+    return (
+      <View style={[styles.container, { backgroundColor: t.bg }]}>
+        <AppBar title={translate('library.title')} />
+        <M3Card elevated style={styles.card} contentStyle={styles.cardContent}>
+          <Text style={[styles.body, { color: t.onSurface }]}>
+            {translate('settings.noDeviceSelected')}
+          </Text>
+          <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
+            {translate('settings.openDevicesHint')}
+          </Text>
+          <Button
+            mode="outlined"
+            onPress={openDevices}
+            accessibilityLabel={translate('nav.openDevices')}
+          >
+            {translate('common.devices')}
+          </Button>
+        </M3Card>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.container, { backgroundColor: t.bg }]}>
+      <AppBar title={translate('library.title')} />
+      <View style={styles.listArea} onLayout={onLayout}>
+        {timeline.items.length === 0 ? (
+          <Text style={[styles.empty, { color: t.onSurfaceVar }]}>
+            {translate('library.empty')}
+          </Text>
+        ) : (
+          <FlatList
+            data={timeline.items}
+            keyExtractor={keyOf}
+            renderItem={renderItem}
+            getItemLayout={getItemLayout}
+            stickyHeaderIndices={timeline.headerIndices}
+            viewabilityConfigCallbackPairs={viewabilityPairs}
+            initialNumToRender={12}
+            maxToRenderPerBatch={4}
+            windowSize={5}
+          />
+        )}
+      </View>
+    </View>
+  );
+};
+
+function keyOf(item: TimelineItem, i: number): string {
+  return item.kind === 'header' ? `d${item.dayKey}` : `r${item.dayKey}-${i}`;
+}
+
+/** `HH:mm` for a tile's accessible label, with the locale passed explicitly. */
+function timeLabelOf(ms: number | undefined, locale: string): string {
+  if (ms === undefined) {
+    return '';
+  }
+  return new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  listArea: { flex: 1, paddingHorizontal: 2 },
+  row: { flexDirection: 'row' },
+  card: { margin: 16 },
+  cardContent: { gap: 8 },
+  body: { fontSize: 15, textAlign: 'center' },
+  hint: { fontSize: 13, textAlign: 'center' },
+  empty: { fontSize: 15, textAlign: 'center', marginTop: 48 },
+});
+
+export default LibraryScreen;
