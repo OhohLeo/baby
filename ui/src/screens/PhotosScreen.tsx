@@ -14,6 +14,7 @@ import {
 import { Button, Text } from 'react-native-paper';
 import AppBar from '@/components/AppBar';
 import M3Card from '@/components/M3Card';
+import NoDeviceCard from '@/components/NoDeviceCard';
 import { mapIcon } from '@/constants/icons';
 import {
   LOAD_FULL_PHOTO,
@@ -60,7 +61,7 @@ type ThumbSource = { key: string; uri: string; level: PhotoSizeLevel };
 const PhotosScreen = () => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
-  const { devices, selectedDevice, openDevices } = useDevicesPanel();
+  const { devices, selectedDevice } = useDevicesPanel();
   const device = selectedDevice ?? devices[0] ?? null;
 
   const latestId = usePhotosStore((state) =>
@@ -432,21 +433,7 @@ const PhotosScreen = () => {
       <AppBar title={translate('photos.title')} />
 
       {!device ? (
-        <M3Card elevated style={styles.card} contentStyle={styles.cardContent}>
-          <Text style={[styles.body, { color: t.onSurface }]}>
-            {translate('settings.noDeviceSelected')}
-          </Text>
-          <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
-            {translate('settings.openDevicesHint')}
-          </Text>
-          <Button
-            mode="outlined"
-            onPress={openDevices}
-            accessibilityLabel={translate('nav.openDevices')}
-          >
-            {translate('common.devices')}
-          </Button>
-        </M3Card>
+        <NoDeviceCard />
       ) : (
         <>
           {/* Preview is a Wi-Fi-mode capability (it is an HTTP GET on the

@@ -29,17 +29,15 @@ jest.mock('@/utils/photo-cache', () => ({
 }));
 
 const mockArchivePhoto = jest.fn();
-// `ARCHIVE_AVAILABLE` is a platform capability, not a setting: true on native,
-// false on web, where there is nowhere to keep a full photo. A test that omits
-// it silently disables the whole full-photo phase.
+// `canArchive()` folds every reason the archive cannot take bytes — no
+// filesystem (web), or no room left. A test that omits it silently disables the
+// whole full-photo phase.
 const mockArchive = { available: true };
 jest.mock('@/utils/photo-archive', () => ({
   __esModule: true,
   archivePhoto: (...args: unknown[]) => mockArchivePhoto(...args),
   purgeDeviceArchive: jest.fn(),
-  get ARCHIVE_AVAILABLE() {
-    return mockArchive.available;
-  },
+  canArchive: () => mockArchive.available,
 }));
 
 jest.mock('@/utils/mmkv', () => ({
@@ -68,6 +66,16 @@ function seedIndex(...ids: number[]) {
   mockFetchPhotoIndex.mockResolvedValue({ latest, photos: [] });
 }
 
+/** Record the order previews are requested in, in place of the default stub. */
+function recordPreviews(): number[] {
+  const seen: number[] = [];
+  mockCacheThumb.mockImplementation(async (_d: string, id: number) => {
+    seen.push(id);
+    return { uri: `file:///${id}`, level: 'preview' };
+  });
+  return seen;
+}
+
 /** Let the engine's loop run to a stop. */
 async function settle(): Promise<void> {
   for (let i = 0; i < 200 && __testing.isRunning(); i += 1) {
@@ -82,10 +90,14 @@ beforeEach(() => {
   resetLane();
   __testing.setSleep(async () => undefined);
   levels = new Map();
-  jest.spyOn(photoBytes, 'getBytes').mockImplementation((_device, id) => {
+  const staged = (_device: string, id: number) => {
     const level = levels.get(id) ?? 'index';
     return level === 'index' ? { level } : { level, uri: `file:///${id}` };
-  });
+  };
+  // Both read paths: tiles resolve from disk with `getBytes`, the engine reads
+  // what is already known with `peekBytes`.
+  jest.spyOn(photoBytes, 'getBytes').mockImplementation(staged);
+  jest.spyOn(photoBytes, 'peekBytes').mockImplementation(staged);
   jest.spyOn(photoBytes, 'publish').mockImplementation((_device, id, next) => {
     levels.set(id, next.level);
   });
@@ -159,11 +171,7 @@ describe('ordering', () => {
 
   it('walks newest first', async () => {
     seedIndex(1, 2, 3);
-    const seen: number[] = [];
-    mockCacheThumb.mockImplementation(async (_d: string, id: number) => {
-      seen.push(id);
-      return { uri: `file:///${id}`, level: 'preview' };
-    });
+    const seen = recordPreviews();
 
     setSession(WIFI);
     await settle();
@@ -173,11 +181,7 @@ describe('ordering', () => {
 
   it('serves what is on screen before the rest', async () => {
     seedIndex(5, 4, 3, 2, 1);
-    const seen: number[] = [];
-    mockCacheThumb.mockImplementation(async (_d: string, id: number) => {
-      seen.push(id);
-      return { uri: `file:///${id}`, level: 'preview' };
-    });
+    const seen = recordPreviews();
 
     // After the session: `setSession` clears the viewport for a device change,
     // because the ids belonged to a different archive. The index phase is the
@@ -193,11 +197,7 @@ describe('ordering', () => {
 
   it('puts a requested photo at the very head', async () => {
     seedIndex(5, 4, 3, 2, 1);
-    const seen: number[] = [];
-    mockCacheThumb.mockImplementation(async (_d: string, id: number) => {
-      seen.push(id);
-      return { uri: `file:///${id}`, level: 'preview' };
-    });
+    const seen = recordPreviews();
 
     setSession(WIFI);
     setVisible([4]);
@@ -208,7 +208,7 @@ describe('ordering', () => {
   });
 });
 
-describe('platforms with nowhere to keep a full photo', () => {
+describe('when the archive cannot take bytes — no filesystem, or no room', () => {
   it('does not request one at all', async () => {
     // On web the archive is a no-op, so every full request would transfer
     // 250-500 KB and store nothing, then be retried twice more before the
@@ -232,6 +232,23 @@ describe('platforms with nowhere to keep a full photo', () => {
 
     expect(mockCacheThumb.mock.calls.map((call) => call[1])).toContain(1);
     expect(mockArchivePhoto).not.toHaveBeenCalled();
+  });
+});
+
+describe('the sweep always makes progress', () => {
+  it('moves on even when a fetch reports success but changes nothing', async () => {
+    // The scan walks the archive with a cursor rather than rescanning from the
+    // top. If the cursor only advanced when a photo's level changed, a store
+    // that silently kept nothing would pin the queue on one object forever —
+    // and the failure mode is a hang, not an error.
+    jest.spyOn(photoBytes, 'publish').mockImplementation(() => undefined);
+    seedIndex(3, 2, 1);
+    const seen = recordPreviews();
+
+    setSession(WIFI);
+    await settle();
+
+    expect(new Set(seen)).toEqual(new Set([3, 2, 1]));
   });
 });
 

@@ -32,7 +32,7 @@ export async function cacheThumb(): Promise<CachedThumb> {
   return null;
 }
 
-export function listCachedThumbs(): { id: number; bytes: number }[] {
+export function listCachedThumbs(): { id: number; bytes: number; uri: string }[] {
   return [];
 }
 

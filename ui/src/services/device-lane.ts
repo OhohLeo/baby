@@ -6,12 +6,16 @@
  * other TCP request while it runs. So anything the user asked for — a capture,
  * a settings write — must be able to say "wait" to the background filler.
  *
- * It lives apart from `photo-sync` for an unglamorous but load-bearing reason:
- * the capture path needs `hold()`, and importing the engine to get it would
- * drag the index store, MMKV and both disk caches into the module graph of
- * every screen that can take a photo. A dozen lines here keeps that graph
- * honest, and puts the constraint somewhere a future background job can find
- * it without importing the photo library.
+ * It lives apart from `photo-sync` because the constraint is not photo sync's:
+ * it belongs to the device's HTTP surface, and the next thing that has to claim
+ * the lane — a settings write, a status poll — has no business importing the
+ * photo library to do it.
+ *
+ * Note what this does NOT give you: precedence is opt-in. A request that never
+ * calls `hold()` still queues behind a background download. Today only the
+ * capture path claims the lane; moving the claim into the HTTP client would
+ * make it a property of the request rather than of the caller's memory, and is
+ * the right next move if a second user-initiated request appears.
  */
 
 let held = 0;

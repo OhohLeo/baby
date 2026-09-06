@@ -46,31 +46,46 @@ const TAG = 'photo-archive';
  * hence the byte budget and the free-space guard below, which the cache does
  * not need.
  */
-const ARCHIVE = makeStore('document', 'photo-full');
+const ARCHIVE = makeStore('document', 'photo-full', TAG);
 
 export type ArchivedPhoto = { uri: string; bytes: number } | null;
 
+/** Whether this platform has a filesystem to keep full photos in. `false` on web. */
+const ARCHIVE_AVAILABLE = true;
+
 /**
- * Whether this platform can keep full photos at all.
+ * Whether the archive can take bytes right now.
  *
- * `false` on web, where there is no filesystem to keep them in. The sync engine
- * reads this before its full-photo phase: without it, every photo would earn
- * three futile 250-500 KB requests before being parked — spending the very link
- * the engine exists to protect, to store nothing.
+ * Every reason it cannot, in one place: no filesystem at all (web), or not
+ * enough room left on this phone. The sync engine asks BEFORE issuing a
+ * request, because the alternative is transferring 250-500 KB over the link the
+ * engine exists to protect and then discarding it. `archivePhoto` keeps its own
+ * free-space guard as a backstop — the answer can change between the question
+ * and the write.
  */
-export const ARCHIVE_AVAILABLE = true;
+export function canArchive(): boolean {
+  if (!ARCHIVE_AVAILABLE) {
+    return false;
+  }
+  const free = availableBytes(ARCHIVE);
+  return free === null || free >= PHOTO_ARCHIVE_MIN_FREE_BYTES;
+}
 
 /**
  * Synchronous lookup, so a tile can consult the archive during render without
  * an extra state round trip — the same two-stat probe the preview cache does.
  */
 export function getArchivedPhoto(deviceId: string, photoId: number): ArchivedPhoto {
-  return readStored(ARCHIVE, deviceId, photoId, TAG);
+  return readStored(ARCHIVE, deviceId, photoId);
 }
 
 /** Every full photo on disk for one device. Used to reconcile against the index. */
-export function listArchivedPhotos(deviceId: string): { id: number; bytes: number }[] {
-  return listStored(ARCHIVE, deviceId, TAG);
+export function listArchivedPhotos(deviceId: string): {
+  id: number;
+  bytes: number;
+  uri: string;
+}[] {
+  return listStored(ARCHIVE, deviceId);
 }
 
 /**
@@ -87,7 +102,7 @@ export async function archivePhoto(
   url: string,
   signal: AbortSignal,
 ): Promise<ArchivedPhoto> {
-  const free = availableBytes(TAG);
+  const free = availableBytes(ARCHIVE);
   if (free !== null && free < PHOTO_ARCHIVE_MIN_FREE_BYTES) {
     console.warn(`[${TAG}] skipping ${photoId}: ${free} bytes free`);
     return null;
@@ -103,15 +118,14 @@ export async function archivePhoto(
     // would report the archive holds the full photo, and the real one would
     // never be fetched. The exact mirror of the cache's rule.
     (served) => (served === 'full' ? 'store' : 'reject'),
-    TAG,
   );
 
   if (result === null || result.kind === 'rejected') {
     return null;
   }
 
-  pruneByBytes(ARCHIVE, PHOTO_ARCHIVE_MAX_BYTES, TAG);
-  return readStored(ARCHIVE, deviceId, photoId, TAG);
+  pruneByBytes(ARCHIVE, PHOTO_ARCHIVE_MAX_BYTES);
+  return { uri: result.uri, bytes: result.bytes };
 }
 
 /**
@@ -122,5 +136,5 @@ export async function archivePhoto(
  * must say so to both.
  */
 export function purgeDeviceArchive(deviceId: string): void {
-  purgeDevice(ARCHIVE, deviceId, TAG);
+  purgeDevice(ARCHIVE, deviceId);
 }

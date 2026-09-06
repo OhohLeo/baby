@@ -146,3 +146,18 @@ export function okPhotoResponse(size: string, body = 'JPEGBYTES') {
 
 /** A never-aborted signal; these suites test storage, not cancellation. */
 export const NEVER_ABORTED = new AbortController().signal;
+
+/**
+ * The per-case reset both photo-store suites need: a clean filesystem, a clean
+ * fetch stub, and a silenced `console.warn` (these modules log every degraded
+ * path by contract, and an un-silenced suite is unreadable).
+ *
+ * The `jest.mock('expo-file-system', …)` factory itself has to stay inline in
+ * each suite — babel-plugin-jest-hoist lifts it above every import, so it
+ * cannot come from here.
+ */
+export function resetPhotoStoreSuite(fetchMock: jest.Mock): void {
+  resetFs();
+  fetchMock.mockReset();
+  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+}

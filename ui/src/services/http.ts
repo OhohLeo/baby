@@ -383,14 +383,10 @@ export async function fetchPhotoIndex(
   options?: HttpRequestOptions,
 ): Promise<PhotoIndexPage> {
   const query = new URLSearchParams();
-  if (params.after !== undefined) {
-    query.set('after', String(params.after));
-  }
-  if (params.before !== undefined) {
-    query.set('before', String(params.before));
-  }
-  if (params.limit !== undefined) {
-    query.set('limit', String(params.limit));
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) {
+      query.set(key, String(value));
+    }
   }
   const suffix = query.size > 0 ? `?${query.toString()}` : '';
 

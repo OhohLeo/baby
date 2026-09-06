@@ -51,7 +51,6 @@ export function usePhotoCapture(
 
   const captureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const capturingRef = useRef(false);
-  const photoSubRef = useRef<ble.StatusSubscription | null>(null);
   const readyRef = useRef<Promise<void>>(Promise.resolve());
 
   const deviceId = device?.id ?? null;
@@ -81,14 +80,14 @@ export function usePhotoCapture(
   // capture timer that the new effect body never re-arms — left
   // capturingRef stuck true: a permanent capturing spinner with a
   // Capture control that no-ops forever.
-  // BLE photo tokens exist only in Bluetooth mode — on Wi-Fi the capture result is
-  // the HTTP response body and there is no BLE central to subscribe with.
-  const bleConnected = !isHigh && device?.btState === 'connected';
+  // BLE photo tokens exist only in Bluetooth mode — on Wi-Fi the capture result
+  // is the HTTP response body and there is no BLE central to subscribe with.
+  // That is the same condition as `canCaptureBle` above, and it is read once
+  // rather than restated: two copies would let the control's enabled state and
+  // the subscription disagree about BLE readiness.
 
   useEffect(() => {
-    if (deviceId === null || !bleConnected) {
-      photoSubRef.current?.remove();
-      photoSubRef.current = null;
+    if (deviceId === null || !canCaptureBle) {
       return;
     }
 
@@ -104,14 +103,12 @@ export function usePhotoCapture(
         }
       },
     });
-    photoSubRef.current = sub;
     readyRef.current = sub.ready;
 
     return () => {
       sub.remove();
-      photoSubRef.current = null;
     };
-  }, [deviceId, bleConnected, finishCapture]);
+  }, [deviceId, canCaptureBle, finishCapture]);
 
   // A capture belongs to one device: switching away (or unmounting) abandons
   // it, so drop the pending state rather than leaving the spinner up for a

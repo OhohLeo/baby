@@ -87,6 +87,22 @@ export function getBytes(deviceId: string, photoId: number): PhotoBytesState {
   return found;
 }
 
+/**
+ * What is already KNOWN about a photo, without touching the disk.
+ *
+ * The counterpart to `getBytes`, and the one the sync engine uses. `getBytes`
+ * resolves on a miss, which is right for a tile — it must paint on its first
+ * frame — and wrong for anything that walks the whole archive: the engine would
+ * stat every photo it has not seen, several hundred of them, on the JS thread.
+ *
+ * Absence is not a lie here. `reconcile` publishes everything actually on disk
+ * before the engine's first sweep step, so a miss after that genuinely means
+ * "the phone does not hold this".
+ */
+export function peekBytes(deviceId: string, photoId: number): PhotoBytesState {
+  return resolved.get(keyOf(deviceId, photoId)) ?? INDEX_ONLY;
+}
+
 export function subscribeBytes(
   deviceId: string,
   photoId: number,
@@ -151,19 +167,15 @@ export function publish(deviceId: string, photoId: number, next: PhotoBytesState
  * the first frame is what this whole module exists to protect.
  */
 export function reconcile(deviceId: string): void {
+  // The listings already carry each file's uri, so nothing is re-opened here:
+  // this pass is two directory reads, not two reads plus a stat per photo.
   const onDisk = new Map<number, PhotoBytesState>();
-  for (const { id } of listCachedThumbs(deviceId)) {
-    const thumb = getCachedThumb(deviceId, id);
-    if (thumb !== null) {
-      onDisk.set(id, { level: 'thumb', uri: thumb.uri });
-    }
+  for (const { id, uri } of listCachedThumbs(deviceId)) {
+    onDisk.set(id, { level: 'thumb', uri });
   }
   // Archive second, so a photo held at both levels ends up reported as 'full'.
-  for (const { id } of listArchivedPhotos(deviceId)) {
-    const full = getArchivedPhoto(deviceId, id);
-    if (full !== null) {
-      onDisk.set(id, { level: 'full', uri: full.uri });
-    }
+  for (const { id, uri } of listArchivedPhotos(deviceId)) {
+    onDisk.set(id, { level: 'full', uri });
   }
 
   for (const [id, state] of onDisk) {

@@ -10,7 +10,8 @@ import * as deviceLane from '@/services/device-lane';
 import { fetchPhotoIndex } from '@/services/http';
 import * as photoBytes from '@/services/photo-bytes';
 import { usePhotoIndexStore } from '@/stores/photo-index-store';
-import { archivePhoto, ARCHIVE_AVAILABLE } from '@/utils/photo-archive';
+import type { PhotoMeta } from '@/types/photo';
+import { archivePhoto, canArchive } from '@/utils/photo-archive';
 import { cacheThumb } from '@/utils/photo-cache';
 import { PHOTO_PREVIEW_TIMEOUT_MS, photoUrl } from '@/utils/photos';
 
@@ -72,12 +73,37 @@ let appActive = true;
 let userPaused = false;
 
 let running = false;
-let inFlight: AbortController | null = null;
 let indexSyncedFor: string | null = null;
 let consecutiveFailures = 0;
 let attempts = new Map<number, number>();
 let visible: number[] = [];
 let priority: number[] = [];
+
+/**
+ * The sweep's place in the archive.
+ *
+ * Without these, every queue step rescans from the top: the preview phase costs
+ * a triangular ~125k iterations, and once it is exhausted it still runs a
+ * complete pass that provably finds nothing before every full-photo step —
+ * another ~250k. Cursors make the whole sweep linear.
+ *
+ * They are only ever safe to advance because a photo's level moves in one
+ * direction during a sweep (index → thumb → full). The one thing that can move
+ * it backwards is `reconcile` finding bytes the OS reclaimed, and that runs
+ * inside `syncIndex`, which resets everything here.
+ */
+let scannedPhotos: readonly PhotoMeta[] | null = null;
+let scanHidden = new Set<number>();
+let scanKnown = new Set<number>();
+let previewCursor = 0;
+let fullCursor = 0;
+
+/** Start the sweep over: a new index, a forced sync, or a new device. */
+function resetScan(): void {
+  scannedPhotos = null;
+  previewCursor = 0;
+  fullCursor = 0;
+}
 
 let progress: SyncProgress = IDLE;
 const listeners = new Set<() => void>();
@@ -145,7 +171,7 @@ function countLevels(deviceId: string): { total: number; withThumb: number; with
       continue;
     }
     total += 1;
-    const level = photoBytes.getBytes(deviceId, photo.id).level;
+    const level = photoBytes.peekBytes(deviceId, photo.id).level;
     if (level === 'full') {
       withFull += 1;
       withThumb += 1;
@@ -176,9 +202,29 @@ export function setSession(next: SyncSession | null): void {
     priority = [];
     visible = [];
     indexSyncedFor = null;
+    resetScan();
   }
   session = next;
-  publishProgress(next === null ? IDLE : countLevels(next.deviceId));
+  if (next === null) {
+    publishProgress(IDLE);
+    return;
+  }
+
+  // Two directory listings, scheduled AFTER the first commit — never during it.
+  // This runs from `AppShell`'s mount effect, and `photo-bytes` exists partly to
+  // keep filesystem work off the first paint. It happens even when the engine
+  // cannot run: in Bluetooth mode nothing else ever populates the levels, and
+  // the header's "N of M photos on this phone" would read zero forever.
+  const { deviceId } = next;
+  setTimeout(() => {
+    if (session?.deviceId !== deviceId) {
+      return;
+    }
+    photoBytes.reconcile(deviceId);
+    publishProgress(countLevels(deviceId));
+  }, 0);
+
+  publishProgress(countLevels(deviceId));
   kick();
 }
 
@@ -210,6 +256,7 @@ export function forceSync(): void {
   indexSyncedFor = null;
   attempts = new Map();
   consecutiveFailures = 0;
+  resetScan();
   kick();
 }
 
@@ -228,6 +275,9 @@ function canRun(): boolean {
   );
 }
 
+/** Which phase each kind of work belongs to, in the readout's vocabulary. */
+const PHASE_OF = { index: 'index', preview: 'previews', full: 'fulls' } as const;
+
 type Work = { kind: 'index' } | { kind: 'preview'; id: number } | { kind: 'full'; id: number };
 
 function nextWork(deviceId: string): Work | null {
@@ -239,21 +289,34 @@ function nextWork(deviceId: string): Work | null {
   if (index === undefined) {
     return null;
   }
-  const hidden = new Set(index.hiddenIds);
-  const parked = (id: number) => (attempts.get(id) ?? 0) >= PHOTO_SYNC_MAX_ATTEMPTS;
-  const levelOf = (id: number) => photoBytes.getBytes(deviceId, id).level;
-  const known = new Set(index.photos.map((photo) => photo.id));
+
+  // Rebuilt only when the store hands us a different array — `mergeIndex` and
+  // `notePhotoCaptured` are the only things that reallocate it. Rebuilding per
+  // step allocated a 500-element array and two 500-entry Sets that the ordinary
+  // background sweep never even read.
+  if (scannedPhotos !== index.photos) {
+    scannedPhotos = index.photos;
+    scanHidden = new Set(index.hiddenIds);
+    scanKnown = new Set(index.photos.map((photo) => photo.id));
+    previewCursor = 0;
+    fullCursor = 0;
+  }
+
+  const levelOf = (id: number) => photoBytes.peekBytes(deviceId, id).level;
+  const eligible = (id: number) =>
+    scanKnown.has(id) && !scanHidden.has(id) && (attempts.get(id) ?? 0) < PHOTO_SYNC_MAX_ATTEMPTS;
+  const fullsWanted = SYNC_FULL_PHOTOS && canArchive();
 
   // 1. Anything the user is looking at RIGHT NOW, in the order asked.
   for (const id of priority) {
-    if (!known.has(id) || hidden.has(id) || parked(id)) {
+    if (!eligible(id)) {
       continue;
     }
     const level = levelOf(id);
     if (level === 'index') {
       return { kind: 'preview', id };
     }
-    if (level === 'thumb' && SYNC_FULL_PHOTOS && ARCHIVE_AVAILABLE) {
+    if (level === 'thumb' && fullsWanted) {
       return { kind: 'full', id };
     }
   }
@@ -261,7 +324,7 @@ function nextWork(deviceId: string): Work | null {
   // 2. Previews for what is on screen — this is what makes scrolling feel
   //    instant, and it costs one pass over a list of at most a few dozen ids.
   for (const id of visible) {
-    if (known.has(id) && !hidden.has(id) && !parked(id) && levelOf(id) === 'index') {
+    if (eligible(id) && levelOf(id) === 'index') {
       return { kind: 'preview', id };
     }
   }
@@ -269,24 +332,28 @@ function nextWork(deviceId: string): Work | null {
   // 3. Previews for the rest, newest first. Coverage of the whole archive beats
   //    fidelity of the top of it, so no full photo starts while any preview is
   //    missing.
-  for (const photo of index.photos) {
-    if (!hidden.has(photo.id) && !parked(photo.id) && levelOf(photo.id) === 'index') {
+  while (previewCursor < index.photos.length) {
+    const photo = index.photos[previewCursor]!;
+    if (eligible(photo.id) && levelOf(photo.id) === 'index') {
       return { kind: 'preview', id: photo.id };
     }
+    previewCursor += 1;
   }
 
   // No sweep when it is switched off, and none on a platform that cannot keep
   // what it fetches: on web every full request would fail after transferring
   // its bytes, which is the worst of both.
-  if (!SYNC_FULL_PHOTOS || !ARCHIVE_AVAILABLE) {
+  if (!fullsWanted) {
     return null;
   }
 
   // 4. Full photos, newest first.
-  for (const photo of index.photos) {
-    if (!hidden.has(photo.id) && !parked(photo.id) && levelOf(photo.id) === 'thumb') {
+  while (fullCursor < index.photos.length) {
+    const photo = index.photos[fullCursor]!;
+    if (eligible(photo.id) && levelOf(photo.id) === 'thumb') {
       return { kind: 'full', id: photo.id };
     }
+    fullCursor += 1;
   }
 
   return null;
@@ -354,7 +421,6 @@ async function fetchBytes(deviceId: string, baseUrl: string, work: Work): Promis
   }
 
   const controller = new AbortController();
-  inFlight = controller;
   const tier = work.kind === 'preview' ? 'thumb' : 'full';
   const url = photoUrl(baseUrl, work.id, tier);
   const timeout = setTimeout(
@@ -384,7 +450,6 @@ async function fetchBytes(deviceId: string, baseUrl: string, work: Work): Promis
     return true;
   } finally {
     clearTimeout(timeout);
-    inFlight = null;
   }
 }
 
@@ -393,6 +458,18 @@ function noteOutcome(work: Work, ok: boolean): void {
     consecutiveFailures = ok ? 0 : consecutiveFailures + 1;
     return;
   }
+  // Step past the object just handled, whatever the outcome. On success its
+  // level has moved on and the scan would skip it anyway; on failure it has
+  // not, and `eligible` keeps accepting it until it is parked — so without
+  // this the queue would retry one object forever instead of making progress
+  // and coming back to it. Advancing unconditionally means the cursor never
+  // depends on a level the engine cannot see.
+  if (work.kind === 'preview') {
+    previewCursor += 1;
+  } else {
+    fullCursor += 1;
+  }
+
   if (ok) {
     consecutiveFailures = 0;
     attempts.delete(work.id);
@@ -432,11 +509,7 @@ async function loop(): Promise<void> {
         break;
       }
 
-      publishProgress({
-        ...countLevels(current.deviceId),
-        phase: work.kind === 'index' ? 'index' : work.kind === 'preview' ? 'previews' : 'fulls',
-        syncing: true,
-      });
+      publishProgress({ phase: PHASE_OF[work.kind], syncing: true });
 
       let ok = false;
       try {
@@ -446,6 +519,9 @@ async function loop(): Promise<void> {
       }
       noteOutcome(work, ok);
 
+      // Counted once per step, after the work: the pre-step counts could differ
+      // from these by at most the one photo just fetched, so computing them
+      // twice walked the whole archive for a number nothing had yet rendered.
       publishProgress({ ...countLevels(current.deviceId), syncing: false });
       await sleep(backoffMs());
     }
@@ -471,13 +547,12 @@ export const __testing = {
     appActive = true;
     userPaused = false;
     running = false;
-    inFlight?.abort();
-    inFlight = null;
     indexSyncedFor = null;
     consecutiveFailures = 0;
     attempts = new Map();
     visible = [];
     priority = [];
+    resetScan();
     progress = IDLE;
     listeners.clear();
     sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

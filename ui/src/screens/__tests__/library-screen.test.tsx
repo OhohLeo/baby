@@ -17,14 +17,10 @@ import LibraryScreen from '@/screens/LibraryScreen';
  * E2E suites get, since this project uses no testIDs, so they are worth
  * asserting on properly.
  */
-jest.mock('@/contexts/LocaleContext', () => ({
-  useLocale: () => ({
-    locale: 'en',
-    setLocale: jest.fn(),
-    t: (key: string, values?: Record<string, unknown>) =>
-      values === undefined ? key : `${key}|${Object.values(values).join('|')}`,
-  }),
-}));
+jest.mock('@/contexts/LocaleContext', () =>
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('@/__tests__/test-support').localeContextMock({ interpolate: true }),
+);
 
 jest.mock(
   '@/hooks/use-theme-tokens',
@@ -35,17 +31,10 @@ jest.mock(
 // Paper pulls in `Animated.createAnimatedComponent`, which the hand-written
 // `react-native` mock in `jest.setup.ts` does not provide. Only three
 // components are reached from here.
-jest.mock('react-native-paper', () => {
+jest.mock('react-native-paper', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const rn = require('react-native');
-  return {
-    Text: rn.Text,
-    Button: rn.Pressable,
-    Icon: () => null,
-    ActivityIndicator: rn.ActivityIndicator,
-    FAB: rn.Pressable,
-  };
-});
+  require('@/__tests__/test-support').paperMock(),
+);
 
 jest.mock('@/utils/mmkv', () => ({
   zustandStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },

@@ -4,24 +4,30 @@ import LibraryHeader from '@/components/LibraryHeader';
 import { SYNC_READOUT_LINGER_MS } from '@/constants/photos';
 import type { SyncProgress } from '@/services/photo-sync';
 
-jest.mock('@/contexts/LocaleContext', () => ({
-  useLocale: () => ({
-    locale: 'en',
-    setLocale: jest.fn(),
-    t: (key: string, values?: Record<string, unknown>) =>
-      values === undefined ? key : `${key}|${Object.values(values).join('|')}`,
-  }),
+const mockForceSync = jest.fn();
+const mockSetUserPaused = jest.fn();
+let mockProgress: SyncProgress;
+jest.mock('@/services/photo-sync', () => ({
+  __esModule: true,
+  forceSync: (...a: unknown[]) => mockForceSync(...a),
+  setUserPaused: (...a: unknown[]) => mockSetUserPaused(...a),
+  subscribeProgress: () => () => undefined,
+  getProgress: () => mockProgress,
 }));
+
+jest.mock('@/contexts/LocaleContext', () =>
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('@/__tests__/test-support').localeContextMock({ interpolate: true }),
+);
 jest.mock(
   '@/hooks/use-theme-tokens',
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   () => require('@/__tests__/test-support').themeTokensMock(),
 );
-jest.mock('react-native-paper', () => {
+jest.mock('react-native-paper', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const rn = require('react-native');
-  return { Text: rn.Text, Icon: () => null };
-});
+  require('@/__tests__/test-support').paperMock(),
+);
 
 function progressOf(overrides: Partial<SyncProgress> = {}): SyncProgress {
   return {
@@ -35,25 +41,19 @@ function progressOf(overrides: Partial<SyncProgress> = {}): SyncProgress {
   };
 }
 
-function renderHeader(props: Partial<React.ComponentProps<typeof LibraryHeader>> = {}) {
-  const onLinkPress = jest.fn();
-  const onPauseToggle = jest.fn();
-  render(
-    <LibraryHeader
-      title="Library"
-      progress={progressOf()}
-      online
-      canFetch
-      onLinkPress={onLinkPress}
-      onPauseToggle={onPauseToggle}
-      {...props}
-    />,
-  );
-  return { onLinkPress, onPauseToggle };
+function renderHeader(
+  props: Partial<React.ComponentProps<typeof LibraryHeader>> & { progress?: SyncProgress } = {},
+) {
+  const { progress, ...rest } = props;
+  mockProgress = progress ?? progressOf();
+  render(<LibraryHeader title="Library" online canFetch {...rest} />);
 }
 
 beforeEach(() => {
   jest.useFakeTimers();
+  mockForceSync.mockClear();
+  mockSetUserPaused.mockClear();
+  mockProgress = progressOf();
 });
 
 afterEach(() => {
@@ -126,23 +126,23 @@ describe('Bluetooth', () => {
 
 describe('the link affordance', () => {
   it('forces a sync when online', () => {
-    const { onLinkPress } = renderHeader();
+    renderHeader();
     fireEvent.press(screen.getByLabelText('library.online'));
-    expect(onLinkPress).toHaveBeenCalled();
+    expect(mockForceSync).toHaveBeenCalled();
   });
 
   it('reads offline and is still tappable, to attempt a reconnection', () => {
-    const { onLinkPress } = renderHeader({ online: false });
+    renderHeader({ online: false });
     fireEvent.press(screen.getByLabelText('library.offline'));
-    expect(onLinkPress).toHaveBeenCalled();
+    expect(mockForceSync).toHaveBeenCalled();
   });
 });
 
 describe('pause and resume', () => {
   it('offers pause while downloading', () => {
-    const { onPauseToggle } = renderHeader();
+    renderHeader();
     fireEvent.press(screen.getByLabelText('library.pause'));
-    expect(onPauseToggle).toHaveBeenCalled();
+    expect(mockSetUserPaused).toHaveBeenCalledWith(true);
   });
 
   it('offers resume once paused', () => {

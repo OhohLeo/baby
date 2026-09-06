@@ -13,11 +13,10 @@ jest.mock(
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   () => require('@/__tests__/test-support').themeTokensMock(),
 );
-jest.mock('react-native-paper', () => {
+jest.mock('react-native-paper', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const rn = require('react-native');
-  return { Text: rn.Text };
-});
+  require('@/__tests__/test-support').paperMock(),
+);
 
 const TICKS: MonthTick[] = [
   { label: 'Sep 26', offset: 0 },

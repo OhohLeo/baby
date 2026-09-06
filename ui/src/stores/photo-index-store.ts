@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { DeviceIndex, PhotoMeta } from '@/types/photo';
+import * as photoBytes from '@/services/photo-bytes';
 import { zustandStorage } from '@/utils/mmkv';
 import { purgeDeviceArchive } from '@/utils/photo-archive';
 import { purgeDeviceThumbs } from '@/utils/photo-cache';
@@ -107,6 +108,11 @@ export const usePhotoIndexStore = create<PhotoIndexState>()(
             // showing the wrong photo under the right name.
             purgeDeviceThumbs(deviceId);
             purgeDeviceArchive(deviceId);
+            // And the in-memory map of what is on disk, or it would go on
+            // reporting `file://` URIs for the files these two calls just
+            // deleted — the tile would keep showing a photo that is gone, and
+            // the engine would skip re-fetching it.
+            photoBytes.clearDevice(deviceId);
             return {
               byDevice: {
                 ...state.byDevice,

@@ -34,6 +34,9 @@ export type TimelineItem =
 
 export type MonthTick = { label: string; offset: number };
 
+/** The day and time a photo is presented under, formatted once. */
+export type PhotoLabels = { day: string; time: string };
+
 export type Timeline = {
   items: TimelineItem[];
   /**
@@ -48,8 +51,14 @@ export type Timeline = {
   totalHeight: number;
   cellSize: number;
   rowHeight: number;
-  /** Photos actually laid out, after hidden ones are removed. */
-  photoCount: number;
+  /**
+   * Day and time strings per photo, resolved here rather than per tile.
+   *
+   * `toLocaleTimeString` builds and discards an `Intl.DateTimeFormat` on every
+   * call, and a tile called it on every render — four per row, on the scroll
+   * fill path, before `React.memo` could bail out. One formatter, one pass.
+   */
+  labelsById: Map<number, PhotoLabels>;
 };
 
 export type DayLabels = { today: string; yesterday: string };
@@ -150,6 +159,8 @@ export function buildTimeline(input: {
   }
 
   const days = [...byDay.keys()].sort((a, b) => b - a);
+  const timeFormat = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' });
+  const labelsById = new Map<number, PhotoLabels>();
 
   const items: TimelineItem[] = [];
   const offsets: number[] = [0];
@@ -157,12 +168,10 @@ export function buildTimeline(input: {
   const monthTicks: MonthTick[] = [];
   let cursor = 0;
   let lastMonth: string | null = null;
-  let photoCount = 0;
 
   for (const day of days) {
     const ids = byDay.get(day) ?? [];
     ids.sort((a, b) => b - a);
-    photoCount += ids.length;
 
     const month = formatMonthLabel(day, locale);
     if (month !== lastMonth) {
@@ -171,13 +180,13 @@ export function buildTimeline(input: {
     }
 
     const dayKey = String(day);
+    const dayLabel = formatDayLabel(day, now, locale, labels);
+    for (const id of ids) {
+      labelsById.set(id, { day: dayLabel, time: timeFormat.format(firstSeenTs[id] ?? day) });
+    }
+
     headerIndices.push(items.length);
-    items.push({
-      kind: 'header',
-      dayKey,
-      label: formatDayLabel(day, now, locale, labels),
-      count: ids.length,
-    });
+    items.push({ kind: 'header', dayKey, label: dayLabel, count: ids.length });
     cursor += PHOTO_DAY_HEADER_HEIGHT;
     offsets.push(cursor);
 
@@ -196,27 +205,6 @@ export function buildTimeline(input: {
     totalHeight: cursor,
     cellSize,
     rowHeight,
-    photoCount,
+    labelsById,
   };
-}
-
-/**
- * Which item is at a scroll offset — the sticky header's day, and the
- * scrubber's current month.
- *
- * Binary search rather than a scan: this runs on every scroll frame, and an
- * archive is hundreds of rows.
- */
-export function itemIndexAtOffset(offsets: readonly number[], scrollY: number): number {
-  let low = 0;
-  let high = offsets.length - 2;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if ((offsets[mid] ?? 0) <= scrollY) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  return Math.max(0, low);
 }

@@ -1,4 +1,4 @@
-import { fsState, NEVER_ABORTED, okPhotoResponse, resetFs } from '@/__tests__/fs-fake';
+import { fsState, NEVER_ABORTED, okPhotoResponse, resetPhotoStoreSuite } from '@/__tests__/fs-fake';
 import { PHOTO_CACHE_MAX_AGE_MS, PHOTO_CACHE_MAX_ENTRIES } from '@/constants/photos';
 import { cacheThumb, getCachedThumb, purgeDeviceThumbs } from '@/utils/photo-cache';
 
@@ -30,9 +30,7 @@ const DEV = 'AA:BB:CC:DD:EE:FF';
 const KEY = 'file:///cache/photo-thumbs/AA_BB_CC_DD_EE_FF-7.jpg';
 
 beforeEach(() => {
-  resetFs();
-  mockFetch.mockReset();
-  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  resetPhotoStoreSuite(mockFetch);
 });
 
 afterEach(() => {

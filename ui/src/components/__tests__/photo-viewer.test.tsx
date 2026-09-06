@@ -7,11 +7,10 @@ jest.mock('@/contexts/LocaleContext', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('@/__tests__/test-support').localeContextMock(),
 );
-jest.mock('react-native-paper', () => {
+jest.mock('react-native-paper', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const rn = require('react-native');
-  return { Text: rn.Text, Icon: () => null };
-});
+  require('@/__tests__/test-support').paperMock(),
+);
 jest.mock('@/utils/photo-cache', () => ({
   __esModule: true,
   getCachedThumb: () => null,

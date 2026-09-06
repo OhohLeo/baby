@@ -59,6 +59,13 @@ export type PhotoSizeLevel = 'preview' | 'full' | 'unknown';
 export type PhotoFileStore = {
   readonly dirName: string;
   readonly root: 'cache' | 'document';
+  /**
+   * Log prefix. On the store rather than on every call: it never varies per
+   * call, and a `tag` parameter threaded through eight signatures is one a
+   * caller could get wrong with nothing to catch it — logs silently attributed
+   * to the other store.
+   */
+  readonly tag: string;
 };
 
 /** Bytes found on disk for one photo. `null` means no complete copy. */
@@ -75,14 +82,18 @@ export type SizeVerdict = 'store' | 'reject';
 
 export type DownloadResult =
   /** Bytes are on disk at `uri`, and `served` is what the device said they are. */
-  | { kind: 'stored'; uri: string; served: PhotoSizeLevel }
+  | { kind: 'stored'; uri: string; bytes: number; served: PhotoSizeLevel }
   /** The device served a level this store refuses to keep. Nothing was written. */
   | { kind: 'rejected'; served: PhotoSizeLevel }
   /** Anything went wrong. Already logged. */
   | null;
 
-export function makeStore(root: 'cache' | 'document', dirName: string): PhotoFileStore {
-  return { root, dirName };
+export function makeStore(
+  root: 'cache' | 'document',
+  dirName: string,
+  tag: string,
+): PhotoFileStore {
+  return { root, dirName, tag };
 }
 
 function storeDir(store: PhotoFileStore): Directory {
@@ -106,7 +117,7 @@ function sanitize(deviceId: string): string {
  * and never overwritten, so (device, id) content-addresses the bytes. Across a
  * counter reset it does not — that is what `purgeDevice` handles.
  */
-export function keyFor(deviceId: string, photoId: number): string {
+function keyFor(deviceId: string, photoId: number): string {
   return `${sanitize(deviceId)}-${photoId}.jpg`;
 }
 
@@ -128,19 +139,14 @@ function ensureDir(dir: Directory, tag: string): boolean {
  * extra state round trip. A hit means COMPLETE bytes: an interrupted download
  * only ever leaves a `.part`, never a truncated destination file.
  */
-export function readStored(
-  store: PhotoFileStore,
-  deviceId: string,
-  photoId: number,
-  tag: string,
-): StoredBytes {
+export function readStored(store: PhotoFileStore, deviceId: string, photoId: number): StoredBytes {
   try {
     const file = new File(storeDir(store), keyFor(deviceId, photoId));
     if (file.exists && file.size > 0) {
       return { uri: file.uri, bytes: file.size };
     }
   } catch (err) {
-    console.warn(`[${tag}] read failed`, err);
+    console.warn(`[${store.tag}] read failed`, err);
   }
   return null;
 }
@@ -167,10 +173,9 @@ export async function download(
   url: string,
   signal: AbortSignal,
   accept: (served: PhotoSizeLevel) => SizeVerdict,
-  tag: string,
 ): Promise<DownloadResult> {
   const dir = storeDir(store);
-  if (!ensureDir(dir, tag)) {
+  if (!ensureDir(dir, store.tag)) {
     return null;
   }
 
@@ -181,7 +186,7 @@ export async function download(
   try {
     const response = await fetch(url, { signal });
     if (!response.ok || response.body == null) {
-      console.warn(`[${tag}] request failed: ${response.status}`);
+      console.warn(`[${store.tag}] request failed: ${response.status}`);
       return null;
     }
 
@@ -204,9 +209,11 @@ export async function download(
     await response.body.pipeTo(part.writableStream());
     part.moveSync(dest, { overwrite: true });
 
-    return { kind: 'stored', uri: dest.uri, served };
+    // Reported rather than re-stat'd: the caller needs the size, and asking the
+    // filesystem again for something we just wrote is a syscall per download.
+    return { kind: 'stored', uri: dest.uri, bytes: dest.size, served };
   } catch (err) {
-    console.warn(`[${tag}] download failed`, err);
+    console.warn(`[${store.tag}] download failed`, err);
     try {
       if (part.exists) {
         part.delete();
@@ -227,7 +234,7 @@ export async function download(
  * (NVS erase, SD swap) and every stored file for that device may now belong to
  * a different picture. Costs no contract change and no extra request.
  */
-export function purgeDevice(store: PhotoFileStore, deviceId: string, tag: string): void {
+export function purgeDevice(store: PhotoFileStore, deviceId: string): void {
   const prefix = `${sanitize(deviceId)}-`;
   try {
     const dir = storeDir(store);
@@ -240,7 +247,7 @@ export function purgeDevice(store: PhotoFileStore, deviceId: string, tag: string
       }
     }
   } catch (err) {
-    console.warn(`[${tag}] purge failed`, err);
+    console.warn(`[${store.tag}] purge failed`, err);
   }
 }
 
@@ -268,12 +275,7 @@ function sweep(dir: Directory, now: number): File[] {
  * Runs AFTER a successful write, never on mount: directory IO on mount would
  * delay the first paint, which is the one thing these stores exist to protect.
  */
-export function pruneByCount(
-  store: PhotoFileStore,
-  maxEntries: number,
-  maxAgeMs: number,
-  tag: string,
-): void {
+export function pruneByCount(store: PhotoFileStore, maxEntries: number, maxAgeMs: number): void {
   try {
     const dir = storeDir(store);
     const now = Date.now();
@@ -291,18 +293,23 @@ export function pruneByCount(
       file.delete();
     }
   } catch (err) {
-    console.warn(`[${tag}] prune failed`, err);
+    console.warn(`[${store.tag}] prune failed`, err);
   }
 }
 
-/** Every photo this store holds for one device, with its size on disk. */
+/**
+ * Every photo this store holds for one device.
+ *
+ * Returns the `uri` alongside the id because the listing already has it —
+ * callers that only got the id had to re-open every file to find out where it
+ * was, which doubled the syscalls of a reconcile pass.
+ */
 export function listStored(
   store: PhotoFileStore,
   deviceId: string,
-  tag: string,
-): { id: number; bytes: number }[] {
+): { id: number; bytes: number; uri: string }[] {
   const prefix = `${sanitize(deviceId)}-`;
-  const found: { id: number; bytes: number }[] = [];
+  const found: { id: number; bytes: number; uri: string }[] = [];
   try {
     const dir = storeDir(store);
     if (!dir.exists) {
@@ -320,11 +327,11 @@ export function listStored(
       const stem = entry.name.slice(prefix.length).replace(/\.jpg$/, '');
       const id = Number.parseInt(stem, 10);
       if (Number.isInteger(id) && String(id) === stem && entry.size > 0) {
-        found.push({ id, bytes: entry.size });
+        found.push({ id, bytes: entry.size, uri: entry.uri });
       }
     }
   } catch (err) {
-    console.warn(`[${tag}] list failed`, err);
+    console.warn(`[${store.tag}] list failed`, err);
   }
   return found;
 }
@@ -332,12 +339,14 @@ export function listStored(
 /**
  * Bound a store by total bytes, evicting oldest first.
  *
- * Counting is the right bound for previews, which are near-constant size, and
- * the wrong one for full photos, which run 250-500 KB each: twenty of them is
- * either 5 MB or 10 MB depending on the scene, and neither number is what the
- * user's phone actually has. Bytes are what runs out, so bytes are the bound.
+ * Deliberately measures the directory every time rather than carrying a running
+ * total. A cached figure would be module state describing something the OS can
+ * change underneath it — a reclaimed file, a purge, a second process — and when
+ * it drifts high the store silently stops evicting, which is a worse failure
+ * than the walk it saves. The walk costs a handful of milliseconds next to the
+ * ~3 s download it follows.
  */
-export function pruneByBytes(store: PhotoFileStore, maxBytes: number, tag: string): void {
+export function pruneByBytes(store: PhotoFileStore, maxBytes: number): void {
   try {
     const dir = storeDir(store);
     const files = sweep(dir, Date.now());
@@ -361,7 +370,7 @@ export function pruneByBytes(store: PhotoFileStore, maxBytes: number, tag: strin
       file.delete();
     }
   } catch (err) {
-    console.warn(`[${tag}] prune failed`, err);
+    console.warn(`[${store.tag}] prune failed`, err);
   }
 }
 
@@ -373,11 +382,11 @@ export function pruneByBytes(store: PhotoFileStore, maxBytes: number, tag: strin
  * degrading to "carry on" matches the never-throws contract, where a failure to
  * measure is never itself a failure.
  */
-export function availableBytes(tag: string): number | null {
+export function availableBytes(store: PhotoFileStore): number | null {
   try {
     return Paths.availableDiskSpace;
   } catch (err) {
-    console.warn(`[${tag}] free space unavailable`, err);
+    console.warn(`[${store.tag}] free space unavailable`, err);
     return null;
   }
 }

@@ -213,19 +213,25 @@ jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 
 // `react-native-mmkv` reaches its Nitro host object at import time, so any
 // suite whose graph touches a persisted store would explode under
-// `testEnvironment: 'node'`. An in-memory map is enough for every one of them;
-// the store suites install their own richer fake over this.
-jest.mock('@/utils/mmkv', () => {
+// `testEnvironment: 'node'`.
+//
+// Mocked at the PACKAGE boundary, not at `@/utils/mmkv`: stubbing our own
+// wrapper would leave it dead code under test — including its JSON round trip,
+// which is exactly where the "numeric keys become strings" hazard that
+// `types/photo.ts` documents would show up — and would not even fix the crash
+// for a store that imports `react-native-mmkv` directly. This way the real
+// wrapper runs, and per-suite fakes still layer over it.
+jest.mock('react-native-mmkv', () => {
   const memory = new Map<string, string>();
   return {
-    zustandStorage: {
-      getItem: (name: string) => memory.get(name) ?? null,
-      setItem: (name: string, value: string) => {
-        memory.set(name, value);
+    createMMKV: () => ({
+      set: (key: string, value: string) => {
+        memory.set(key, value);
       },
-      removeItem: (name: string) => {
-        memory.delete(name);
+      getString: (key: string) => memory.get(key),
+      remove: (key: string) => {
+        memory.delete(key);
       },
-    },
+    }),
   };
 });

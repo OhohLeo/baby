@@ -1,11 +1,6 @@
 import { PHOTO_DAY_HEADER_HEIGHT, PHOTO_GRID_COLS, PHOTO_GRID_GAP } from '@/constants/photos';
 import type { PhotoMeta } from '@/types/photo';
-import {
-  buildTimeline,
-  cellSizeFor,
-  formatDayLabel,
-  itemIndexAtOffset,
-} from '@/utils/photo-timeline';
+import { buildTimeline, cellSizeFor, formatDayLabel } from '@/utils/photo-timeline';
 
 const LABELS = { today: 'Today', yesterday: 'Yesterday' };
 const WIDTH = 363;
@@ -35,6 +30,15 @@ function build(seen: Record<number, number>, hiddenIds: number[] = []) {
     now: NOW,
     labels: LABELS,
   });
+}
+
+/** Twelve photos spread over three consecutive days. */
+function threeDayTimeline() {
+  const seen: Record<number, number> = {};
+  for (let id = 1; id <= 12; id += 1) {
+    seen[id] = at(2026, 8, (id % 3) + 1);
+  }
+  return build(seen);
 }
 
 describe('day sectioning', () => {
@@ -68,7 +72,6 @@ describe('day sectioning', () => {
 
   it('leaves hidden photos out of the layout entirely', () => {
     const t = build({ 1: at(2026, 8, 6), 2: at(2026, 8, 6) }, [1]);
-    expect(t.photoCount).toBe(1);
     expect(t.items.flatMap((i) => (i.kind === 'row' ? i.ids : []))).toEqual([2]);
   });
 
@@ -127,11 +130,7 @@ describe('the offset table, which the whole layout rests on', () => {
   });
 
   it('is monotonic and ends at totalHeight', () => {
-    const seen: Record<number, number> = {};
-    for (let id = 1; id <= 12; id += 1) {
-      seen[id] = at(2026, 8, (id % 3) + 1);
-    }
-    const t = build(seen);
+    const t = threeDayTimeline();
     for (let i = 1; i < t.offsets.length; i += 1) {
       expect(t.offsets[i]!).toBeGreaterThan(t.offsets[i - 1]!);
     }
@@ -192,25 +191,5 @@ describe('formatDayLabel', () => {
   it('respects the locale it is given rather than the device default', () => {
     const label = formatDayLabel(at(2026, 7, 14), NOW, 'fr', LABELS);
     expect(label.toLowerCase()).toContain('août');
-  });
-});
-
-describe('itemIndexAtOffset', () => {
-  it('finds the item containing a scroll position', () => {
-    const seen: Record<number, number> = {};
-    for (let id = 1; id <= 12; id += 1) {
-      seen[id] = at(2026, 8, (id % 3) + 1);
-    }
-    const t = build(seen);
-    t.items.forEach((_, i) => {
-      const middle = ((t.offsets[i] ?? 0) + (t.offsets[i + 1] ?? 0)) / 2;
-      expect(itemIndexAtOffset(t.offsets, middle)).toBe(i);
-    });
-  });
-
-  it('clamps at both ends', () => {
-    const t = build({ 1: at(2026, 8, 6) });
-    expect(itemIndexAtOffset(t.offsets, -50)).toBe(0);
-    expect(itemIndexAtOffset(t.offsets, t.totalHeight + 500)).toBe(t.items.length - 1);
   });
 });

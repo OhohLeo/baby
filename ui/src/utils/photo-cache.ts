@@ -39,7 +39,7 @@ const TAG = 'photo-cache';
  * time. That is the right trade for a preview: losing one costs a re-download of
  * ~10 KB. The full archive makes the opposite choice, for the opposite reason.
  */
-const THUMBS = makeStore('cache', 'photo-thumbs');
+const THUMBS = makeStore('cache', 'photo-thumbs', TAG);
 
 export type { PhotoSizeLevel };
 
@@ -55,7 +55,7 @@ export type CachedThumb = { uri: string; level: PhotoSizeLevel } | null;
  * substitution is never cached under a thumb key.
  */
 export function getCachedThumb(deviceId: string, photoId: number): CachedThumb {
-  const stored = readStored(THUMBS, deviceId, photoId, TAG);
+  const stored = readStored(THUMBS, deviceId, photoId);
   return stored === null ? null : { uri: stored.uri, level: 'preview' };
 }
 
@@ -79,7 +79,6 @@ export async function cacheThumb(
     // `getCachedThumb` would report it as a preview and the screen would never
     // fetch the real full photo.
     (served) => (served === 'preview' ? 'store' : 'reject'),
-    TAG,
   );
 
   if (result === null) {
@@ -92,13 +91,17 @@ export async function cacheThumb(
     return { uri: url, level: 'full' };
   }
 
-  pruneByCount(THUMBS, PHOTO_CACHE_MAX_ENTRIES, PHOTO_CACHE_MAX_AGE_MS, TAG);
+  pruneByCount(THUMBS, PHOTO_CACHE_MAX_ENTRIES, PHOTO_CACHE_MAX_AGE_MS);
   return { uri: result.uri, level: 'preview' };
 }
 
 /** Every cached thumb on disk for one device. Used to reconcile against the index. */
-export function listCachedThumbs(deviceId: string): { id: number; bytes: number }[] {
-  return listStored(THUMBS, deviceId, TAG);
+export function listCachedThumbs(deviceId: string): {
+  id: number;
+  bytes: number;
+  uri: string;
+}[] {
+  return listStored(THUMBS, deviceId);
 }
 
 /**
@@ -109,5 +112,5 @@ export function listCachedThumbs(deviceId: string): { id: number; bytes: number 
  * say so to both rather than have one silently imply the other.
  */
 export function purgeDeviceThumbs(deviceId: string): void {
-  purgeDevice(THUMBS, deviceId, TAG);
+  purgeDevice(THUMBS, deviceId);
 }

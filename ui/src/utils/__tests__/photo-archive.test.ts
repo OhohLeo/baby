@@ -1,4 +1,10 @@
-import { fsState, NEVER_ABORTED, okPhotoResponse, resetFs, seedFile } from '@/__tests__/fs-fake';
+import {
+  fsState,
+  NEVER_ABORTED,
+  okPhotoResponse,
+  resetPhotoStoreSuite,
+  seedFile,
+} from '@/__tests__/fs-fake';
 import { PHOTO_ARCHIVE_MAX_BYTES, PHOTO_ARCHIVE_MIN_FREE_BYTES } from '@/constants/photos';
 import {
   archivePhoto,
@@ -26,9 +32,7 @@ const DIR = 'file:///document/photo-full';
 const KEY = `${DIR}/AA_BB_CC_DD_EE_FF-7.jpg`;
 
 beforeEach(() => {
-  resetFs();
-  mockFetch.mockReset();
-  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  resetPhotoStoreSuite(mockFetch);
 });
 
 afterEach(() => {
@@ -108,8 +112,8 @@ describe('listArchivedPhotos', () => {
     seedFile(`${DIR}/AA_BB_CC_DD_EE_FF-9.jpg`, 'ab', 2);
     seedFile(`${DIR}/11_22-4.jpg`, 'zzzz', 3);
     expect(listArchivedPhotos(DEV).sort((a, b) => a.id - b.id)).toEqual([
-      { id: 7, bytes: 3 },
-      { id: 9, bytes: 2 },
+      { id: 7, bytes: 3, uri: `${DIR}/AA_BB_CC_DD_EE_FF-7.jpg` },
+      { id: 9, bytes: 2, uri: `${DIR}/AA_BB_CC_DD_EE_FF-9.jpg` },
     ]);
   });
 

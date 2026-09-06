@@ -7,16 +7,20 @@ function key(deviceId: string, id: number): string {
   return `${deviceId}:${id}`;
 }
 
+/** The `listStored` shape, over whichever map backs a store. `mock`-prefixed so
+ *  babel-plugin-jest-hoist lets the factories below close over it. */
+const mockListFrom = (map: Map<string, string>, deviceId: string) =>
+  [...map.keys()]
+    .filter((k) => k.startsWith(`${deviceId}:`))
+    .map((k) => ({ id: Number(k.split(':').pop()), bytes: 1, uri: map.get(k)! }));
+
 jest.mock('@/utils/photo-archive', () => ({
   __esModule: true,
   getArchivedPhoto: (deviceId: string, id: number) => {
     const uri = mockArchive.get(`${deviceId}:${id}`);
     return uri === undefined ? null : { uri, bytes: 1 };
   },
-  listArchivedPhotos: (deviceId: string) =>
-    [...mockArchive.keys()]
-      .filter((k) => k.startsWith(`${deviceId}:`))
-      .map((k) => ({ id: Number(k.split(':').pop()), bytes: 1 })),
+  listArchivedPhotos: (deviceId: string) => mockListFrom(mockArchive, deviceId),
 }));
 
 jest.mock('@/utils/photo-cache', () => ({
@@ -25,10 +29,7 @@ jest.mock('@/utils/photo-cache', () => ({
     const uri = mockThumbs.get(`${deviceId}:${id}`);
     return uri === undefined ? null : { uri, level: 'preview' };
   },
-  listCachedThumbs: (deviceId: string) =>
-    [...mockThumbs.keys()]
-      .filter((k) => k.startsWith(`${deviceId}:`))
-      .map((k) => ({ id: Number(k.split(':').pop()), bytes: 1 })),
+  listCachedThumbs: (deviceId: string) => mockListFrom(mockThumbs, deviceId),
 }));
 
 const DEV = 'AA:BB';

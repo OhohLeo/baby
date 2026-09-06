@@ -9,10 +9,10 @@ import {
   type NativeSyntheticEvent,
   type ViewToken,
 } from 'react-native';
-import { ActivityIndicator, Button, FAB, Text } from 'react-native-paper';
+import { ActivityIndicator, FAB, Text } from 'react-native-paper';
 import AppBar from '@/components/AppBar';
 import LibraryHeader from '@/components/LibraryHeader';
-import M3Card from '@/components/M3Card';
+import NoDeviceCard from '@/components/NoDeviceCard';
 import PhotoDayHeader from '@/components/PhotoDayHeader';
 import PhotoTile from '@/components/PhotoTile';
 import PhotoViewer from '@/components/PhotoViewer';
@@ -21,7 +21,6 @@ import { PHOTO_GRID_GAP, SCRUBBER_MIN_SCREENS, SCRUBBER_WIDTH } from '@/constant
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useLocale } from '@/contexts/LocaleContext';
 import { usePhotoCapture } from '@/hooks/use-photo-capture';
-import { usePhotoSyncProgress } from '@/hooks/use-photo-sync';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import * as photoSync from '@/services/photo-sync';
 import { mapIcon } from '@/constants/icons';
@@ -43,14 +42,13 @@ import { buildTimeline, type TimelineItem } from '@/utils/photo-timeline';
 const LibraryScreen = () => {
   const t = useThemeTokens();
   const { t: translate, locale } = useLocale();
-  const { devices, selectedDevice, openDevices } = useDevicesPanel();
+  const { devices, selectedDevice } = useDevicesPanel();
   const device = selectedDevice ?? devices[0] ?? null;
   const deviceId = device?.id ?? null;
 
   const index = usePhotoIndexStore((state) =>
     deviceId === null ? undefined : selectDeviceIndex(state, deviceId),
   );
-  const progress = usePhotoSyncProgress();
 
   // Pixels are HTTP-only and HTTP exists only while Wi-Fi is the active
   // transport, so Bluetooth is not "offline" — it is a different, complete
@@ -96,23 +94,13 @@ const LibraryScreen = () => {
     listRef.current?.scrollToOffset({ offset, animated: false });
   }, []);
 
-  // Two passes would be circular — the rail's presence changes the cell size,
-  // which changes the total height, which decides whether the rail appears. So
-  // the decision is made on the UNRESERVED height, which only ever overestimates
-  // slightly, and then held: a rail that flickered in and out mid-scroll would
-  // be worse than one that appears a few rows early.
-  const showScrubber = useMemo(() => {
-    const rows = Math.ceil((index?.photos.length ?? 0) / 4);
-    return viewportHeight > 0 && rows * 90 > viewportHeight * SCRUBBER_MIN_SCREENS;
-  }, [index, viewportHeight]);
-
   const timeline = useMemo(
     () =>
       buildTimeline({
         photos: index?.photos ?? [],
         firstSeenTs: index?.firstSeenTs ?? {},
         hiddenIds: index?.hiddenIds ?? [],
-        listWidth: listWidth - (showScrubber ? SCRUBBER_WIDTH : 0),
+        listWidth: listWidth - SCRUBBER_WIDTH,
         locale,
         now,
         labels: {
@@ -124,18 +112,15 @@ const LibraryScreen = () => {
     // holds: those change hundreds of times per sweep and change nothing about
     // the layout. Rebuilding here would relayout the whole list on every
     // downloaded preview.
-    [index, listWidth, showScrubber, locale, now, translate],
+    [index, listWidth, locale, now, translate],
   );
 
-  const dayLabelOf = useMemo(() => {
-    const byKey = new Map<string, string>();
-    for (const item of timeline.items) {
-      if (item.kind === 'header') {
-        byKey.set(item.dayKey, item.label);
-      }
-    }
-    return byKey;
-  }, [timeline]);
+  // Decided from the layout actually rendered, not from an estimate. The rail's
+  // width is reserved whether or not it appears, so the timeline is built once
+  // and its real `totalHeight` answers the question — no magic row height, and
+  // no feedback loop between "is the rail there" and "how tall is the list".
+  const showScrubber =
+    viewportHeight > 0 && timeline.totalHeight > viewportHeight * SCRUBBER_MIN_SCREENS;
 
   const getItemLayout = useCallback(
     (_: unknown, i: number) => ({
@@ -183,10 +168,6 @@ const LibraryScreen = () => {
   );
   const { capture, capturing, canCapture } = usePhotoCapture(device, onCaptured);
 
-  const togglePause = useCallback(() => {
-    photoSync.setUserPaused(!progress.paused);
-  }, [progress.paused]);
-
   const [openId, setOpenId] = useState<number | null>(null);
   const openPhoto = useCallback((photoId: number) => {
     setOpenId(photoId);
@@ -208,50 +189,29 @@ const LibraryScreen = () => {
               deviceId={deviceId ?? ''}
               photoId={id}
               size={timeline.cellSize}
-              dayLabel={dayLabelOf.get(item.dayKey) ?? ''}
-              timeLabel={timeLabelOf(index?.firstSeenTs[id], locale)}
+              dayLabel={timeline.labelsById.get(id)?.day ?? ''}
+              timeLabel={timeline.labelsById.get(id)?.time ?? ''}
               onPress={openPhoto}
             />
           ))}
         </View>
       );
     },
-    [timeline, deviceId, dayLabelOf, index, locale, openPhoto],
+    [timeline, deviceId, openPhoto],
   );
 
   if (device === null) {
     return (
       <View style={[styles.container, { backgroundColor: t.bg }]}>
         <AppBar title={translate('library.title')} />
-        <M3Card elevated style={styles.card} contentStyle={styles.cardContent}>
-          <Text style={[styles.body, { color: t.onSurface }]}>
-            {translate('settings.noDeviceSelected')}
-          </Text>
-          <Text style={[styles.hint, { color: t.onSurfaceVar }]}>
-            {translate('settings.openDevicesHint')}
-          </Text>
-          <Button
-            mode="outlined"
-            onPress={openDevices}
-            accessibilityLabel={translate('nav.openDevices')}
-          >
-            {translate('common.devices')}
-          </Button>
-        </M3Card>
+        <NoDeviceCard />
       </View>
     );
   }
 
   return (
     <View style={[styles.container, { backgroundColor: t.bg }]}>
-      <LibraryHeader
-        title={translate('library.title')}
-        progress={progress}
-        online={online}
-        canFetch={canFetch}
-        onLinkPress={photoSync.forceSync}
-        onPauseToggle={togglePause}
-      />
+      <LibraryHeader title={translate('library.title')} online={online} canFetch={canFetch} />
       <View style={styles.listArea} onLayout={onLayout}>
         {timeline.items.length === 0 ? (
           <Text style={[styles.empty, { color: t.onSurfaceVar }]}>
@@ -310,8 +270,8 @@ const LibraryScreen = () => {
         <PhotoViewer
           deviceId={deviceId}
           photoId={openId}
-          dayLabel={dayLabelOf.get(dayKeyOf(index?.firstSeenTs[openId])) ?? ''}
-          timeLabel={timeLabelOf(index?.firstSeenTs[openId], locale)}
+          dayLabel={timeline.labelsById.get(openId)?.day ?? ''}
+          timeLabel={timeline.labelsById.get(openId)?.time ?? ''}
           canFetch={online}
           onClose={closePhoto}
         />
@@ -320,26 +280,8 @@ const LibraryScreen = () => {
   );
 };
 
-/** The timeline's day key for a timestamp: local midnight, as a string. */
-function dayKeyOf(ms: number | undefined): string {
-  if (ms === undefined) {
-    return '';
-  }
-  const date = new Date(ms);
-  date.setHours(0, 0, 0, 0);
-  return String(date.getTime());
-}
-
 function keyOf(item: TimelineItem, i: number): string {
   return item.kind === 'header' ? `d${item.dayKey}` : `r${item.dayKey}-${i}`;
-}
-
-/** `HH:mm` for a tile's accessible label, with the locale passed explicitly. */
-function timeLabelOf(ms: number | undefined, locale: string): string {
-  if (ms === undefined) {
-    return '';
-  }
-  return new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 }
 
 const styles = StyleSheet.create({
@@ -348,10 +290,6 @@ const styles = StyleSheet.create({
   listRow: { flex: 1, flexDirection: 'row' },
   list: { flex: 1 },
   row: { flexDirection: 'row' },
-  card: { margin: 16 },
-  cardContent: { gap: 8 },
-  body: { fontSize: 15, textAlign: 'center' },
-  hint: { fontSize: 13, textAlign: 'center' },
   empty: { fontSize: 15, textAlign: 'center', marginTop: 48 },
   fab: { position: 'absolute', right: 18, bottom: 22 },
   capturing: { position: 'absolute', right: 34, bottom: 38 },

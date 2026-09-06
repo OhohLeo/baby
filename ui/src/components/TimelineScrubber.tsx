@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Animated, PanResponder, StyleSheet, View } from 'react-native';
 import { Text } from 'react-native-paper';
 import { SCRUBBER_WIDTH } from '@/constants/photos';
@@ -55,15 +55,16 @@ const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
   const scrollable = Math.max(1, totalHeight - viewportHeight);
   const travel = Math.max(1, railHeight - THUMB_HEIGHT);
 
-  const seekTo = useMemo(() => {
-    return (locationY: number): void => {
+  const seekTo = useCallback(
+    (locationY: number): void => {
       const ratio = Math.min(1, Math.max(0, (locationY - THUMB_HEIGHT / 2) / travel));
       const offset = ratio * scrollable;
       onSeek(offset);
       const label = labelAt(monthTicks, offset);
       setBubble(label === null ? null : { label, y: locationY });
-    };
-  }, [travel, scrollable, monthTicks, onSeek]);
+    },
+    [travel, scrollable, monthTicks, onSeek],
+  );
 
   // Created once per geometry change. `PanResponder.create` is cheap, but the
   // handlers close over `seekTo`, so it must be rebuilt when that does.

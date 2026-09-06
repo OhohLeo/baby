@@ -19,13 +19,15 @@ import type { ArchivedPhoto } from '@/utils/photo-archive';
 export type { ArchivedPhoto };
 
 /** No filesystem, so no archive. The sync engine skips its full-photo phase. */
-export const ARCHIVE_AVAILABLE = false;
+export function canArchive(): boolean {
+  return false;
+}
 
 export function getArchivedPhoto(): ArchivedPhoto {
   return null;
 }
 
-export function listArchivedPhotos(): { id: number; bytes: number }[] {
+export function listArchivedPhotos(): { id: number; bytes: number; uri: string }[] {
   return [];
 }
 

@@ -1,8 +1,6 @@
 import { selectDeviceIndex, usePhotoIndexStore } from '@/stores/photo-index-store';
 import type { PhotoMeta } from '@/types/photo';
 
-const mockMemory = new Map<string, string>();
-
 const mockPurgeDeviceThumbs = jest.fn();
 jest.mock('@/utils/photo-cache', () => ({
   __esModule: true,
@@ -15,17 +13,16 @@ jest.mock('@/utils/photo-archive', () => ({
   purgeDeviceArchive: (...args: unknown[]) => mockPurgeDeviceArchive(...args),
 }));
 
-jest.mock('@/utils/mmkv', () => ({
-  zustandStorage: {
-    getItem: (name: string) => mockMemory.get(name) ?? null,
-    setItem: (name: string, value: string) => {
-      mockMemory.set(name, value);
-    },
-    removeItem: (name: string) => {
-      mockMemory.delete(name);
-    },
-  },
+const mockClearBytes = jest.fn();
+jest.mock('@/services/photo-bytes', () => ({
+  __esModule: true,
+  clearDevice: (...args: unknown[]) => mockClearBytes(...args),
 }));
+
+jest.mock('@/utils/mmkv', () =>
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('@/__tests__/test-support').mmkvMemoryMock(),
+);
 
 const DEV = 'AA:BB';
 const T0 = 1_757_000_000_000;
@@ -40,9 +37,9 @@ function index(deviceId = DEV) {
 }
 
 beforeEach(() => {
-  mockMemory.clear();
   mockPurgeDeviceThumbs.mockClear();
   mockPurgeDeviceArchive.mockClear();
+  mockClearBytes.mockClear();
   usePhotoIndexStore.setState({ byDevice: {} });
 });
 
@@ -130,6 +127,9 @@ describe('counter reset', () => {
 
     expect(mockPurgeDeviceThumbs).toHaveBeenCalledWith(DEV);
     expect(mockPurgeDeviceArchive).toHaveBeenCalledWith(DEV);
+    // …and the in-memory map of what is on disk, or it would go on reporting
+    // `file://` URIs for the files the two purges above just deleted.
+    expect(mockClearBytes).toHaveBeenCalledWith(DEV);
     expect(index()?.photos).toEqual([{ id: 1, bytes: 11 }]);
     expect(index()?.firstSeenTs).toEqual({ 1: T0 + DAY });
   });

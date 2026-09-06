@@ -39,14 +39,68 @@ export function makeDevice(overrides: Partial<Device> = {}): Device {
   };
 }
 
-/** `translate` returns the key itself, so assertions read as the i18n key. */
-export const localeContextMock = () => ({
+/**
+ * `translate` returns the key itself, so assertions read as the i18n key.
+ *
+ * `interpolate: true` folds the values in as `key|a|b` instead. Suites that
+ * render several elements from the SAME key — the photo tiles, which differ
+ * only by id and state — need that, or `getByLabelText` cannot tell them apart.
+ * Tile labels are also the only selector this project has, since it uses no
+ * testIDs, so they are worth asserting on precisely.
+ */
+export const localeContextMock = ({ interpolate = false } = {}) => ({
   useLocale: () => ({
-    t: (key: string) => key,
+    t: (key: string, values?: Record<string, unknown>) =>
+      interpolate && values !== undefined ? `${key}|${Object.values(values).join('|')}` : key,
     locale: 'en',
     setLocale: jest.fn(),
   }),
 });
+
+/**
+ * The `react-native-paper` components a suite actually renders, backed by their
+ * plain RN equivalents.
+ *
+ * Paper cannot be imported under `testEnvironment: 'node'` — it reaches
+ * `Animated.createAnimatedComponent`, which the hand-written `react-native`
+ * mock does not provide — so every component suite stubs it. Naming the parts
+ * keeps each suite honest about what it renders while the shapes stay in one
+ * place.
+ */
+export const paperMock = () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const rn = require('react-native');
+  return {
+    Text: rn.Text,
+    Icon: () => null,
+    ActivityIndicator: rn.ActivityIndicator,
+    Button: rn.Pressable,
+    FAB: rn.Pressable,
+  };
+};
+
+/**
+ * An in-memory `zustandStorage`, plus the map behind it so a test can inspect
+ * or seed what was persisted.
+ *
+ * `jest.setup.ts` installs one of these globally; a store suite that wants to
+ * assert on persistence installs its own over it.
+ */
+export const mmkvMemoryMock = () => {
+  const memory = new Map<string, string>();
+  return {
+    memory,
+    zustandStorage: {
+      getItem: (name: string) => memory.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        memory.set(name, value);
+      },
+      removeItem: (name: string) => {
+        memory.delete(name);
+      },
+    },
+  };
+};
 
 export const themeTokensMock = () => ({
   useThemeTokens: () => ({

@@ -5,7 +5,8 @@ import { mapIcon } from '@/constants/icons';
 import { SYNC_READOUT_LINGER_MS } from '@/constants/photos';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
-import type { SyncProgress } from '@/services/photo-sync';
+import { usePhotoSyncProgress } from '@/hooks/use-photo-sync';
+import * as photoSync from '@/services/photo-sync';
 
 /**
  * Two lines at most, and the second one is transient.
@@ -23,25 +24,20 @@ import type { SyncProgress } from '@/services/photo-sync';
 
 type LibraryHeaderProps = {
   title: string;
-  progress: SyncProgress;
   /** False in Bluetooth mode, or when the device cannot be reached. */
   online: boolean;
   /** Wi-Fi is the only mode that fetches pixels; Bluetooth reads differently. */
   canFetch: boolean;
-  onLinkPress: () => void;
-  onPauseToggle: () => void;
 };
 
-const LibraryHeader: React.FC<LibraryHeaderProps> = ({
-  title,
-  progress,
-  online,
-  canFetch,
-  onLinkPress,
-  onPauseToggle,
-}) => {
+const LibraryHeader: React.FC<LibraryHeaderProps> = ({ title, online, canFetch }) => {
   const t = useThemeTokens();
   const { t: translate } = useLocale();
+  // Subscribed HERE rather than by the screen. The engine republishes on every
+  // queue step — twice per photo — and a subscription in the list's owner made
+  // each of those a re-render of the whole screen for a line of text only this
+  // component shows.
+  const progress = usePhotoSyncProgress();
 
   const complete = progress.total > 0 && progress.withThumb >= progress.total && !progress.syncing;
   // The five-second fuse. Only the timer sets state; the reset is an
@@ -105,7 +101,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
         {/* Small, low-contrast, underlined — an affordance, not a button. It
             forces a sync when online and attempts a reconnection when not. */}
         <Pressable
-          onPress={onLinkPress}
+          onPress={photoSync.forceSync}
           accessibilityLabel={translate(online ? 'library.online' : 'library.offline')}
           style={styles.link}
         >
@@ -129,7 +125,9 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
             </Text>
             {canFetch && !complete && (
               <Pressable
-                onPress={onPauseToggle}
+                onPress={() => {
+                  photoSync.setUserPaused(!progress.paused);
+                }}
                 accessibilityLabel={translate(progress.paused ? 'library.resume' : 'library.pause')}
                 hitSlop={10}
               >
