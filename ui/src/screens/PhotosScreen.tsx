@@ -14,11 +14,6 @@ import {
 import { Button, Text } from 'react-native-paper';
 import AppBar from '@/components/AppBar';
 import M3Card from '@/components/M3Card';
-import {
-  HTTP_CAPTURE_RETRY_DELAYS_MS,
-  HTTP_CAPTURE_TIMEOUT_MS,
-  PHOTO_CAPTURE_TIMEOUT_MS,
-} from '@/constants/ble';
 import { mapIcon } from '@/constants/icons';
 import {
   LOAD_FULL_PHOTO,
@@ -27,9 +22,8 @@ import {
 } from '@/constants/photos';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useLocale } from '@/contexts/LocaleContext';
+import { usePhotoCapture } from '@/hooks/use-photo-capture';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
-import * as ble from '@/services/ble';
-import { postCapture } from '@/services/http';
 import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
 import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import { seedImageCache } from '@/utils/image-prefetch';
@@ -72,7 +66,6 @@ const PhotosScreen = () => {
   const latestId = usePhotosStore((state) =>
     device ? selectLatestPhotoId(state, device.id) : undefined,
   );
-  const setLatestPhotoId = usePhotosStore((state) => state.setLatestPhotoId);
 
   // Capture is a STRICT split by connection mode (exclusive-energy-modes): Bluetooth ⇒
   // BLE `CAPTURE` (result via `PHOTO:<id>` token), Wi-Fi ⇒ `POST /capture`
@@ -80,9 +73,9 @@ const PhotosScreen = () => {
   // up" — mixing the paths would race two different capture-result deliveries,
   // and on Wi-Fi there IS no BLE by contract. Preview exists only on Wi-Fi.
   const isHigh = device != null && isWifiMode(connectionModeOf(device));
-  const canCaptureHttp = isHigh && device?.ip != null && device.wifiState === 'connected';
-  const canCaptureBle = !isHigh && device?.btState === 'connected';
-  const canCapture = canCaptureHttp || canCaptureBle;
+  // The capture state machine lives in `use-photo-capture`: it is
+  // transport-sensitive, ~50 lines, and the library screen needs it too.
+  const { capture, capturing, failed: captureFailed, canCapture } = usePhotoCapture(device);
   // Preview mounting tolerates wifiState 'error': one failed /health probe
   // flips it (wifiReachabilityErrorUpdate) while the route is usually
   // still fine, and unmounting the <Image> on that blip aborts an in-flight
@@ -95,18 +88,12 @@ const PhotosScreen = () => {
     device?.ip != null &&
     (device.wifiState === 'connected' || device.wifiState === 'error');
 
-  const [capturing, setCapturing] = useState(false);
-  const [captureFailed, setCaptureFailed] = useState(false);
   const [imageNonce, setImageNonce] = useState(0);
   const [tiers, setTiers] = useState<TierState | null>(null);
   const [thumbSource, setThumbSource] = useState<ThumbSource | null>(null);
 
-  const captureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const thumbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const capturingRef = useRef(false);
-  const photoSubRef = useRef<ble.StatusSubscription | null>(null);
-  const readyRef = useRef<Promise<void>>(Promise.resolve());
   const seededRef = useRef<string | null>(null);
 
   // Opacity of the full-resolution layer. Lazily-initialised state rather than
@@ -125,13 +112,6 @@ const PhotosScreen = () => {
       ? `${deviceId}-${latestId}-${imageNonce}`
       : null;
 
-  const clearCaptureTimer = useCallback(() => {
-    if (captureTimerRef.current !== null) {
-      clearTimeout(captureTimerRef.current);
-      captureTimerRef.current = null;
-    }
-  }, []);
-
   const clearPreviewTimer = useCallback(() => {
     if (previewTimerRef.current !== null) {
       clearTimeout(previewTimerRef.current);
@@ -145,16 +125,6 @@ const PhotosScreen = () => {
       thumbTimerRef.current = null;
     }
   }, []);
-
-  const finishCapture = useCallback(
-    (failed: boolean) => {
-      clearCaptureTimer();
-      capturingRef.current = false;
-      setCapturing(false);
-      setCaptureFailed(failed);
-    },
-    [clearCaptureTimer],
-  );
 
   // Read once. A live subscription is not worth it: the reveal is a 180 ms
   // one-shot, and a user toggling the OS setting mid-fade is not a case.
@@ -171,58 +141,6 @@ const PhotosScreen = () => {
       alive = false;
     };
   }, []);
-
-  // Keyed on the identity-stable fields, NOT on `device`. `updateDevice`
-  // rebuilds the Device object on every patch (normalizeDevice({...prev,
-  // ...updates})), so any TRANSPORT: token, HTTP status sync or retry
-  // hook used to re-run this effect. Its cleanup then tore down the
-  // subscription mid-capture, and — because the cleanup also cleared the
-  // capture/preview timers that the new effect body never re-arms — left
-  // capturingRef stuck true: a permanent 'photos.capturing' spinner with a
-  // Capture button that no-ops forever.
-  // BLE photo tokens exist only in Bluetooth mode — on Wi-Fi the capture result is
-  // the HTTP response body and there is no BLE central to subscribe with.
-  const bleConnected = !isHigh && device?.btState === 'connected';
-
-  useEffect(() => {
-    if (deviceId === null || !bleConnected) {
-      photoSubRef.current?.remove();
-      photoSubRef.current = null;
-      return;
-    }
-
-    const sub = ble.subscribePhotoEvents(deviceId, {
-      onPhoto: () => {
-        if (capturingRef.current) {
-          finishCapture(false);
-        }
-      },
-      onFailed: () => {
-        if (capturingRef.current) {
-          finishCapture(true);
-        }
-      },
-    });
-    photoSubRef.current = sub;
-    readyRef.current = sub.ready;
-
-    return () => {
-      sub.remove();
-      photoSubRef.current = null;
-    };
-  }, [deviceId, bleConnected, finishCapture]);
-
-  // A capture belongs to one device: switching away (or unmounting) abandons
-  // it, so drop the pending state rather than leaving the spinner up for a
-  // device we are no longer listening to.
-  useEffect(
-    () => () => {
-      clearCaptureTimer();
-      capturingRef.current = false;
-      setCapturing(false);
-    },
-    [deviceId, clearCaptureTimer],
-  );
 
   // Preview timers are tied to the <Image> lifecycle, so they only need
   // clearing when the screen goes away.
@@ -502,55 +420,6 @@ const PhotosScreen = () => {
     return 'loading';
   })();
 
-  const onCapture = async () => {
-    if (!device || !canCapture || capturingRef.current) {
-      return;
-    }
-    setCaptureFailed(false);
-    capturingRef.current = true;
-    setCapturing(true);
-
-    if (canCaptureHttp) {
-      // `POST /capture` is synchronous — the response IS the result, id
-      // included — so there is no `PHOTO:<id>` BLE wait to bound and
-      // `PHOTO_CAPTURE_TIMEOUT_MS` / `captureTimerRef` do not apply on this
-      // path; `postCapture`'s own timeout+retry budget is the only bound.
-      try {
-        const outcome = await postCapture(`http://${device.ip}`, {
-          timeoutMs: HTTP_CAPTURE_TIMEOUT_MS,
-          retryDelaysMs: HTTP_CAPTURE_RETRY_DELAYS_MS,
-        });
-        if (outcome.kind === 'captured') {
-          setLatestPhotoId(device.id, outcome.id);
-          finishCapture(false);
-        } else {
-          // 'in_progress' (409) or 'failed' (503) — both real, current answers.
-          console.warn('PhotosScreen: HTTP capture did not succeed', outcome);
-          finishCapture(true);
-        }
-      } catch (err) {
-        console.warn('PhotosScreen: postCapture failed', err);
-        finishCapture(true);
-      }
-      return;
-    }
-
-    clearCaptureTimer();
-    captureTimerRef.current = setTimeout(() => {
-      if (capturingRef.current) {
-        finishCapture(true);
-      }
-    }, PHOTO_CAPTURE_TIMEOUT_MS);
-
-    try {
-      await readyRef.current;
-      await ble.capturePhoto(device.id);
-    } catch (err) {
-      console.warn('PhotosScreen: capturePhoto failed', err);
-      finishCapture(true);
-    }
-  };
-
   const onRetryPreview = () => {
     setImageNonce((n) => n + 1);
   };
@@ -715,7 +584,7 @@ const PhotosScreen = () => {
               mode="contained"
               icon={mapIcon('photo_camera')}
               onPress={() => {
-                void onCapture();
+                void capture();
               }}
               disabled={!canCapture}
               accessibilityLabel={translate('photos.capture')}
