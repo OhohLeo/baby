@@ -15,6 +15,7 @@ import LibraryHeader from '@/components/LibraryHeader';
 import M3Card from '@/components/M3Card';
 import PhotoDayHeader from '@/components/PhotoDayHeader';
 import PhotoTile from '@/components/PhotoTile';
+import PhotoViewer from '@/components/PhotoViewer';
 import TimelineScrubber from '@/components/TimelineScrubber';
 import { PHOTO_GRID_GAP, SCRUBBER_MIN_SCREENS, SCRUBBER_WIDTH } from '@/constants/photos';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
@@ -169,9 +170,12 @@ const LibraryScreen = () => {
     photoSync.setUserPaused(!progress.paused);
   }, [progress.paused]);
 
-  const openPhoto = useCallback((_photoId: number) => {
-    // The viewer arrives in its own commit; until then a tap is inert rather
-    // than half-wired.
+  const [openId, setOpenId] = useState<number | null>(null);
+  const openPhoto = useCallback((photoId: number) => {
+    setOpenId(photoId);
+  }, []);
+  const closePhoto = useCallback(() => {
+    setOpenId(null);
   }, []);
 
   const renderItem = useCallback(
@@ -265,9 +269,30 @@ const LibraryScreen = () => {
           </View>
         )}
       </View>
+
+      {openId !== null && deviceId !== null && (
+        <PhotoViewer
+          deviceId={deviceId}
+          photoId={openId}
+          dayLabel={dayLabelOf.get(dayKeyOf(index?.firstSeenTs[openId])) ?? ''}
+          timeLabel={timeLabelOf(index?.firstSeenTs[openId], locale)}
+          canFetch={online}
+          onClose={closePhoto}
+        />
+      )}
     </View>
   );
 };
+
+/** The timeline's day key for a timestamp: local midnight, as a string. */
+function dayKeyOf(ms: number | undefined): string {
+  if (ms === undefined) {
+    return '';
+  }
+  const date = new Date(ms);
+  date.setHours(0, 0, 0, 0);
+  return String(date.getTime());
+}
 
 function keyOf(item: TimelineItem, i: number): string {
   return item.kind === 'header' ? `d${item.dayKey}` : `r${item.dayKey}-${i}`;
