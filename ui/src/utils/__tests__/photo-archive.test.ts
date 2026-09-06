@@ -5,7 +5,7 @@ import {
   resetPhotoStoreSuite,
   seedFile,
 } from '@/__tests__/fs-fake';
-import { PHOTO_ARCHIVE_MAX_BYTES, PHOTO_ARCHIVE_MIN_FREE_BYTES } from '@/constants/photos';
+import { PHOTO_ARCHIVE_MIN_FREE_BYTES } from '@/constants/photos';
 import {
   archivePhoto,
   getArchivedPhoto,
@@ -91,18 +91,21 @@ describe('what the archive refuses to take from the phone', () => {
     expect(await archivePhoto(DEV, 7, 'http://d/photos/7', NEVER_ABORTED)).not.toBeNull();
   });
 
-  it('evicts oldest first once the byte budget is exceeded', async () => {
-    // Two files that together already exceed the budget, plus the incoming one.
-    const big = 'x'.repeat(Math.ceil(PHOTO_ARCHIVE_MAX_BYTES / 2));
+  it('NEVER evicts, however much it holds', async () => {
+    // The device deletes its own copy once this store confirms holding a photo,
+    // so from that moment the phone holds the only one. Evicting would not be
+    // reclaiming a cache, it would be destroying a photograph — silently, and
+    // oldest first, which is the worst possible order.
+    const big = 'x'.repeat(4096);
     seedFile(`${DIR}/AA_BB_CC_DD_EE_FF-1.jpg`, big, 1_000);
     seedFile(`${DIR}/AA_BB_CC_DD_EE_FF-2.jpg`, big, 2_000);
-    mockFetch.mockResolvedValue(okPhotoResponse('full'));
+    mockFetch.mockResolvedValue(okPhotoResponse('full', big));
 
     await archivePhoto(DEV, 7, 'http://d/photos/7', NEVER_ABORTED);
 
-    const left = [...mockFs.files.keys()];
-    expect(left).not.toContain(`${DIR}/AA_BB_CC_DD_EE_FF-1.jpg`);
-    expect(left).toContain(KEY);
+    expect([...mockFs.files.keys()].sort()).toEqual(
+      [`${DIR}/AA_BB_CC_DD_EE_FF-1.jpg`, `${DIR}/AA_BB_CC_DD_EE_FF-2.jpg`, KEY].sort(),
+    );
   });
 });
 

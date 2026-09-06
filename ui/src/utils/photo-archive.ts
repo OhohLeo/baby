@@ -1,10 +1,9 @@
-import { PHOTO_ARCHIVE_MAX_BYTES, PHOTO_ARCHIVE_MIN_FREE_BYTES } from '@/constants/photos';
+import { PHOTO_ARCHIVE_MIN_FREE_BYTES } from '@/constants/photos';
 import {
   availableBytes,
   download,
   listStored,
   makeStore,
-  pruneByBytes,
   purgeDevice,
   readStored,
 } from '@/utils/photo-store-fs';
@@ -22,12 +21,20 @@ import {
  *     Each refuses the other's level for the same reason: bytes stored under a
  *     key that implies a different level of detail corrupt the store
  *     permanently, since every later read trusts the key;
- *   - the cache is bounded by entry count; the archive by bytes and by the free
- *     space it leaves behind.
+ *   - the cache is bounded by entry count; the archive is NOT BOUNDED AT ALL,
+ *     only floored by the free space it refuses to take (see below).
  *
  * Everything they share — the `.part`-then-rename write, `X-Photo-Size`
  * inspection, filename derivation, per-device purge — is in
  * `photo-store-fs.ts`, and the never-throws contract comes with it.
+ *
+ * WHY THERE IS NO SIZE LIMIT HERE, and why adding one would be a bug: the
+ * device deletes its own copy once this store confirms holding the photo, so
+ * from that moment the phone holds the ONLY copy. Evicting is then not
+ * reclaiming a cache, it is destroying a photograph — silently, oldest first,
+ * which is the worst possible order. When space runs short the archive stops
+ * ACCEPTING instead (`canArchive`), the device keeps its copies, and nothing is
+ * lost; the pipeline stalls visibly rather than eating its own tail.
  *
  * `photo-archive.web.ts` is the browser half: there is no archive on web, and
  * there cannot be one.
@@ -124,7 +131,6 @@ export async function archivePhoto(
     return null;
   }
 
-  pruneByBytes(ARCHIVE, PHOTO_ARCHIVE_MAX_BYTES);
   return { uri: result.uri, bytes: result.bytes };
 }
 

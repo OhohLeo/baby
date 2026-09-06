@@ -337,44 +337,6 @@ export function listStored(
 }
 
 /**
- * Bound a store by total bytes, evicting oldest first.
- *
- * Deliberately measures the directory every time rather than carrying a running
- * total. A cached figure would be module state describing something the OS can
- * change underneath it — a reclaimed file, a purge, a second process — and when
- * it drifts high the store silently stops evicting, which is a worse failure
- * than the walk it saves. The walk costs a handful of milliseconds next to the
- * ~3 s download it follows.
- */
-export function pruneByBytes(store: PhotoFileStore, maxBytes: number): void {
-  try {
-    const dir = storeDir(store);
-    const files = sweep(dir, Date.now());
-
-    let total = 0;
-    for (const file of files) {
-      total += file.size;
-    }
-    if (total <= maxBytes) {
-      return;
-    }
-
-    // Oldest first: the archive fills newest-first, so the tail is both the
-    // least recently written and the least likely to be looked at next.
-    files.sort((a, b) => (a.lastModified ?? 0) - (b.lastModified ?? 0));
-    for (const file of files) {
-      if (total <= maxBytes) {
-        return;
-      }
-      total -= file.size;
-      file.delete();
-    }
-  } catch (err) {
-    console.warn(`[${store.tag}] prune failed`, err);
-  }
-}
-
-/**
  * Free space right now, or `null` if it cannot be determined.
  *
  * A store that keeps hundreds of megabytes must not be the reason a phone runs
