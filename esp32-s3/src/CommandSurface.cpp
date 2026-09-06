@@ -1,11 +1,16 @@
 #include "CommandSurface.h"
 
+#include <atomic>
+
 #include "BleCommandParser.h"
 #include "BleConnectivity.h"
+#include "BleLogStreaming.h"
 #include "CameraHandler.h"
 #include "CameraSettingsCodec.h"
 #include "CaptureService.h"
 #include "Config.h"
+#include "EventBus.h"
+#include "HttpServer.h"
 #include "Logger.h"
 #include "PowerSession.h"
 #include "RgbLed.h"
@@ -29,7 +34,7 @@ void notifyCameraSettings() {
         LOG_ERROR(TAG_CAM, "camera settings csv would not fit — no CAM: notify");
         return;
     }
-    bleConnectivity::notifyCameraSettings(String(csv));
+    eventBus::publishCameraSettings(String(csv));
 }
 
 }  // namespace
@@ -106,18 +111,18 @@ void handleBleCommand(const String& command) {
             // `CONNECT:`, `CONNECT::pw` (parser guard leaves ssid empty), and
             // any other malformed payload.
             if (cmd.ssid.length() == 0) {
-                bleConnectivity::notifyWifiFailed();
+                eventBus::publishWifiFailed();
                 break;
             }
             if (!transport::queueConnect(cmd.ssid, cmd.password)) {
-                bleConnectivity::notifyWifiFailed();
+                eventBus::publishWifiFailed();
             }
             break;
 
         case bleCommandParser::CommandType::HOTSPOT:
             LOG_INFO(TAG_BLE, "HOTSPOT command: %s", cmd.ssid.c_str());
             if (!transport::queueHotspot(cmd.ssid, cmd.password)) {
-                bleConnectivity::notifyWifiFailed();
+                eventBus::publishWifiFailed();
             }
             break;
 
@@ -126,7 +131,7 @@ void handleBleCommand(const String& command) {
             // nest on the NimBLE host stack (see PendingWifiOp comment).
             if (!transport::queueScan()) {
                 // Still emit the empty-networks sentinel so the app unblocks.
-                bleConnectivity::notifyNetworks("");
+                eventBus::publishNetworks("");
             }
             break;
 
@@ -141,7 +146,7 @@ void handleBleCommand(const String& command) {
             const char* kind =
                 transport::bleSwitchLinkReady() ? "ble" : transport::activeTransportKind();
             LOG_INFO(TAG_BLE, "STATUS query → TRANSPORT:%s", kind);
-            bleConnectivity::notifyTransport(kind);
+            eventBus::publishTransport(kind);
             break;
         }
 
@@ -208,19 +213,19 @@ void handleBleCommand(const String& command) {
                 // §5 commit #6: SWITCH:ble bounded LINK_READY wait. If BLE is
                 // already the active transport, this is the §2.3 step-2 no-op.
                 if (transport::isBleActive()) {
-                    bleConnectivity::notifyTransport("ble");
+                    eventBus::publishTransport("ble");
                     break;
                 }
                 // In-flight work — reject (Lock/Busy) without aborting the op.
                 if (transport::transportCaptureOrUploadInFlight()) {
-                    bleConnectivity::notifySwitchFailed("ble");
+                    eventBus::publishSwitchFailed("ble");
                     break;
                 }
                 // Re-entrancy: another switch already pending — reject without
                 // aborting the in-flight switch (feature.md §2.3.1). HTTP path
                 // surfaces this as 409 {"error":"SWITCH_IN_PROGRESS"} (§5 #12).
                 if (transport::transportSwitchPending()) {
-                    bleConnectivity::notifySwitchFailed("ble");
+                    eventBus::publishSwitchFailed("ble");
                     break;
                 }
                 // Tear-down + re-advertise + bounded LINK_READY wait happens
@@ -230,18 +235,18 @@ void handleBleCommand(const String& command) {
                 break;
             }
             if (kind != "wifi") {
-                bleConnectivity::notifySwitchFailed(kind);
+                eventBus::publishSwitchFailed(kind);
                 break;
             }
             // No-op: switching to the already-active transport acks with
             // TRANSPORT:<old_kind> directly (feature.md §2.3 step 2).
             if (transport::isWifiTransport()) {
-                bleConnectivity::notifyTransport(transport::activeTransportKind());
+                eventBus::publishTransport(transport::activeTransportKind());
                 break;
             }
             // In-flight work — reject (Lock/Busy) without aborting the op.
             if (transport::transportCaptureOrUploadInFlight()) {
-                bleConnectivity::notifySwitchFailed("wifi");
+                eventBus::publishSwitchFailed("wifi");
                 break;
             }
             // Re-entrancy: another switch already pending — reject this request
@@ -249,7 +254,7 @@ void handleBleCommand(const String& command) {
             // refuse a second wifi bring-up; this guard is the contract-level
             // re-entrancy rejection that also covers the wifi→ble race.
             if (transport::transportSwitchPending()) {
-                bleConnectivity::notifySwitchFailed("wifi");
+                eventBus::publishSwitchFailed("wifi");
                 break;
             }
             // SWITCH:wifi cannot be honoured any more: it used to mean "rejoin
@@ -260,7 +265,7 @@ void handleBleCommand(const String& command) {
             // Wi-Fi is reached with CONNECT:<ssid>:<password> instead, which the
             // app sends after a SCAN_WIFI.
             LOG_INFO(TAG_BLE, "SWITCH:wifi refused — Wi-Fi needs credentials, send CONNECT:");
-            bleConnectivity::notifySwitchFailed("wifi");
+            eventBus::publishSwitchFailed("wifi");
             break;
         }
 
@@ -321,6 +326,11 @@ void startBleStack() {
     bleConnectivity::setCommandCallback(handleBleCommand);
     bleConnectivity::setActivityCallback(noteBleActivity);
     bleConnectivity::setDisconnectCallback(transport::noteBleCentralDisconnected);
+    // The BLE half of the notification fan-out. notifyPhotoResult is passed
+    // VERBATIM as its own sink rather than being decomposed: it does the
+    // subscribed check and the notify under one NotifyGate, and the Core-1 photo
+    // task calls it while Core 0 can be inside teardown().
+    eventBus::setBleSink(bleConnectivity::notifyStatus, bleConnectivity::notifyPhotoResult);
 }
 
 /**
@@ -357,32 +367,71 @@ static httpServer::SleepOutcome handleHttpSleepRequest() {
     return httpServer::SleepOutcome::Accepted;
 }
 
-// `POST /capture` backend — HTTP parity for the BLE CAPTURE opcode. Runs on
-// loopTask via WebServer::handleClient, so it may block on the Core-1
-// rendezvous (bounded + watchdog-fed inside capture::request).
-static httpServer::CaptureOutcome handleHttpCaptureRequest(uint32_t& outId) {
+// `POST /capture` backend — HTTP parity for the BLE CAPTURE opcode.
+//
+// NON-BLOCKING. It runs on the AsyncTCP task now, where waiting for the Core-1
+// worker would stall every other connection on the device — including the SSE
+// keep-alive — for the whole capture. The handler pauses the request instead and
+// httpServer::tick() resolves it from loop() via the probe below.
+// Attempt count at the moment the HTTP capture was started, so the probe can
+// tell THIS attempt's result from a later one's. Both are touched only from
+// handler/loop code on the two tasks that already share the pending slot.
+static std::atomic<uint32_t> s_httpCaptureBaseline{0};
+
+static httpServer::CaptureOutcome handleHttpCaptureStart() {
     // capture::isQueued() covers a BLE CAPTURE queued this tick but not yet
-    // posted — handleClient() runs before capture::processPending() in loop().
+    // posted — the two surfaces share one Core-1 worker.
     if (capture::isInFlight() || capture::isQueued()) {
         return httpServer::CaptureOutcome::InFlight;
     }
-    // Cleared before the request so a timed-out wait below cannot report the
-    // PREVIOUS attempt's id as this request's result.
+    // Cleared before the request so a timed-out wait cannot report the PREVIOUS
+    // attempt's id as this request's result.
     capture::resetLastResult();
-    // The tighter budget: this wait runs inside WebServer::handleClient() on
-    // loopTask, so every other TCP request (including the app's 4 s status
-    // poll) is starved for its whole duration. Answering a truthful 500
-    // before the app's own 8 s timeout beats stalling the entire HTTP
-    // surface; the capture keeps finishing on Core 1 and a blind retry gets
-    // an honest 409 from the in-flight gate above.
-    if (!capture::request(/*waitForDone=*/true, cfg::HTTP_CAPTURE_WAIT_TIMEOUT_MS)) {
+    s_httpCaptureBaseline.store(capture::completedAttempts());
+    if (!capture::request(/*waitForDone=*/false)) {
         return httpServer::CaptureOutcome::Failed;
     }
-    if (!capture::lastOk()) {
-        return httpServer::CaptureOutcome::Failed;
-    }
-    outId = capture::lastId();
     return httpServer::CaptureOutcome::Ok;
+}
+
+// Poll the started attempt from loop(). `capture::request(false)` sets the
+// in-flight latch synchronously before notifying the Core-1 task, so there is no
+// window in which this could observe "not in flight" for an attempt that has not
+// begun.
+//
+// The counter, not just the in-flight latch, decides WHOSE result this is. A
+// button press landing between this attempt finishing and loop() polling would
+// otherwise keep the latch set through a SECOND capture, and lastId() would then
+// hand the HTTP client the button's photo id.
+static bool probeHttpCaptureResult(bool& ok, uint32_t& id) {
+    const uint32_t completed = capture::completedAttempts();
+    const uint32_t baseline = s_httpCaptureBaseline.load();
+    if (completed == baseline) {
+        return false;  // our attempt has not finished yet
+    }
+    if (completed > baseline + 1) {
+        // A later attempt has already overwritten the result fields; ours is
+        // unrecoverable. Report failure rather than another photo's id.
+        ok = false;
+        id = 0;
+        return true;
+    }
+    ok = capture::lastOk();
+    id = capture::lastId();
+    return true;
+}
+
+// Start/stop the SSE log feed on the SHARED log ring. There is one ring and one
+// destructive drain, and the exclusivity invariant guarantees only one consumer
+// can be live — so this claims the emitter rather than adding a second reader.
+static void controlSseLogStream(bool enable) {
+    if (enable) {
+        bleLogStreaming::attachEmitter(&httpServer::sseLogLine, cfg::BLE_LOG_APP_BUFFER_MAX);
+        bleLogStreaming::setStreamingEnabled(true);
+    } else {
+        bleLogStreaming::setStreamingEnabled(false);
+        bleLogStreaming::detachEmitter(&httpServer::sseLogLine);
+    }
 }
 
 // Injected as function pointers rather than extern-linked: src/ is not compiled
@@ -393,7 +442,9 @@ void wireHttpHandlers() {
     httpServer::setTransferPowerHook(assertPhotoTransferPower);
     httpServer::setTransportKindProvider(transport::activeTransportKind);
     httpServer::setTransportSwitchHandler(handleTransportSwitchRequest);
-    httpServer::setCaptureHandler(handleHttpCaptureRequest);
+    httpServer::setCaptureHandler(handleHttpCaptureStart);
+    httpServer::setCaptureResultProbe(probeHttpCaptureResult);
+    httpServer::setLogStreamControl(controlSseLogStream);
     httpServer::setSleepHandler(handleHttpSleepRequest);
 }
 

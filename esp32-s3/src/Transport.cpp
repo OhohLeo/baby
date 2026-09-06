@@ -13,6 +13,7 @@
 // without it the device would be left with no radio at all.
 #include "CommandSurface.h"
 #include "Config.h"
+#include "EventBus.h"
 #include "HttpServer.h"
 #include "Logger.h"
 #include "MdnsManager.h"
@@ -83,7 +84,7 @@ static void setActiveTransport(ActiveTransport newKind, const char* reason) {
     s_activeTransport = newKind;
     LOG_INFO(TAG_SYS, "transport %s -> %s (core=%d, %s)", activeKindOf(old), activeKindOf(newKind),
              static_cast<int>(xPortGetCoreID()), reason);
-    bleConnectivity::notifyTransport(activeTransportKind());
+    eventBus::publishTransport(activeTransportKind());
 }
 
 // Deferred Wi-Fi / scan work. CONNECT / HOTSPOT / SCAN_WIFI must
@@ -129,11 +130,15 @@ enum class PendingSwitch : uint8_t {
     None,
     BleWaiting,
 };
-static volatile PendingSwitch s_pendingSwitch = PendingSwitch::None;
+// std::atomic, not volatile: POST /bluetooth reaches beginBleSwitch() from the
+// AsyncTCP task on Core 1, so this is now written from two cores. Same argument
+// as s_activeTransport above — a torn or reordered store is exactly the failure
+// volatile does not rule out.
+static std::atomic<PendingSwitch> s_pendingSwitch{PendingSwitch::None};
 // Sub-state for BleWaiting (read/written from loop() only — Core 0).
 static uint32_t s_switchBleWaitStartMs = 0;
 
-bool transportSwitchPending() { return s_pendingSwitch != PendingSwitch::None; }
+bool transportSwitchPending() { return s_pendingSwitch.load() != PendingSwitch::None; }
 
 // True iff a capture or an HTTP upload is in flight — feature.md §2.3.1
 // Lock/Busy. A SWITCH:<kind> arriving while this is true is REJECTED: the
@@ -181,7 +186,7 @@ static void clearDepartedSessionWifiWork() {
     // s_pendingSwitch (completeConnectSuccess / failActiveWifiOp both require
     // an active Wi-Fi op), so leaving it set would strand transportSwitchPending()
     // at true and make every later SWITCH fail for the rest of the session.
-    s_pendingSwitch = PendingSwitch::None;
+    s_pendingSwitch.store(PendingSwitch::None);
     s_switchBleWaitStartMs = 0;
     // Cancel queued + in-flight connect/scan for the departed session.
     cancelPendingWifiWork();
@@ -222,7 +227,7 @@ void processBleCentralDisconnect() {
         return;
     }
     s_bleCentralGone = false;
-    if (s_pendingSwitch == PendingSwitch::BleWaiting) {
+    if (s_pendingSwitch.load() == PendingSwitch::BleWaiting) {
         LOG_INFO(TAG_SYS, "BLE central gone mid-switch — Wi-Fi kept, still waiting for LINK_READY");
         return;
     }
@@ -264,7 +269,7 @@ static void finishScanNotify(size_t n) {
     wifiManager::preferBleCoex();
     for (uint8_t i = 0; i < cfg::BLE_NETWORKS_NOTIFY_ATTEMPTS; ++i) {
         delay(cfg::BLE_NETWORKS_NOTIFY_GAP_MS);
-        bleConnectivity::notifyNetworks(csv);
+        eventBus::publishNetworks(csv);
     }
     if (wifiWasUp) {
         wifiManager::restoreCoex();
@@ -307,8 +312,8 @@ static void finalizeWifiBringUp(const char* connectedModeLabel) {
     // every notify below needs the GATT link that teardown() will destroy.
     bleConnectivity::onWifiUp();
     rgbLed::onWifiConnected();
-    bleConnectivity::notifyConnected(connectedModeLabel);
-    bleConnectivity::notifyWifiReady(wifiManager::getIPAddress());
+    eventBus::publishConnected(connectedModeLabel);
+    eventBus::publishWifiReady(wifiManager::getIPAddress());
     // Wi-Fi is now the active control channel (esp32_spec §4.1). The kind
     // derives from the resolved WifiMode so it matches `wifiManager::
     // transportKind()` exactly. Emits TRANSPORT:<kind> via setActiveTransport.
@@ -397,7 +402,7 @@ static void failActiveWifiOp() {
     rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
     // Boot rejoin has no central yet — still emit WIFI_FAILED for consistency
     // when a central is (or later becomes) subscribed.
-    bleConnectivity::notifyWifiFailed();
+    eventBus::publishWifiFailed();
     // NO automatic scan fallback. A failed boot rejoin used to queue a full
     // Wi-Fi scan on its own, which is the single biggest source of unrequested
     // radio work: it ran on every wake of a device that had merely drifted out
@@ -488,7 +493,7 @@ static bool startQueuedWifiOp() {
 // one down. On timeout → SWITCH_FAILED:ble and BLE goes away again; Wi-Fi was
 // never touched, so there is nothing to revert.
 void processPendingSwitch() {
-    switch (s_pendingSwitch) {
+    switch (s_pendingSwitch.load()) {
         case PendingSwitch::None:
             return;
         case PendingSwitch::BleWaiting: {
@@ -529,7 +534,7 @@ void processPendingSwitch() {
                 // for the subscribed central (LINK_READY) or the advertising
                 // blink if it dropped in the same tick.
                 rgbLed::onWifiIdle(bleConnectivity::isCentralConnected());
-                s_pendingSwitch = PendingSwitch::None;
+                s_pendingSwitch.store(PendingSwitch::None);
                 s_switchBleWaitStartMs = 0;
                 LOG_INFO(TAG_SYS, "switch ble SUCCESS — Wi-Fi torn down after LINK_READY (core=%d)",
                          static_cast<int>(xPortGetCoreID()));
@@ -545,13 +550,13 @@ void processPendingSwitch() {
                 LOG_WARNING(TAG_SYS, "switch ble timeout — BLE dropped, %s kept (core=%d, waited %lu ms)",
                             activeTransportKind(), static_cast<int>(xPortGetCoreID()),
                             static_cast<unsigned long>(cfg::BLE_SWITCH_WAIT_LINK_READY_MS));
-                bleConnectivity::notifySwitchFailed("ble");
-                bleConnectivity::notifyTransport(activeTransportKind());
+                eventBus::publishSwitchFailed("ble");
+                eventBus::publishTransport(activeTransportKind());
                 bleConnectivity::teardown();
                 // BT is down again: lift modem sleep and re-announce PM=0.
                 wifiManager::restoreLinkPowerAfterBle();
                 rgbLed::onWifiConnected();
-                s_pendingSwitch = PendingSwitch::None;
+                s_pendingSwitch.store(PendingSwitch::None);
                 s_switchBleWaitStartMs = 0;
                 return;
             }
@@ -705,9 +710,10 @@ void processWifiSurfaceLifetime() {
         return;
     }
 
-    // 2. Grace window. loop() keeps calling httpServer::handleClient() while we
-    //    wait here, which is exactly what lets an in-flight response flush
-    //    before stop() deletes the WebServer and its socket.
+    // 2. Grace window. The AsyncTCP task keeps flushing in-flight responses on
+    //    its own core throughout this wait, so the flush that loop() used to
+    //    provide by pumping handleClient() is now free. The window is still
+    //    needed: it gives FINs time to land and it feeds s_wifiStoppedAtMs.
     if (s_wifiStopAtMs != 0) {
         if (!wifiManager::deadlineReached(millis(), s_wifiStopAtMs)) {
             return;
@@ -802,13 +808,13 @@ bool wifiWorkPendingOrActive() {
 // itself happens in processPendingSwitch() on loop() — no Wi-Fi ops from the
 // NimBLE host task, and no HTTP stop from inside the handler answering.
 void beginBleSwitch() {
-    bleConnectivity::notifySwitching("ble");
-    s_pendingSwitch = PendingSwitch::BleWaiting;
+    eventBus::publishSwitching("ble");
+    s_pendingSwitch.store(PendingSwitch::BleWaiting);
     s_switchBleWaitStartMs = 0;  // processPendingSwitch arms it.
 }
 
 bool bleSwitchLinkReady() {
-    return s_pendingSwitch == PendingSwitch::BleWaiting && bleConnectivity::isLinkReadyEmitted();
+    return s_pendingSwitch.load() == PendingSwitch::BleWaiting && bleConnectivity::isLinkReadyEmitted();
 }
 
 // Deliberately ONLY the teardown-window terms. A LIVE Wi-Fi surface is already

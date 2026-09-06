@@ -682,6 +682,97 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /events:
+    get:
+      operationId: streamEvents
+      summary: Subscribe to the device event stream
+      description: >-
+        Server-Sent Events stream carrying the Wi-Fi half of the dual-transport
+        notification surface. This is the parity channel for the two BLE notify
+        characteristics of the Baby Control GATT service: `status` mirrors the
+        Status characteristic, `log_stream` mirrors the Log Stream
+        characteristic.
+
+        PARITY IS BY PROJECTION, NOT BY A SECOND VOCABULARY (NORMATIVE). The BLE
+        Status token vocabulary is the canonical form of a device event. A
+        `status` SSE payload carries that token verbatim in its `token` field
+        alongside the same first-`:` split the BLE reader performs, so a client
+        normalises both transports with ONE parser and a token added to the
+        firmware later reaches both without a client change. See
+        `contracts/ble/gatt-profile.yaml` for the token vocabulary itself; it is
+        not duplicated here.
+
+        EXCLUSIVITY (NORMATIVE). The device keeps one radio up at a time, so this
+        stream exists only while a `wifi_*` transport is active and events are
+        never emitted on both transports at once. The single exception is the
+        `SWITCH:ble` coexistence window, during which `TRANSPORT:ble` is emitted
+        on BOTH the SSE stream and the new BLE link; a client MUST treat a
+        repeated `(event, value)` pair inside that window as one event.
+
+        SNAPSHOT ON CONNECT (NORMATIVE). The device sends one `status` event to
+        each newly attached client immediately, carrying the active transport,
+        and `storage_free`. This is required rather than optional: the events
+        announcing a Wi-Fi bring-up (`CONNECTED:`, `WIFI_READY:`,
+        `TRANSPORT:wifi_*`) are emitted before the HTTP surface starts, so no SSE
+        client can ever observe them. The snapshot is how a client learns where
+        the device stands without polling.
+
+        HEARTBEAT. A `status` event is emitted at a low fixed rate (15 s) so a
+        client can distinguish a quiet device from a dead link, and so TCP
+        intermediaries do not time the connection out. `storage_free` rides this
+        event; it is deliberately NOT attached to every event, because reading it
+        contends for the SD card lock on the capture hot path.
+
+        LOG CONTROL PARITY. There is none, by design — as for `GET /logs`. The
+        BLE Log Control opcodes (`START` 0x01 / `STOP` 0x00) have no HTTP
+        equivalent; the `logs` query parameter below is the opt-in instead. No
+        MTU applies and no `LOG_REFUSED_MTU:<mtu>` is ever emitted here.
+
+        CAPACITY. The device accepts a bounded number of concurrent clients (2)
+        and closes further connections immediately rather than degrading service
+        for everybody. A client that is closed this way MUST NOT retry in a tight
+        loop.
+      tags:
+        - Control
+      parameters:
+        - name: logs
+          in: query
+          required: false
+          description: >-
+            Set to 1 to also receive `log_stream` events. Omitted or 0 delivers
+            `status` events only. This is the HTTP analogue of the BLE Log
+            Control `START` opcode: the log feed is opt-in on both transports so
+            a client that only wants device events does not receive the firehose.
+          schema:
+            type: integer
+            enum: [0, 1]
+            default: 0
+      responses:
+        '200':
+          description: >-
+            The event stream. Each record is one SSE event whose `data` field is
+            a single JSON object: a `StatusEvent` for the `status` event name, a
+            `LogStreamEvent` for `log_stream`. The `LogStreamEvent` payload is
+            byte-for-byte the JSON the BLE Log Stream characteristic notifies,
+            minus that transport's trailing newline.
+          content:
+            text/event-stream:
+              schema:
+                description: >-
+                  The `data` field of one SSE record, by event name. The stream
+                  itself is a `text/event-stream` byte sequence; this models the
+                  JSON payload each record carries, which is what a client
+                  actually parses.
+                oneOf:
+                  - $ref: '#/components/schemas/StatusEvent'
+                  - $ref: '#/components/schemas/LogStreamEvent'
+        '503':
+          description: The client limit is reached; the connection is closed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   # NOTE: BLE pairing (see contracts/ble/gatt-profile.yaml) replaced the HTTP
   # health-ping for the *BLE* connect path only. /health remains the reachability
   # check for the Wi-Fi add flows (app: DevicesAdd manual/mDNS add; firmware:
@@ -976,6 +1067,66 @@ components:
             `active` = no-op switch to the already-active transport
       required: [transport, state]
       additionalProperties: false
+
+    StatusEvent:
+      type: object
+      additionalProperties: false
+      description: >-
+        One device event, as delivered on the `status` SSE event name. This is a
+        projection of a BLE Status notify token, not a second vocabulary: `token`
+        is that token verbatim, and `event` / `value` are its first-`:` split,
+        precomputed so a client does not have to.
+
+        A reader MUST ignore an `event` it does not recognise, exactly as the BLE
+        reader must ignore an unrecognised token. That rule is what lets the
+        firmware add a token without breaking a client.
+      properties:
+        event:
+          type: string
+          description: >-
+            The token head — the text before the first `:`, or the whole token
+            when it carries no argument. E.g. `TRANSPORT`, `PHOTO`,
+            `WIFI_FAILED`.
+          example: TRANSPORT
+        value:
+          type:
+            - string
+            - 'null'
+          description: >-
+            The token tail — everything after the FIRST `:`, verbatim and never
+            further parsed, so a `NETWORKS:` CSV, a `CAM:` CSV and a password
+            containing `:` all survive intact. Null for a bare token
+            (`LINK_READY`, `PONG`, `GOING_TO_SLEEP`, `WIFI_FAILED`,
+            `PHOTO_FAILED`).
+          example: wifi_sta
+        token:
+          type: string
+          description: >-
+            The original BLE Status token, verbatim. THIS IS THE PARITY FIELD:
+            a client feeds it to the same parser it uses on a BLE notify payload,
+            so the business code above the transport sees one shape.
+          example: TRANSPORT:wifi_sta
+        timestamp:
+          type: integer
+          minimum: 0
+          description: >-
+            Device uptime in milliseconds at emission — the same clock as
+            `LogStreamEvent.time`, not wall clock. The device has no RTC.
+          example: 812345
+        storage_free:
+          type: integer
+          minimum: 0
+          description: >-
+            Free space for photos, in bytes. Present ONLY on the connect snapshot
+            and on the periodic heartbeat, never on an ordinary event: reading it
+            contends for the SD card lock that the capture path needs. Absent is
+            not an error and means "unchanged since you were last told".
+          example: 14889779200
+      required:
+        - event
+        - value
+        - token
+        - timestamp
 
     LogStreamEvent:
       type: object

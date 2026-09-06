@@ -56,6 +56,48 @@ void onDisconnect();
 // stream task cannot notify() a pointer that NimBLEDevice::deinit() frees.
 void clearStreamCharacteristic();
 
+// --- Transport-agnostic emitter seam --------------------------------------
+//
+// The ring, the drop-oldest eviction, the destructive drain and the busy
+// handshake are all transport-independent, and the exclusivity invariant
+// (src/Transport.cpp) guarantees AT MOST ONE log consumer is ever live — while
+// a wifi_* transport is active the BLE stack is deinitialised, and vice versa.
+// So there is one ring with one destructive drain, and the output side is
+// pluggable: BLE notify while BLE is up, SSE `log_stream` while Wi-Fi is.
+//
+// A second ring was rejected: it would be 4096 B of .bss that can never be
+// concurrently useful, and it would duplicate the two hardest-won pieces of
+// this file (the eviction policy and the teardown handshake).
+
+// Emit one complete log line. The line is newline-terminated, as the BLE
+// contract requires; an emitter whose transport does not want that trailing
+// byte (SSE — see contracts/http/openapi.yaml) strips it itself rather than
+// changing the drain. The buffer is MUTABLE for exactly that reason: rewriting
+// one byte in place beats copying a 512-byte line to drop it. Returns false for "could not send", which the drain
+// counts as a drop exactly like a failed notify().
+using LineEmitter = bool (*)(char* line, size_t len);
+
+// Install the output side. `maxLineBytes` replaces the negotiated-MTU input to
+// the fragment cap; pass 0 to keep the BLE behaviour of deriving it from the
+// negotiated MTU. Installing a second emitter replaces the first — which is
+// correct, because two can never legitimately be live at once.
+void attachEmitter(LineEmitter emitter, size_t maxLineBytes);
+
+// COMPARE-AND-CLEAR, and that is load-bearing. bleConnectivity::teardown()
+// detaches the BLE emitter, and the SWITCH:ble TIMEOUT path runs that teardown
+// while the Wi-Fi transport is still up and still serving a live SSE log feed
+// (src/Transport.cpp — the switch fails, Wi-Fi was never dropped). An
+// unconditional clear there would silently kill a log feed on a link nothing
+// touched. Detaching only when the caller's own emitter is the installed one
+// makes that impossible.
+void detachEmitter(LineEmitter emitter);
+
+// Drive the streaming flag from a transport that has no Log Control opcode.
+// There is no HTTP parity for Log Control by contract
+// (contracts/http/openapi.yaml), so the SSE side opts in through `?logs=1`
+// listener presence instead — the analogue of the BLE CCCD subscribe.
+void setStreamingEnabled(bool enabled);
+
 // Decode a single Log Control opcode byte. Implements the idempotency +
 // unknown-opcode semantics pinned in feature.md §2 / gatt-profile.yaml.
 // Idempotent START-while-streaming and STOP-while-idle are INFO no-ops; an

@@ -3,12 +3,10 @@ import { AppState, type AppStateStatus } from 'react-native';
 import * as ble from '@/services/ble';
 import { BLE_HEARTBEAT_INTERVAL_MS, BLE_PAYLOAD_TOKENS } from '@/constants/ble';
 import type { Device } from '@/types/device';
-import { applyBleV2StatusToken, clearedProvisionedState } from '@/utils/wifi-provisioning';
-import { useLocale } from '@/contexts/LocaleContext';
-import { useNotificationsStore } from '@/stores/notifications-store';
-import { usePhotosStore } from '@/stores/photos-store';
-import { parsePhotoToken } from '@/utils/photos';
+import { clearedProvisionedState } from '@/utils/wifi-provisioning';
+import { useStatusEffectDeps } from '@/hooks/use-status-effect-deps';
 import { isWifiMode } from '@/utils/device-helpers';
+import { handleStatusToken } from '@/utils/status-effects';
 
 type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
 
@@ -59,9 +57,10 @@ type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
  * `expectingBleTeardownRef` below.
  */
 export function useDeviceBleSession(device: Device | null, updateDevice: UpdateDevice): void {
-  const { t: translate } = useLocale();
-  const pushNotification = useNotificationsStore((state) => state.push);
-  const setLatestPhotoId = usePhotosStore((state) => state.setLatestPhotoId);
+  // Shared with the Wi-Fi event session so neither restates which stores an
+  // event can touch — and memoised there, so it is stable in the deps below.
+  const deps = useStatusEffectDeps();
+  const { translate, pushNotification } = deps;
 
   const deviceId = device?.id ?? null;
   const btState = device?.btState ?? 'disconnected';
@@ -229,23 +228,16 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       }
       linkProven = true;
 
-      const photoEvent = parsePhotoToken(token);
-      if (photoEvent?.kind === 'photo') {
-        setLatestPhotoId(deviceId, photoEvent.id);
-        pushNotification(
-          'photo',
-          translate('photos.notification', { name: device?.short ?? deviceId, id: photoEvent.id }),
-        );
-      } else if (photoEvent?.kind === 'failed') {
-        console.warn('useDeviceBleSession: PHOTO_FAILED', { deviceId });
-      }
-
-      const mapped = applyBleV2StatusToken(token, {
+      // Shared with the Wi-Fi event session — see utils/status-effects. Both
+      // transports carry the same token vocabulary, so they must not each own a
+      // copy of what a token MEANS.
+      handleStatusToken(token, {
+        deviceId,
+        deviceShort: device?.short,
         bluetoothSwitchInFlight: bluetoothSwitchInFlightRef.current,
+        ...deps,
+        updateDevice,
       });
-      if (mapped) {
-        updateDevice(deviceId, mapped);
-      }
     });
     const disconnectSub = ble.subscribeDisconnect(deviceId, () => {
       endSession('link-lost');
@@ -264,15 +256,7 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       statusSub.remove();
       disconnectSub.remove();
     };
-  }, [
-    deviceId,
-    btState,
-    updateDevice,
-    pushNotification,
-    translate,
-    setLatestPhotoId,
-    device?.short,
-  ]);
+  }, [deviceId, btState, updateDevice, deps, pushNotification, translate, device?.short]);
 
   // The former HTTP `fetchStatus` sync effect is deliberately GONE
   // (exclusive-energy-modes): a BLE session never coexists with a reachable

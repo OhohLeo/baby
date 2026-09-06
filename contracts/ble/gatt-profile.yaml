@@ -231,6 +231,27 @@ services:
       #               GOING_TO_SLEEP.
       # The app MUST ignore tokens it does not recognise.
       #
+      # THIS VOCABULARY IS THE CANONICAL FORM (NORMATIVE, dual-transport-
+      # notifications). The device emits the SAME events over Wi-Fi as
+      # Server-Sent Events on `GET /events` (contracts/http/openapi.yaml), and
+      # the SSE payload is a PROJECTION of the token below, not a second
+      # vocabulary: a `status` event carries the token VERBATIM in its `token`
+      # field, plus its first-`:` split precomputed as `event` / `value`.
+      # Consequences that are load-bearing rather than stylistic:
+      #  - A client normalises BOTH transports with ONE parser, so switching
+      #    transport needs no change in the code above it.
+      #  - A token added here later reaches Wi-Fi with no contract change on
+      #    the HTTP side and no client change — which is why the token list is
+      #    NOT duplicated into openapi.yaml.
+      #  - The split rule is the same on both: split on the FIRST ":" only.
+      # The two transports are never both active (see the exclusivity invariant
+      # under Command), so an event is emitted on exactly one of them — except
+      # inside the SWITCH:ble window, where TRANSPORT:ble goes out on both and
+      # the app MUST treat the repeat as one event.
+      #
+      # Log Stream has the same relationship with the SSE `log_stream` event:
+      # same JSON line, minus this transport's trailing '\n' (see below).
+      #
       # PHOTO:<id> (NORMATIVE, remote-photo): emitted exactly once per successful
       # capture attempt (CAPTURE command or short button press), and ONLY after
       # the JPEG is durably stored. <id> is a non-negative decimal integer in

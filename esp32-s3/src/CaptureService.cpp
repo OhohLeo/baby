@@ -7,10 +7,12 @@
 #include <freertos/task.h>
 
 #include <array>
+#include <atomic>
 
 #include "BleConnectivity.h"
 #include "CameraHandler.h"
 #include "DeepSleep.h"
+#include "EventBus.h"
 #include "Logger.h"
 #include "PhotoStore.h"
 #include "PreviewStore.h"
@@ -25,17 +27,22 @@ namespace {
 // on the host task — its stack is 8 KB (CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE)
 // and already carries ~1 KB of logger frames. Funneling every capture through
 // the dedicated task also makes "capture attempts are serialised" structural.
-volatile bool s_captureRequested = false;
-volatile bool s_captureInFlight = false;
+// std::atomic, not volatile: POST /capture now runs on the AsyncTCP task on
+// Core 1 while loop() consumes these on Core 0, so both are written from two
+// cores. volatile forbids the compiler caching them; it does not order them.
+std::atomic<bool> s_captureRequested{false};
+std::atomic<bool> s_captureInFlight{false};
 // Latched by usbMsc's camera gate while a USB host owns the SD card. Written on
 // loopTask, read on both cores, so it must not be cached in a register.
-volatile bool s_captureBlocked = false;
+std::atomic<bool> s_captureBlocked{false};
 // Result of the most recent Core-1 attempt, published by runCaptureAttempt()
 // before the done semaphore is given. Read on Core 0 by the `POST /capture`
 // handler, which is the only consumer (BLE learns the outcome via
 // notifyPhotoResult instead).
-volatile bool s_lastCaptureOk = false;
-volatile uint32_t s_lastCaptureId = 0;
+std::atomic<bool> s_lastCaptureOk{false};
+std::atomic<uint32_t> s_lastCaptureId{0};
+// Monotonic, incremented once per finished attempt — see completedAttempts().
+std::atomic<uint32_t> s_completedAttempts{0};
 TaskHandle_t s_captureTaskHandle = nullptr;
 SemaphoreHandle_t s_captureDoneSem = nullptr;
 #if LOG_ENABLE_FILE
@@ -166,9 +173,11 @@ void runCaptureAttempt() {
     // photoCaptureTask gives the done semaphore, so the waiter that the give
     // releases is guaranteed to read THIS attempt's result. Written on Core 1,
     // read on Core 0 — hence volatile.
-    s_lastCaptureId = ok ? id : 0;
-    s_lastCaptureOk = ok;
-    bleConnectivity::notifyPhotoResult(ok, id);
+    s_lastCaptureId.store(ok ? id : 0);
+    s_lastCaptureOk.store(ok);
+    // After the result fields, so a reader that sees the bump sees the result.
+    s_completedAttempts.fetch_add(1);
+    eventBus::publishPhotoResult(ok, id);
 }
 
 // Core-1 photo worker. Blocks on a task notification; each notify runs one
@@ -193,7 +202,7 @@ void producePendingPreview() {
     // contract forbids — so drop it and let that photo be served full. The
     // check is BEFORE the decode because jpg2rgb565() is a single
     // uninterruptible call; there is no mid-decode abort.
-    if (s_captureInFlight) {
+    if (s_captureInFlight.load()) {
         LOG_INFO(TAG_CAM, "[PREVIEW] skipped — capture pending");
     } else if (previewStore::generate(s_pendingPreview.id, s_pendingPreview.data,
                                       s_pendingPreview.len)) {
@@ -214,7 +223,7 @@ void photoCaptureTask(void* /*param*/) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         runCaptureAttempt();
         xSemaphoreGive(s_captureDoneSem);
-        s_captureInFlight = false;
+        s_captureInFlight.store(false);
         // Strictly after the give and the clear — see producePendingPreview().
         producePendingPreview();
     }
@@ -235,16 +244,16 @@ bool request(bool waitForDone, uint32_t maxWaitMs) {
     // USB MSC owns the SD card: refuse rather than let the attempt run and fail
     // deep in storage::saveFile(). feature.md §2 requires a refusal, not a
     // silent drop, so this is a WARNING the caller reports back as a failure.
-    if (s_captureBlocked) {
+    if (s_captureBlocked.load()) {
         LOG_WARNING(TAG_CAM, "CAPTURE refused — SD card is shared with a USB host");
         return false;
     }
-    if (s_captureInFlight) {
+    if (s_captureInFlight.load()) {
         LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture already in flight");
         return false;
     }
     // Claim before notify so a concurrent BLE CAPTURE / button press sees busy.
-    s_captureInFlight = true;
+    s_captureInFlight.store(true);
     // Drain the previous attempt's give (safe: inFlight==false above means the
     // worker already gave it) so the wait below is for *this* attempt.
     (void)xSemaphoreTake(s_captureDoneSem, 0);
@@ -280,17 +289,17 @@ bool request(bool waitForDone, uint32_t maxWaitMs) {
 // Bounded wait for an in-flight Core-1 capture before deep sleep, so power is
 // never yanked mid SD write (torn photo file / FAT corruption).
 void waitForIdle() {
-    if (!s_captureInFlight) {
+    if (!s_captureInFlight.load()) {
         return;
     }
     LOG_INFO(TAG_SYS, "Waiting for in-flight capture before sleep");
     constexpr uint32_t MAX_WAIT_MS = 15000;
     const uint32_t start = millis();
-    while (s_captureInFlight && (millis() - start) < MAX_WAIT_MS) {
+    while (s_captureInFlight.load() && (millis() - start) < MAX_WAIT_MS) {
         (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
         delay(10);
     }
-    if (s_captureInFlight) {
+    if (s_captureInFlight.load()) {
         LOG_WARNING(TAG_SYS, "Capture still in flight after %lu ms — sleeping anyway",
                     static_cast<unsigned long>(MAX_WAIT_MS));
     }
@@ -305,50 +314,52 @@ void waitForIdle() {
 // waitForIdle(); this runs on loopTask, which stays TWDT-subscribed here
 // (unlike the sleep path, which has already released the watchdog).
 void pauseForMsc() {
-    s_captureBlocked = true;
-    if (!s_captureInFlight) {
+    s_captureBlocked.store(true);
+    if (!s_captureInFlight.load()) {
         return;
     }
     LOG_INFO(TAG_SYS, "Waiting for in-flight capture before sharing SD over USB");
     const uint32_t start = millis();
-    while (s_captureInFlight && (millis() - start) < cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS) {
+    while (s_captureInFlight.load() && (millis() - start) < cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS) {
         (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
         delay(10);
     }
-    if (s_captureInFlight) {
+    if (s_captureInFlight.load()) {
         LOG_WARNING(TAG_SYS, "Capture still in flight after %lu ms — sharing anyway",
                     static_cast<unsigned long>(cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS));
     }
 }
 
 void resumeAfterMsc() {
-    s_captureBlocked = false;
+    s_captureBlocked.store(false);
     // A USB host has just had write access to the card, so a cached preview may
     // no longer correspond to its id — or to a photo that still exists. Drop
     // the lot; the thumb tier re-reads from the card, which is now authoritative.
     previewStore::clearAll("msc-resume");
 }
 
-void queue() { s_captureRequested = true; }
+void queue() { s_captureRequested.store(true); }
 
-bool isInFlight() { return s_captureInFlight; }
+bool isInFlight() { return s_captureInFlight.load(); }
 
-bool isQueued() { return s_captureRequested; }
+bool isQueued() { return s_captureRequested.load(); }
 
-bool lastOk() { return s_lastCaptureOk; }
+bool lastOk() { return s_lastCaptureOk.load(); }
 
-uint32_t lastId() { return s_lastCaptureId; }
+uint32_t lastId() { return s_lastCaptureId.load(); }
+
+uint32_t completedAttempts() { return s_completedAttempts.load(); }
 
 void resetLastResult() {
-    s_lastCaptureOk = false;
-    s_lastCaptureId = 0;
+    s_lastCaptureOk.store(false);
+    s_lastCaptureId.store(0);
 }
 
 void processPending() {
-    if (!s_captureRequested) {
+    if (!s_captureRequested.load()) {
         return;
     }
-    s_captureRequested = false;
+    s_captureRequested.store(false);
     (void)request(/*waitForDone=*/false);
 }
 
