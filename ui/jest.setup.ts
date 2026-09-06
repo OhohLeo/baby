@@ -98,6 +98,15 @@ jest.mock('react-native', () => ({
       setValue(next: number) {
         this.value = next;
       }
+      // Enough of the driver's surface for a style prop: the test renderer only
+      // records whatever this returns, so the shape matters, not the maths.
+      interpolate(config: unknown) {
+        return { interpolated: config, value: this.value };
+      }
+      addListener() {
+        return '0';
+      }
+      removeListener() {}
     },
     timing: (value: { setValue(n: number): void }, config: { toValue: number }) => ({
       start: (cb?: (r: { finished: boolean }) => void) => {

@@ -1,11 +1,21 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { FlatList, StyleSheet, View, type LayoutChangeEvent, type ViewToken } from 'react-native';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  Animated,
+  FlatList,
+  StyleSheet,
+  View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ViewToken,
+} from 'react-native';
 import { Button, Text } from 'react-native-paper';
 import AppBar from '@/components/AppBar';
 import M3Card from '@/components/M3Card';
 import PhotoDayHeader from '@/components/PhotoDayHeader';
 import PhotoTile from '@/components/PhotoTile';
-import { PHOTO_GRID_GAP } from '@/constants/photos';
+import TimelineScrubber from '@/components/TimelineScrubber';
+import { PHOTO_GRID_GAP, SCRUBBER_MIN_SCREENS, SCRUBBER_WIDTH } from '@/constants/photos';
 import { useDevicesPanel } from '@/contexts/DevicesContext';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
@@ -40,6 +50,7 @@ const LibraryScreen = () => {
   // `useWindowDimensions` because what matters is the width left AFTER the nav
   // rail and, later, the scrubber — which only the container knows.
   const [listWidth, setListWidth] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
 
   // Resolved once, at mount. `Date.now()` in the memo body is an impure call
   // during render (the React Compiler rules are enforced here), and "Today"
@@ -49,7 +60,35 @@ const LibraryScreen = () => {
   const [now] = useState(() => Date.now());
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     setListWidth(event.nativeEvent.layout.width);
+    setViewportHeight(event.nativeEvent.layout.height);
   }, []);
+
+  // The scrubber's thumb follows this with no re-render: `setValue` on a
+  // JS-driven Animated.Value mutates in place. A `useState` here would
+  // re-render the whole list on every scroll frame.
+  const [scrollY] = useState(() => new Animated.Value(0));
+  const listRef = useRef<FlatList<TimelineItem> | null>(null);
+
+  const onScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrollY.setValue(event.nativeEvent.contentOffset.y);
+    },
+    [scrollY],
+  );
+
+  const onSeek = useCallback((offset: number) => {
+    listRef.current?.scrollToOffset({ offset, animated: false });
+  }, []);
+
+  // Two passes would be circular — the rail's presence changes the cell size,
+  // which changes the total height, which decides whether the rail appears. So
+  // the decision is made on the UNRESERVED height, which only ever overestimates
+  // slightly, and then held: a rail that flickered in and out mid-scroll would
+  // be worse than one that appears a few rows early.
+  const showScrubber = useMemo(() => {
+    const rows = Math.ceil((index?.photos.length ?? 0) / 4);
+    return viewportHeight > 0 && rows * 90 > viewportHeight * SCRUBBER_MIN_SCREENS;
+  }, [index, viewportHeight]);
 
   const timeline = useMemo(
     () =>
@@ -57,7 +96,7 @@ const LibraryScreen = () => {
         photos: index?.photos ?? [],
         firstSeenTs: index?.firstSeenTs ?? {},
         hiddenIds: index?.hiddenIds ?? [],
-        listWidth,
+        listWidth: listWidth - (showScrubber ? SCRUBBER_WIDTH : 0),
         locale,
         now,
         labels: {
@@ -69,7 +108,7 @@ const LibraryScreen = () => {
     // holds: those change hundreds of times per sweep and change nothing about
     // the layout. Rebuilding here would relayout the whole list on every
     // downloaded preview.
-    [index, listWidth, locale, now, translate],
+    [index, listWidth, showScrubber, locale, now, translate],
   );
 
   const dayLabelOf = useMemo(() => {
@@ -174,17 +213,32 @@ const LibraryScreen = () => {
             {translate('library.empty')}
           </Text>
         ) : (
-          <FlatList
-            data={timeline.items}
-            keyExtractor={keyOf}
-            renderItem={renderItem}
-            getItemLayout={getItemLayout}
-            stickyHeaderIndices={timeline.headerIndices}
-            viewabilityConfigCallbackPairs={viewabilityPairs}
-            initialNumToRender={12}
-            maxToRenderPerBatch={4}
-            windowSize={5}
-          />
+          <View style={styles.listRow}>
+            <FlatList
+              ref={listRef}
+              style={styles.list}
+              data={timeline.items}
+              keyExtractor={keyOf}
+              renderItem={renderItem}
+              getItemLayout={getItemLayout}
+              stickyHeaderIndices={timeline.headerIndices}
+              viewabilityConfigCallbackPairs={viewabilityPairs}
+              onScroll={onScroll}
+              scrollEventThrottle={16}
+              initialNumToRender={12}
+              maxToRenderPerBatch={4}
+              windowSize={5}
+            />
+            {showScrubber && (
+              <TimelineScrubber
+                monthTicks={timeline.monthTicks}
+                totalHeight={timeline.totalHeight}
+                viewportHeight={viewportHeight}
+                scrollY={scrollY}
+                onSeek={onSeek}
+              />
+            )}
+          </View>
         )}
       </View>
     </View>
@@ -206,6 +260,8 @@ function timeLabelOf(ms: number | undefined, locale: string): string {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   listArea: { flex: 1, paddingHorizontal: 2 },
+  listRow: { flex: 1, flexDirection: 'row' },
+  list: { flex: 1 },
   row: { flexDirection: 'row' },
   card: { margin: 16 },
   cardContent: { gap: 8 },
