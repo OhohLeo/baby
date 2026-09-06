@@ -1,4 +1,5 @@
 import { DeviceStatus, UploadResult } from '@/types/device';
+import type { PhotoIndexPage } from '@/types/photo';
 import {
   type CameraSettings,
   type CameraSettingsReport,
@@ -48,6 +49,22 @@ const UploadResultSchema = z.object({
 });
 
 const CaptureSuccessSchema = z.object({ id: z.number() });
+
+// Runtime gate on `GET /photos`. One entry per photo the device holds; `bytes`
+// is the FULL photo's size, which is the only size the contract reports.
+//
+// No timestamp, and there cannot be one: the device has no wall clock (the
+// contract's only temporal quantity is `LogStreamEvent.time`, device uptime).
+// Dating a photo is the phone's job — see `photo-index-store`.
+const PhotoIndexEntrySchema = z.object({
+  id: z.number().int().min(0),
+  bytes: z.number().int().min(0),
+});
+
+const PhotoIndexPageSchema = z.object({
+  latest: z.number().int().min(0),
+  photos: z.array(PhotoIndexEntrySchema),
+});
 
 const TransportSwitchResultSchema = z.object({
   transport: z.literal('ble'),
@@ -338,5 +355,51 @@ export async function uploadFile(
     }
     const data = await response.json();
     return UploadResultSchema.parse(data);
+  }, options);
+}
+
+/**
+ * `GET /photos` — the photo index: which photos the device holds and how large
+ * each one is, newest first. Never pixels.
+ *
+ * `after` is one knob doing two jobs, because the ordering is total and
+ * descending: a caller that already knows photo 447 passes it and receives only
+ * what has appeared since, and the same parameter walks a large archive
+ * downwards a page at a time.
+ *
+ * A `404` is reported as an EMPTY index rather than an error, and that is the
+ * important line in this function: firmware predating this endpoint answers 404
+ * for it, and a library that renders "no photos yet" against such a device is
+ * telling the truth, while one that renders a failure banner is not. There is
+ * nothing the user could do about it either way.
+ *
+ * Genuine transport failures still throw, so `withHttpRetries` can retry them,
+ * and a body that fails validation throws too — an index the app cannot trust
+ * must not be merged into the store, where it would outlive the session.
+ */
+export async function fetchPhotoIndex(
+  baseUrl: string = API_BASE,
+  params: { after?: number; limit?: number } = {},
+  options?: HttpRequestOptions,
+): Promise<PhotoIndexPage> {
+  const query = new URLSearchParams();
+  if (params.after !== undefined) {
+    query.set('after', String(params.after));
+  }
+  if (params.limit !== undefined) {
+    query.set('limit', String(params.limit));
+  }
+  const suffix = query.size > 0 ? `?${query.toString()}` : '';
+
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(`${baseUrl}/photos${suffix}`, undefined, timeoutMs);
+    if (response.status === 404) {
+      return { latest: 0, photos: [] };
+    }
+    if (!response.ok) {
+      throw new Error(`Unexpected /photos response: ${response.status}`);
+    }
+    const data = await response.json();
+    return PhotoIndexPageSchema.parse(data);
   }, options);
 }
