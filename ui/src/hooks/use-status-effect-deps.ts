@@ -1,0 +1,27 @@
+import { useMemo } from 'react';
+import { useLocale } from '@/contexts/LocaleContext';
+import { useNotificationsStore } from '@/stores/notifications-store';
+import { usePhotosStore } from '@/stores/photos-store';
+import type { StatusEffectDeps } from '@/utils/status-effects';
+
+/**
+ * The three subscriptions a device event can reach: the photo store, the
+ * Notification Center and the translator.
+ *
+ * Shared by the Bluetooth session and the Wi-Fi event session so neither has to
+ * restate which stores an event touches — and so adding a fourth later is one
+ * edit rather than two that can drift.
+ */
+export function useStatusEffectDeps(): StatusEffectDeps {
+  const { t: translate } = useLocale();
+  const pushNotification = useNotificationsStore((state) => state.push);
+  const setLatestPhotoId = usePhotosStore((state) => state.setLatestPhotoId);
+  // Memoised because callers put this in an effect dependency array. A fresh
+  // object every render makes such an effect re-run every render — and when the
+  // effect owns a network subscription, that is a teardown and reconnect per
+  // render, self-sustaining through any event that patches the device.
+  return useMemo(
+    () => ({ translate, pushNotification, setLatestPhotoId }),
+    [translate, pushNotification, setLatestPhotoId],
+  );
+}

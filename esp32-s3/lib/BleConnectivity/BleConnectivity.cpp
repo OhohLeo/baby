@@ -519,42 +519,6 @@ void notifyStatus(const String& payload) {
     LOG_DEBUG(TAG_BLE, "BLE notify: %s", payload.c_str());
 }
 
-void notifyConnected(const String& mode) { notifyStatus("CONNECTED:" + mode); }
-
-void notifyWifiFailed() { notifyStatus(cfg::BLE_PAYLOAD_WIFI_FAILED); }
-
-void notifyWifiReady(const String& ip) {
-    notifyStatus(String(cfg::BLE_PAYLOAD_WIFI_READY) + ":" + ip);
-}
-
-void notifyNetworks(const String& csv) {
-    // An empty `csv` produces the literal `"NETWORKS:"` (zero-networks
-    // sentinel per gatt-profile.yaml's NETWORKS:<csv> empty-tail rule) — no
-    // special-case branch needed; the concatenation already yields it.
-    notifyStatus(String(cfg::BLE_PAYLOAD_NETWORKS) + ":" + csv);
-}
-
-void notifyTransport(const String& kind) {
-    notifyStatus(String(cfg::BLE_PAYLOAD_TRANSPORT) + ":" + kind);
-}
-
-void notifyCameraSettings(const String& csv) { notifyStatus("CAM:" + csv); }
-
-void notifySwitching(const String& kind) {
-    notifyStatus(String(cfg::BLE_PAYLOAD_SWITCHING) + ":" + kind);
-}
-
-void notifySwitchFailed(const String& kind) {
-    notifyStatus(String(cfg::BLE_PAYLOAD_SWITCH_FAILED) + ":" + kind);
-}
-
-void notifyPhoto(uint32_t id) {
-    // String(uint32_t) renders unpadded decimal — the canonical wire form.
-    notifyStatus(String(cfg::BLE_PAYLOAD_PHOTO) + ":" + String(id));
-}
-
-void notifyPhotoFailed() { notifyStatus(cfg::BLE_PAYLOAD_PHOTO_FAILED); }
-
 void notifyPhotoResult(bool ok, uint32_t id) {
     // Single entry point for the Core-1 photo task. The subscribed check and
     // the notify happen under ONE gate acquisition: doing them as separate

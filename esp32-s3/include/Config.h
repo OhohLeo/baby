@@ -214,20 +214,17 @@ constexpr uint32_t BLE_ADVERTISING_WINDOW_MS = 120000;
 
 constexpr size_t HTTP_CHUNK_SIZE = 1460;
 
-// SD read granularity for GET /photos/{id}. Each chunk is one SdLock
-// acquisition + one file.read + one client.write, so 16 KB cuts the mutex
-// round-trips ~11x versus HTTP_CHUNK_SIZE and lets SD_MMC (1-bit on this
-// board) run long sequential reads. Backed by a static buffer in
-// handleGetPhoto — NOT the loopTask stack.
-constexpr size_t HTTP_PHOTO_TX_CHUNK_SIZE = 16384;
-
-// Hard ceiling on one bulk HTTP transfer (photo / perftest). The sync
-// WebServer serves ONE connection at a time on loopTask, so a wedged client
-// dribbling at kbit/s rates (hardware-observed: 34 KB in 45 s) starves every
-// other request — capture POSTs included — for as long as its writes keep
-// making token progress. Healthy transfers finish in a few seconds; anything
-// hitting this ceiling is a diagnosis (logged as a short send), not a
-// download worth saving.
+// Hard ceiling on one bulk HTTP transfer (photo / perftest).
+//
+// ITS JOB CHANGED, ITS VALUE DID NOT. It used to exist because the synchronous
+// WebServer served ONE connection at a time on loopTask, so a wedged client
+// dribbling at kbit/s rates (hardware-observed: 34 KB in 45 s) starved every
+// other request — capture POSTs included. Async serves connections concurrently
+// on its own task, so that starvation is designed out. What remains is a
+// RESOURCE bound: a wedged client holds an open File handle and an lwIP PCB for
+// as long as it likes, and the SSE listener cap means sockets are not free.
+// Healthy transfers finish in a few seconds; anything hitting this ceiling is a
+// diagnosis, not a download worth saving.
 constexpr uint32_t HTTP_TRANSFER_DEADLINE_MS = 30000;
 
 constexpr char BLE_DEVICE_NAME[] = "baby";
@@ -511,6 +508,13 @@ constexpr char BLE_PAYLOAD_SWITCH_FAILED[] = "SWITCH_FAILED";
 // went down, so the device is exactly where the switch started.
 constexpr uint32_t BLE_SWITCH_WAIT_LINK_READY_MS = 30000;
 
+// SSE `status` heartbeat period (contracts/http/openapi.yaml `GET /events`).
+// Two jobs in one tick: it lets a listener tell a quiet device from a dead link,
+// and it is the only place besides the connect snapshot that carries
+// `storage_free` — which is deliberately NOT on every event, because the figure
+// needs the SD card lock that the capture path is on.
+constexpr uint32_t HTTP_SSE_HEARTBEAT_MS = 15000;
+
 // Photo capture FreeRTOS task (Core 1). Camera + SD write must not share the
 // Arduino loopTask with WiFi/BLE/HTTP (those stay on Core 0). Stack sized for
 // capturePhotoToStorage + ~1 KB logger frames on the same call chain.
@@ -555,11 +559,15 @@ constexpr uint32_t SD_LOCK_TIMEOUT_MS = 10000;
 // expiry the caller gives up rather than blocking loopTask forever.
 constexpr uint32_t CAPTURE_WAIT_TIMEOUT_MS = 20000;
 
-// Tighter wait for the HTTP `POST /capture` path specifically. The wait runs
-// INSIDE WebServer::handleClient() on loopTask, so for its whole duration no
-// other TCP request is served and processWifiSurfaceLifetime() does not run — a
-// wedged capture at the full 20 s budget also starves the app's 4 s status
-// poll into a false AP-lost verdict. The app's own per-attempt budget is
+// Deadline for the HTTP `POST /capture` path specifically — now the lifetime of
+// a PAUSED request, not of a blocking wait. The request is parked and resolved
+// from loop(), so the surface is no longer starved for its duration and the
+// original justification for tightening it (a blocking wait inside
+// WebServer::handleClient() on loopTask) no longer applies.
+//
+// The value is deliberately UNCHANGED at 6 s: relaxing it back toward
+// CAPTURE_WAIT_TIMEOUT_MS is now defensible but needs its own bench evidence,
+// and it is not what this feature is testing. The app's own per-attempt budget is
 // HTTP_CAPTURE_TIMEOUT_MS = 8 s: answering a truthful 500 inside that window
 // (the capture keeps finishing in the background; a blind retry then gets an
 // honest 409 CAPTURE_IN_PROGRESS) beats letting the app time out against a

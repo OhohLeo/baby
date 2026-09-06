@@ -49,6 +49,19 @@ static SemaphoreHandle_t s_mutex = nullptr;
 static std::atomic<unsigned long> s_droppedLines{0};
 static std::atomic<unsigned long> s_lastDropNotice{0};
 
+// --- Output side: the pluggable line emitter --------------------------------
+// See the header. One ring, one destructive drain, one emitter — the
+// exclusivity invariant guarantees at most one log consumer is ever live, so
+// installing a second emitter replaces the first rather than fanning out.
+// `s_emitterCap` of 0 means "derive the fragment cap from the negotiated MTU",
+// which is the BLE behaviour; a Wi-Fi emitter passes a fixed cap instead.
+static std::atomic<LineEmitter> s_emitter{nullptr};
+static std::atomic<size_t> s_emitterCap{0};
+
+// Defined below, forward-declared for the teardown paths that precede them.
+static bool bleLineEmitter(char* line, size_t len);
+static bool detachEmitterIfCurrent(LineEmitter emitter);
+
 // --- Stream task side: char pointer + CCCD subscription flag ----------------
 // Cached at init() once `BleConnectivity::init()` has created the Log Stream
 // characteristic. The stream task reads it once per iteration. The atomic
@@ -119,7 +132,14 @@ void onDisconnect() {
     // NOTE: do NOT delete the `log_ble_stream` task or free the mutex here —
     // the device's BLE GATT session lives for the device's lifetime; the next
     // `onConnect` will resume enqueuing.
-    s_bleStreaming.store(false);
+    // Guarded on BLE actually owning the output. A central that connects and
+    // drops again WITHOUT subscribing during the SWITCH:ble window fires this
+    // callback while the Wi-Fi transport is still up — and clearing the shared
+    // streaming flag there would silently stop a live SSE log feed that has
+    // nothing to do with this link.
+    if (s_emitter.load() == &bleLineEmitter) {
+        s_bleStreaming.store(false);
+    }
     s_centralSubscribed.store(false);
     s_negotiatedMtu.store(0);
     if (s_mutex != nullptr && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -142,12 +162,21 @@ void clearStreamCharacteristic() {
     onDisconnect();
     s_pLogStreamChar.store(nullptr);
 
+    // COMPARE-AND-CLEAR, and only quiesce if this teardown actually owned the
+    // output. The SWITCH:ble TIMEOUT path (src/Transport.cpp) runs this teardown
+    // while Wi-Fi is still up and possibly still feeding a live SSE log stream:
+    // an unconditional detach there would kill that stream silently, on a link
+    // nothing touched.
+    if (!detachEmitterIfCurrent(&bleLineEmitter)) {
+        return;
+    }
+
     const uint32_t deadline = millis() + cfg::BLE_TEARDOWN_QUIESCE_MS;
     while (s_streamBusy.load() && static_cast<int32_t>(millis() - deadline) < 0) {
         vTaskDelay(pdMS_TO_TICKS(1));
     }
     if (s_streamBusy.load()) {
-        serialOnlyLog(LogLevel::WARN, "log_ble_stream still in a notify batch at teardown");
+        serialOnlyLog(LogLevel::WARN, "log_stream still in an emit batch at teardown");
     }
 }
 
@@ -162,11 +191,19 @@ static bool s_drainOneLine(char* outBuf, size_t outSize, size_t* outWritten) {
     if (outWritten != nullptr) *outWritten = 0;
     if (outBuf == nullptr || outSize == 0 || s_mutex == nullptr) return false;
 
-    // cap = min(negotiated MTU, BLE_LOG_APP_BUFFER_MAX) - 3
-    const uint16_t negotiated = s_negotiatedMtu.load();
+    // cap = min(<emitter budget>, BLE_LOG_APP_BUFFER_MAX) - 3
+    //
+    // The emitter budget is the negotiated MTU on BLE (the -3 is the ATT
+    // header, pinned by contracts/ble/gatt-profile.yaml) and a fixed cap on any
+    // other transport. Reading it from the emitter rather than always from the
+    // MTU is the ONLY change this seam makes to the drain: the truncate-and-
+    // still-newline-terminate rule below is untouched, so "lossy, never
+    // corrupt" still holds byte for byte.
+    const size_t attachedCap = s_emitterCap.load();
+    const size_t budget = (attachedCap > 0) ? attachedCap
+                                            : static_cast<size_t>(s_negotiatedMtu.load());
     const size_t appMax = static_cast<size_t>(cfg::BLE_LOG_APP_BUFFER_MAX);
-    const size_t rawCap =
-        (static_cast<size_t>(negotiated) < appMax) ? static_cast<size_t>(negotiated) : appMax;
+    const size_t rawCap = (budget < appMax) ? budget : appMax;
     const size_t cap = (rawCap > 3) ? rawCap - 3 : 0;
     if (cap == 0 || cap > outSize) return false;
 
@@ -212,6 +249,27 @@ static bool s_drainOneLine(char* outBuf, size_t outSize, size_t* outWritten) {
     return true;
 }
 
+// The BLE output side, as an emitter. Every BLE-specific gate that used to live
+// in the stream task's loop condition lives here instead: the task no longer
+// knows what a CCCD or a characteristic is, which is what lets the same ring and
+// the same drain feed the SSE `log_stream` event over Wi-Fi.
+//
+// Returns false rather than notifying when the link is not ready, and the drain
+// treats that exactly as it treated a failed notify() — as a drop.
+static bool bleLineEmitter(char* line, size_t len) {
+    if (!s_centralSubscribed.load()) {
+        return false;
+    }
+    NimBLECharacteristic* streamChar = s_pLogStreamChar.load();
+    if (streamChar == nullptr) {
+        return false;
+    }
+    // Raw-buffer overload — avoids a per-notify std::string heap allocation on
+    // what is otherwise an allocation-free path.
+    streamChar->setValue(reinterpret_cast<uint8_t*>(line), len);
+    return streamChar->notify();
+}
+
 // `log_ble_stream` FreeRTOS task (4096 B stack, core 0, priority 1).
 // Drains the BLE log ring buffer and emits one notify per dequeued line.
 // Gated on `s_bleStreaming && s_centralSubscribed && s_pLogStreamChar != nullptr`
@@ -221,19 +279,20 @@ static bool s_drainOneLine(char* outBuf, size_t outSize, size_t* outWritten) {
 static void streamTask(void* /*arg*/) {
     std::array<char, cfg::BLE_LOG_APP_BUFFER_MAX> lineBuf{};
     while (true) {
-        if (!s_bleStreaming.load() || !s_centralSubscribed.load() ||
-            s_pLogStreamChar.load() == nullptr) {
+        if (!s_bleStreaming.load() || s_emitter.load() == nullptr) {
             vTaskDelay(pdMS_TO_TICKS(cfg::BLE_LOG_STREAM_IDLE_DELAY_MS));
             continue;
         }
 
-        // Raise the busy handshake BEFORE loading the pointer. The ordering is
-        // what makes clearStreamCharacteristic() safe: a clearer that stores
-        // nullptr and then sees s_streamBusy low knows this task has not yet
-        // captured the pointer and will load the null on its next pass.
+        // Raise the busy handshake BEFORE loading the emitter. The ordering is
+        // what makes detachEmitter() safe: a detacher that stores nullptr and
+        // then sees s_streamBusy low knows this task has not yet captured the
+        // pointer and will load the null on its next pass. Unchanged from the
+        // BLE-only version except for what is being protected — previously the
+        // characteristic pointer, now the emitter that dereferences it.
         s_streamBusy.store(true);
-        NimBLECharacteristic* streamChar = s_pLogStreamChar.load();
-        if (streamChar == nullptr) {
+        const LineEmitter emitter = s_emitter.load();
+        if (emitter == nullptr) {
             s_streamBusy.store(false);
             vTaskDelay(pdMS_TO_TICKS(cfg::BLE_LOG_STREAM_IDLE_DELAY_MS));
             continue;
@@ -249,17 +308,14 @@ static void streamTask(void* /*arg*/) {
             if (!s_drainOneLine(lineBuf.data(), lineBuf.size(), &written)) {
                 break;
             }
-            // Raw-buffer overload — avoids a per-notify std::string heap
-            // allocation on what is otherwise an allocation-free path.
-            streamChar->setValue(reinterpret_cast<uint8_t*>(lineBuf.data()), written);
-            if (!streamChar->notify()) {
-                // Out of mbufs: the host stack could not queue the packet. The
-                // line is already off the ring and cannot be put back, so count
-                // it as a drop — otherwise the app sees a gap with no drop
-                // indication at all — and stop draining so the batch does not
-                // shred the rest of the ring against a full tx queue. The tick
-                // of backoff below lets the controller flush the connection
-                // event and recycle the buffers.
+            if (!emitter(lineBuf.data(), written)) {
+                // The transport could not take the line (BLE: out of mbufs;
+                // SSE: no listener or a full per-client queue). The line is
+                // already off the ring and cannot be put back, so count it as a
+                // drop — otherwise the app sees a gap with no drop indication at
+                // all — and stop draining so the batch does not shred the rest
+                // of the ring against a wedged output. The tick of backoff below
+                // lets the transport recover.
                 s_recordDroppedLines(1);
                 break;
             }
@@ -291,6 +347,11 @@ void init(NimBLECharacteristic* pLogStreamChar) {
     s_head.store(0);
     s_tail.store(0);
     s_pLogStreamChar.store(pLogStreamChar);
+    // NOT attachEmitter() here. init() runs at the START of the SWITCH:ble
+    // coexistence window, while Wi-Fi is still serving and an SSE listener may
+    // own the ring; claiming it here stole a live feed, and a switch that then
+    // timed out left that listener attached to nothing. BLE claims the ring on
+    // the START opcode instead — see onLogControlWrite.
     if (s_streamTaskHandle == nullptr) {
         if (xTaskCreatePinnedToCore(streamTask, "log_ble_stream", 4096, nullptr, 1,
                                     &s_streamTaskHandle, 0) != pdPASS) {
@@ -334,6 +395,12 @@ void onLogControlWrite(uint8_t opcode) {
                                               String(mtu));
                 break;
             }
+            // Claim the shared ring for BLE. Cap source 0 = derive the fragment
+            // cap from the negotiated MTU, which is the contract this transport
+            // has always had. Safe to take unconditionally here: a START can only
+            // arrive on an established BLE link, which by the exclusivity
+            // invariant means no Wi-Fi transport is serving.
+            attachEmitter(&bleLineEmitter, 0);
             s_bleStreaming.store(true);
             break;
         }
@@ -344,6 +411,7 @@ void onLogControlWrite(uint8_t opcode) {
                 LOG_INFO(TAG_BLE, "Stop ignored: not streaming");
             } else {
                 s_bleStreaming.store(false);
+                detachEmitterIfCurrent(&bleLineEmitter);
             }
             break;
 
@@ -455,5 +523,36 @@ void resetForTest() {
     s_droppedLines.store(0);
     s_lastDropNotice.store(0);
 }
+
+// --- Emitter seam ----------------------------------------------------------
+
+// Detach only if `emitter` is the installed one. Returns whether it was.
+static bool detachEmitterIfCurrent(LineEmitter emitter) {
+    LineEmitter expected = emitter;
+    if (!s_emitter.compare_exchange_strong(expected, nullptr)) {
+        return false;
+    }
+    s_emitterCap.store(0);
+    return true;
+}
+
+void attachEmitter(LineEmitter emitter, size_t maxLineBytes) {
+    s_emitterCap.store(maxLineBytes);
+    s_emitter.store(emitter);
+}
+
+void detachEmitter(LineEmitter emitter) {
+    if (!detachEmitterIfCurrent(emitter)) {
+        return;
+    }
+    // Same quiesce contract as clearStreamCharacteristic: the caller is about
+    // to free whatever the emitter closes over, so wait for a batch in flight.
+    const uint32_t deadline = millis() + cfg::BLE_TEARDOWN_QUIESCE_MS;
+    while (s_streamBusy.load() && static_cast<int32_t>(millis() - deadline) < 0) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
+void setStreamingEnabled(bool enabled) { s_bleStreaming.store(enabled); }
 
 }  // namespace bleLogStreaming

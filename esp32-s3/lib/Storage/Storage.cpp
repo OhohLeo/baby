@@ -6,6 +6,7 @@
 #include <freertos/semphr.h>
 
 #include <array>
+#include <atomic>
 #include <cstring>
 
 #include "Config.h"
@@ -13,6 +14,13 @@
 
 namespace {
 bool s_mounted = false;
+// Free-space cache. Written only from loop() (refreshSdFreeBytes); read from
+// the HTTP handlers on the AsyncTCP task and from the SSE snapshot, hence
+// atomic rather than plain. See Storage.h for why the figure is sampled at all.
+std::atomic<uint64_t> s_freeBytes{0};
+uint32_t s_freeBytesSampledAtMs = 0;
+bool s_freeBytesSampled = false;
+constexpr uint32_t kFreeBytesSampleIntervalMs = 30000;
 // Written from loopTask (usbMsc::update) and read from the Core-1 capture task
 // and the logger flush task, so it must not be cached in a register.
 volatile bool s_suspended = false;
@@ -219,4 +227,32 @@ auto storage::saveFile(const char* path, const uint8_t* buf, size_t len) -> bool
 
     LOG_INFO(TAG_STRG, "saveFile: '%s' written (%zu bytes)", path, written);
     return true;
+}
+
+uint64_t storage::sdFreeBytesCached() { return s_freeBytes.load(); }
+
+void storage::refreshSdFreeBytes() {
+    if (s_freeBytesSampled &&
+        static_cast<uint32_t>(millis() - s_freeBytesSampledAtMs) < kFreeBytesSampleIntervalMs) {
+        return;
+    }
+    // Stamp the ATTEMPT, not just the success. Stamping only on success meant
+    // the guard above never short-circuited while the card was unmounted or
+    // USB-suspended, so every single loop iteration fell through to the two
+    // checks below instead of one integer compare.
+    s_freeBytesSampledAtMs = millis();
+    s_freeBytesSampled = true;
+
+    // Never re-mount or fight USB MSC for the card just to refresh a display
+    // figure: leave the last sample in place and try again next interval.
+    if (storage::isSuspended() || !storage::isMounted()) {
+        return;
+    }
+    storage::SdLock guard;
+    if (!guard.held()) {
+        return;  // contended — the stale sample is better than a stall
+    }
+    const uint64_t total = SD_MMC.totalBytes();
+    const uint64_t used = SD_MMC.usedBytes();
+    s_freeBytes.store(total > used ? total - used : 0);
 }

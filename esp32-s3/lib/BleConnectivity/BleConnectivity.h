@@ -27,34 +27,13 @@ bool isAdvertising();
 // alive. Guards operations that are only legal with BT down, such as
 // WiFi.setSleep(WIFI_PS_NONE) (see finalizeWifiBringUp in src/main.cpp).
 bool isInitialized();
+// Emit one canonical Status token. This and notifyPhotoResult below are the
+// ONLY two notify entry points: the typed per-token wrappers moved to
+// lib/EventBus, which fans a token out to whichever transport is active. Two
+// spellings of the same token vocabulary is exactly the drift this indirection
+// removes. Still called directly for LOG_REFUSED_MTU, which the HTTP contract
+// excludes from the event stream by design.
 void notifyStatus(const String& payload);
-void notifyConnected(const String& mode);
-void notifyWifiFailed();
-void notifyWifiReady(const String& ip);
-// Wi-Fi scan result — emits `NETWORKS:<csv>` on the Status characteristic.
-// An empty `csv` produces the literal `"NETWORKS:"` (zero-networks sentinel
-// per gatt-profile.yaml's NETWORKS:<csv> empty-tail rule / feature.md §2).
-void notifyNetworks(const String& csv);
-// TRANSPORT:<kind> — reply to STATUS (non-mutating).
-void notifyTransport(const String& kind);
-// SWITCHING:<kind> — emitted on the Status characteristic when a
-// SWITCH:<kind> request is accepted and the new transport is being brought
-// up. Kind is the switch target ("ble" | "wifi"). feature.md §2.3 step 3.
-void notifySwitching(const String& kind);
-// SWITCH_FAILED:<kind> — emitted when a switch cannot complete (unknown kind,
-// LINK_READY timeout, NVS-creds-missing, in-flight work rejection, etc.); the
-// device reverts to the prior active transport and re-emits TRANSPORT:<old>.
-// feature.md §2.3 step 5 / §2.3.1.
-void notifySwitchFailed(const String& kind);
-// PHOTO:<id> — unpadded decimal identifier after a durable capture.
-// CAM:<csv> — the camera settings now in force. Emitted in reply to GET_CAM,
-// and to a SET_CAM: that was ACCEPTED. A rejected SET_CAM: emits nothing, so
-// the absence of this notify is the rejection signal (gatt-profile.yaml).
-void notifyCameraSettings(const String& csv);
-
-void notifyPhoto(uint32_t id);
-// PHOTO_FAILED — capture attempt failed; no identifier exists.
-void notifyPhotoFailed();
 // Emit exactly one capture outcome (`PHOTO:<id>` or `PHOTO_FAILED`), and only
 // when a central has the Status CCCD enabled. Callers on the Core-1 photo task
 // MUST use this rather than the isStatusSubscribed() + notifyPhoto*() pair:

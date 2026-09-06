@@ -44,6 +44,15 @@ bool lastOk();
 uint32_t lastId();
 void resetLastResult();
 
+// Number of capture attempts that have RUN TO COMPLETION since boot.
+//
+// Exists so a caller that started an attempt can tell that attempt's result from
+// a later one's. `lastOk()`/`lastId()` describe whichever attempt finished most
+// recently, so a button press landing between an HTTP capture finishing and its
+// deferred response being resolved would otherwise hand the HTTP client the
+// button's photo id.
+uint32_t completedAttempts();
+
 // Bounded, watchdog-fed wait for an in-flight capture. Used before deep sleep so
 // power is never yanked mid SD write (torn photo file / FAT corruption).
 void waitForIdle();

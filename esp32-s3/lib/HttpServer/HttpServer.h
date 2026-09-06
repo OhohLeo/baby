@@ -8,7 +8,13 @@ namespace httpServer {
 void start();
 void stop();
 bool isRunning();
-void handleClient();
+
+// Pump the deferred work this server owns, from loop() only. Replaces
+// handleClient(): the AsyncTCP task serves requests on its own core now, so
+// nothing here touches a socket. It resolves the paused requests (see
+// CaptureHandler and the preview ladder), emits the SSE heartbeat, and refreshes
+// the cached SD free space. Cheap and safe to call when the server is stopped.
+void tick();
 
 // Invoked on every HTTP request that proves the app is alive (health/status/
 // upload/etc). Lets the owner reset its inactivity timer without BLE PING.
@@ -52,8 +58,9 @@ enum class TransportSwitchOutcome : uint8_t {
 
 // Backend for `POST /bluetooth` — HTTP parity for the BLE `SWITCH:<kind>`
 // opcode. Injected by main.cpp for the same link-time reason as
-// TransportKindProvider. Runs on the loopTask (WebServer::handleClient), so
-// the handler may queue Wi-Fi work directly. Unset → the route answers 503.
+// TransportKindProvider. Runs on the AsyncTCP task (Core 1), NOT loopTask — the
+// handler may only queue Wi-Fi work, never perform it, and the state it writes
+// must be atomic. Unset → the route answers 503.
 //
 // This route is what makes the wifi→ble direction reachable at all: once a
 // `SWITCH:wifi` has torn BLE down, the BLE command surface is gone by design
@@ -67,13 +74,22 @@ void setTransportSwitchHandler(TransportSwitchHandler handler);
 // id as this request's result.
 enum class CaptureOutcome : uint8_t { Ok, InFlight, Failed };
 
-// Backend for `POST /capture` — HTTP parity for the BLE `CAPTURE` opcode. The
-// photo work itself lives on main.cpp's Core-1 worker; this handler blocks the
-// loopTask on the rendezvous, which is why that wait feeds the task watchdog in
-// slices. Injected for the same link-time reason as TransportSwitchHandler
-// (src/ is not compiled into `pio test`). Unset → the route answers 503.
-using CaptureHandler = CaptureOutcome (*)(uint32_t& outId);
+// Backend for `POST /capture` — HTTP parity for the BLE `CAPTURE` opcode.
+//
+// NON-BLOCKING: this only runs the in-flight gate and STARTS the attempt. It
+// must not wait for the Core-1 worker. The handler runs on the AsyncTCP task,
+// and blocking there stalls every other connection on the device — including
+// the SSE keep-alive — for the whole capture. The request is paused instead and
+// resolved from loop() once the probe below reports a result.
+// `Ok` means "started", not "photographed".
+using CaptureHandler = CaptureOutcome (*)();
 void setCaptureHandler(CaptureHandler handler);
+
+// Poll the started attempt. Returns false while it is still running; on true,
+// `ok` and `id` carry the outcome, with `id` meaningful only when `ok`. Called
+// from tick() on loopTask.
+using CaptureResultProbe = bool (*)(bool& ok, uint32_t& id);
+void setCaptureResultProbe(CaptureResultProbe probe);
 
 // Outcome of a `POST /sleep` request: 200 `{"status":"sleeping"}` or 500.
 // `Refused` exists because a sleep request is not always safe to honour — a
@@ -100,6 +116,26 @@ void setSleepHandler(SleepHandler handler);
 // §2.3.1 Lock/Busy — HTTP 409 {"error":"UPLOAD_IN_PROGRESS"}; BLE
 // SWITCH_FAILED:<kind>) and by permission "no transport change mid-upload".
 bool isUploading();
+
+// Start/stop the SSE log feed. Injected rather than calling bleLogStreaming
+// directly: that header lives beside BleConnectivity, and depending on it would
+// drag NimBLE into this library's compile path and break every unit-test env
+// that links it — the same reason the handlers above are injected.
+// `true` attaches sseLogLine to the shared log ring and enables streaming.
+using LogStreamControl = void (*)(bool enable);
+void setLogStreamControl(LogStreamControl control);
+
+// The SSE side of the shared log ring, passed to bleLogStreaming::attachEmitter
+// by the wiring layer. Strips the BLE transport's trailing newline so the
+// payload matches LogStreamEvent exactly. Never logs — it would re-enter the
+// ring the line just came off.
+bool sseLogLine(char* line, size_t len);
+
+// Emit one already-encoded StatusEvent JSON object on the SSE `status` event.
+// Registered with eventBus::setSseSink so every device notification reaches a
+// Wi-Fi listener; a no-op when the server is down or nobody is attached, which
+// is what lets the event bus call its sinks unconditionally.
+void sendStatusEvent(const char* json, size_t len);
 
 }  // namespace httpServer
 

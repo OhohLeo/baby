@@ -2,10 +2,13 @@
 
 #include <freertos/FreeRTOS.h>
 
+#include <atomic>
+
 #include "BleConnectivity.h"
 #include "CaptureService.h"
 #include "CommandSurface.h"
 #include "DeepSleep.h"
+#include "EventBus.h"
 #include "HttpServer.h"
 #include "Logger.h"
 #include "MdnsManager.h"
@@ -27,7 +30,11 @@ static constexpr gpio_num_t BUTTON_GPIO = static_cast<gpio_num_t>(cfg::ButtonPin
 // inside its own callback. `lastActivityMs` drives the idle-timeout deep sleep.
 // (Both enums are declared in PowerSession.h — see there for the mode/notice
 // semantics.)
-static volatile ShutdownRequest s_shutdownRequest = ShutdownRequest::None;
+// std::atomic, not volatile: POST /sleep now records this from the AsyncTCP task
+// on Core 1 while loop() consumes it on Core 0. Same argument as
+// transport::s_activeTransport — volatile stops the compiler caching the value,
+// it does not stop a torn or reordered cross-core store.
+static std::atomic<ShutdownRequest> s_shutdownRequest{ShutdownRequest::None};
 static volatile uint32_t lastActivityMs = 0;
 static ConnectivityMode s_connectivityMode = ConnectivityMode::ColdBoot;
 static uint32_t s_modeStartMs = 0;
@@ -362,7 +369,7 @@ static void shutdownRadiosAndDeepSleep() {
 static void enterDeepSleepWithNotice() {
     rgbLed::fadeToSleep();  // blocking magenta fade, ~255 ms (esp32_spec.md §4.5.8)
     LOG_INFO(TAG_SYS, "Emitting GOING_TO_SLEEP before deep sleep");
-    bleConnectivity::notifyStatus(cfg::BLE_PAYLOAD_GOING_TO_SLEEP);
+    eventBus::publishGoingToSleep();
     shutdownRadiosAndDeepSleep();
 }
 #endif
@@ -375,7 +382,7 @@ static void enterDeepSleepWithNotice() {
 
 void noteActivity() { lastActivityMs = millis(); }
 
-void requestShutdown(ShutdownRequest request) { s_shutdownRequest = request; }
+void requestShutdown(ShutdownRequest request) { s_shutdownRequest.store(request); }
 
 void setConnectivityMode(ConnectivityMode mode) { s_connectivityMode = mode; }
 
@@ -407,7 +414,7 @@ void anchorAdvertisingWindow() { s_modeStartMs = millis() - cfg::BUTTON_LONG_PRE
 // processIdleSleep(): handleHttpSleepRequest's contract relies on an explicit
 // request bypassing the Wi-Fi idle-sleep suppression.
 void processShutdownRequest() {
-    switch (s_shutdownRequest) {
+    switch (s_shutdownRequest.load()) {
         case ShutdownRequest::TransferComplete:
             // No GOING_TO_SLEEP on this path (contract: the notice is only
             // for inactivity-timeout + SLEEP, per the contract's

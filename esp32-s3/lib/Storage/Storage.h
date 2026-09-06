@@ -38,6 +38,24 @@ bool unmount();
 void setSuspended(bool suspended);
 bool isSuspended();
 
+// Free space for photos, in bytes, WITHOUT taking the card lock.
+//
+// `SD_MMC.totalBytes() - usedBytes()` walks the FAT allocation table under the
+// SD lock. That was tolerable while HTTP handlers ran on loopTask; once they run
+// on the AsyncTCP task a blocking take there stalls every other connection,
+// including the SSE keep-alive. Free space changes on the order of photos, not
+// milliseconds, so it is sampled from loop() instead and read from here.
+//
+// Returns the last successful sample, or 0 if none has been taken yet — which is
+// the same "unknown" value the old best-effort path reported when the lock was
+// contended, so no caller gains a new case to handle.
+uint64_t sdFreeBytesCached();
+
+// Refresh the cached figure if the sampling interval has elapsed. Call from
+// loop() only: it takes the SD lock, and it is a no-op while the card is
+// unmounted or suspended.
+void refreshSdFreeBytes();
+
 // Cross-core SD_MMC lock. Capture (Core 1), HTTP handlers, and logger flush
 // (Core 0) must not touch the card concurrently — SD_MMC is not thread-safe.
 // Call initSdLock() once from setup() (single-threaded stage) before any

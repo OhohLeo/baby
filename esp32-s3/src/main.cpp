@@ -273,7 +273,10 @@ void loop() {
     // Settle SD-card ownership before any handler below can touch the card.
     // No-op unless USB_MSC=1.
     usbMsc::update();
-    httpServer::handleClient();
+    // Pumps the deferred responses, the SSE heartbeat and the SD free-space
+    // sample. It no longer serves sockets — the AsyncTCP task does that on
+    // Core 1 — so nothing here can be starved by a slow client.
+    httpServer::tick();
     // BLE central left → drop Wi-Fi before processing a queued CONNECT that
     // belonged to the departed session.
     transport::processBleCentralDisconnect();

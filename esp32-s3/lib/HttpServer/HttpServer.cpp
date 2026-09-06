@@ -1,45 +1,93 @@
 #include "HttpServer.h"
 
 #include <ArduinoJson.h>
+#include <AsyncJson.h>
+#include <ESPAsyncWebServer.h>
 #include <SD_MMC.h>
-#include <WebServer.h>
-#include <esp_task_wdt.h>
-#include <uri/UriBraces.h>
+#include <WiFi.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <memory>
 
 #include "CameraHandler.h"
 #include "CameraSettingsCodec.h"
 #include "Config.h"
 #include "DeepSleep.h"
+#include "EventBus.h"
 #include "Logger.h"
 #include "PhotoStore.h"
 #include "PreviewStore.h"
 #include "Storage.h"
 #include "WifiManager.h"
 
-static WebServer* pServer = nullptr;
+// STATIC, never new/delete. Three reasons, all load-bearing:
+//   1. Destroying the server while AsyncTCP has in-flight callbacks on another
+//      core is a use-after-free class that cannot exist if we never destroy.
+//   2. AsyncEventSource clients hold pointers back into the handler.
+//   3. AsyncWebServer::on() APPENDS. start() runs on every Wi-Fi bring-up and
+//      stop() on every teardown, so a wifi -> ble -> wifi cycle would register
+//      every route twice. Hence s_routesRegistered.
+static AsyncWebServer s_server(80);
+static AsyncEventSource s_events("/events");
+static bool s_routesRegistered = false;
 static bool serverRunning = false;
-// True from UPLOAD_FILE_START to UPLOAD_FILE_END / UPLOAD_FILE_ABORTED. This
-// is bookkeeping ONLY — it is deliberately no longer tied to holding the SD
-// mutex, see handleUpload.
-static bool s_uploadInFlight = false;
+
+// True from the first upload chunk to the last. Atomic now: the upload callbacks
+// run on the AsyncTCP task (Core 1) while transport::switchBusy() reads this on
+// loopTask (Core 0).
+static std::atomic<bool> s_uploadInFlight{false};
+
 static httpServer::ActivityCallback s_activityCallback = nullptr;
 static httpServer::TransferPowerHook s_transferPowerHook = nullptr;
 static httpServer::TransportKindProvider s_transportKindProvider = nullptr;
 static httpServer::TransportSwitchHandler s_transportSwitchHandler = nullptr;
 static httpServer::CaptureHandler s_captureHandler = nullptr;
+static httpServer::CaptureResultProbe s_captureResultProbe = nullptr;
 static httpServer::SleepHandler s_sleepHandler = nullptr;
+static httpServer::LogStreamControl s_logStreamControl = nullptr;
 
-// Shared bulk-TX buffer for GET /photos/{id} and GET /perftest. Static, not
-// stack: 16 KB would be a loopTask stack-smash risk, and the sync WebServer
-// serves one connection at a time so a single .bss buffer is race-free.
-// Sized by SD batching, not TCP: lwIP's baked-in default SND_BUF (~5.7 KB —
-// sdkconfig of the prebuilt arduino-esp32 libs, not overridable from
-// build_flags) makes client.write() drain any larger chunk
-// segment-by-segment anyway.
-static std::array<uint8_t, cfg::HTTP_PHOTO_TX_CHUNK_SIZE> s_txChunk;
+// --- SSE listener bookkeeping ----------------------------------------------
+//
+// Capacity is bounded on purpose (contracts/http/openapi.yaml `GET /events`):
+// the app opens one listener per screen and a browser reload can leak one until
+// TCP keep-alive reaps it. An unbounded per-listener message queue on a stalled
+// listener is the ONE way this feature can exhaust the heap, so the cap and
+// SSE_MAX_QUEUED_MESSAGES are the wedged-consumer policy together.
+static constexpr size_t kMaxEventClients = 2;
+// Set by the handler filter immediately before the client is constructed, and
+// consumed by onConnect. Safe despite looking racy: AsyncTCP dispatches requests
+// on a single task, so the filter and the onConnect it precedes run back to back
+// on the same call stack with no other request interleaved.
+static bool s_pendingWantsLogs = false;
+// The clients that asked for logs, by identity. A COUNT of all listeners cannot
+// answer "did the last log listener leave" — the app keeps a status-only
+// listener mounted for the whole Wi-Fi session, so a count-based test never
+// reaches zero and the log feed runs forever.
+static std::array<void*, kMaxEventClients> s_logClients{};
+static uint32_t s_lastHeartbeatMs = 0;
+
+// --- Deferred responses -----------------------------------------------------
+//
+// Two single-slot tables. Neither needs to be a queue: the capture gate rejects
+// a concurrent capture outright, and a preview wait is reachable only while a
+// generation for THAT id is in flight, so at most one request can ever be
+// waiting on either.
+struct PendingRequest {
+    AsyncWebServerRequestPtr request;
+    uint32_t id = 0;  // unused by the capture slot
+    uint32_t deadlineMs = 0;
+    // Written from the AsyncTCP task (Core 1) when a request is paused, read and
+    // cleared from loopTask (Core 0). Same argument as the flags converted in
+    // src/Transport.cpp: volatile stops the compiler caching it, it does not
+    // order a cross-core store.
+    std::atomic<bool> active{false};
+};
+static PendingRequest s_pendingCapture;
+static PendingRequest s_pendingPreview;
+
+static void servePhoto(AsyncWebServerRequest* request, uint32_t id, bool wantPreview);
 
 static void noteActivity() {
     if (s_activityCallback != nullptr) {
@@ -52,20 +100,22 @@ static const char* currentTransportKind() {
                                                 : wifiManager::transportKind();
 }
 
-static void sendError(int code, const char* error) {
+static void sendError(AsyncWebServerRequest* request, int code, const char* error) {
     JsonDocument doc;
     doc["error"] = error;
     String body;
     serializeJson(doc, body);
-    pServer->send(code, "application/json", body);
+    request->send(code, "application/json", body);
 }
 
-void handleHealth() {
+// --- Routes -----------------------------------------------------------------
+
+static void handleHealth(AsyncWebServerRequest* request) {
     noteActivity();
-    pServer->send(200, "application/json", "{\"status\":\"ok\"}");
+    request->send(200, "application/json", "{\"status\":\"ok\"}");
 }
 
-void handleStatus() {
+static void handleStatus(AsyncWebServerRequest* request) {
     noteActivity();
     JsonDocument doc;
     doc["mode"] = wifiManager::getMode() == wifiManager::WifiMode::STA       ? "STA"
@@ -75,239 +125,255 @@ void handleStatus() {
     doc["ip"] = wifiManager::getIPAddress();
     doc["ssid"] = wifiManager::getSSID();
     doc["rssi"] = wifiManager::getRSSI();
-    {
-        storage::SdLock guard;
-        // `storage_free` is best-effort: if the card is busy elsewhere, report
-        // 0 rather than block the status response behind another task's I/O.
-        doc["storage_free"] = guard.held() ? (SD_MMC.totalBytes() - SD_MMC.usedBytes()) : 0;
-    }
+    // Cached, NOT computed here. The figure needs the SD lock, and this handler
+    // now runs on the AsyncTCP task: a blocking take would stall every other
+    // connection including the SSE keep-alive. Sampled from loop() instead
+    // (storage::refreshSdFreeBytes), which is honest because free space changes
+    // on the order of photos, not milliseconds.
+    doc["storage_free"] = storage::sdFreeBytesCached();
 
     String response;
     serializeJson(doc, response);
-    pServer->send(200, "application/json", response);
+    request->send(200, "application/json", response);
 }
 
-// POST /upload spans many handler invocations (START → WRITE* → END/ABORTED),
-// and the framework blocks on the socket BETWEEN them — `_uploadReadByte`
-// spins `while (!client.available() && client.connected()) delay(2)`, which
-// never terminates on a half-open socket. Holding the SD mutex across that
-// whole span (as this handler used to) parks the Core-1 capture task, the
-// logger flush and every other SD consumer on network latency controlled by
-// the client, and `waitForCaptureIdle()` then burns its budget and deep-sleeps
-// mid-write — the exact torn-file case it exists to prevent.
+// POST /upload. Two callbacks feed one state machine: multipart bodies arrive
+// through the upload callback, `application/octet-stream` through the raw body
+// callback. The sync server funnelled both through one HTTPUpload machine; async
+// splits them, so both are wired to the helpers below.
 //
-// So the lock is taken per PHASE instead: each invocation is bounded work on
-// the card, and the open `File` handle is perfectly safe to carry across
-// phases unlocked as long as every operation on it is serialised. `isUploading()`
-// is backed by its own flag rather than by lock ownership.
-void handleUpload() {
-    noteActivity();
-    HTTPUpload& upload = pServer->upload();
-    static File uploadFile;
-    static String uploadPath;
-    static bool uploadFailed;
+// The hazard that used to shape this handler is GONE. The old comment described
+// `_uploadReadByte` spinning `while (!client.available() && client.connected())`,
+// which never terminates on a half-open socket — that is why the SD mutex could
+// not be held across an upload. Async is event-driven and has no blocking socket
+// read at all. The per-phase locking is kept because it is still correct and each
+// phase is bounded work on the card, but the constraint that forced it is gone.
+namespace {
 
-    if (upload.status == UPLOAD_FILE_START) {
-        uploadFailed = false;
-        uploadPath = "";
-        s_uploadInFlight = true;
+struct UploadState {
+    File file;
+    String path;
+    bool failed = false;
+    // Which request owns the open file. A rejected request must be ignored for
+    // ALL of its chunks, not just the first — the guard below runs once, but the
+    // body keeps arriving.
+    AsyncWebServerRequest* owner = nullptr;
+};
+UploadState s_upload;
 
-        storage::SdLock guard;
-        if (!guard.held()) {
-            uploadFailed = true;
-            LOG_ERROR(TAG_HTTP, "Upload: SD bus busy, refusing upload");
-            return;
-        }
+void uploadBegin(AsyncWebServerRequest* request, const String& filename) {
+    s_upload.failed = false;
+    s_upload.path = "";
+    s_upload.owner = request;
+    s_uploadInFlight.store(true);
 
-        // Create the upload directory if missing — SD_MMC.open(FILE_WRITE) does not
-        // create parent directories, so a write to a non-existent dir silently fails.
-        if (!storage::ensureDir(cfg::UPLOAD_DIR)) {
-            uploadFailed = true;
-            LOG_ERROR(TAG_HTTP, "Upload: cannot create %s", cfg::UPLOAD_DIR);
-            return;
-        }
+    storage::SdLock guard;
+    if (!guard.held()) {
+        s_upload.failed = true;
+        LOG_ERROR(TAG_HTTP, "Upload: SD bus busy, refusing upload");
+        return;
+    }
+    // SD_MMC.open(FILE_WRITE) does not create parent directories, so a write to
+    // a missing dir silently fails.
+    if (!storage::ensureDir(cfg::UPLOAD_DIR)) {
+        s_upload.failed = true;
+        LOG_ERROR(TAG_HTTP, "Upload: cannot create %s", cfg::UPLOAD_DIR);
+        return;
+    }
+    // The cached figure, not a fresh totalBytes()-usedBytes(): that walks the
+    // FAT under the card lock, and this handler runs on the AsyncTCP task where
+    // a blocking take stalls every other connection (see Storage.h). A 0 means
+    // "never sampled", which must not be read as "card full" — let the upload
+    // proceed and rely on the short-write check to catch a genuinely full card.
+    const uint64_t freeSpace = storage::sdFreeBytesCached();
+    if (freeSpace > 0 && freeSpace < cfg::HTTP_CHUNK_SIZE) {
+        s_upload.failed = true;
+        LOG_ERROR(TAG_HTTP, "Upload: insufficient storage (%llu bytes free)",
+                  static_cast<unsigned long long>(freeSpace));
+        return;
+    }
+    s_upload.path =
+        String(cfg::UPLOAD_DIR) + "/" + String(millis()) + "_" +
+        (filename.length() > 0 ? filename : String("upload.bin"));
+    s_upload.file = SD_MMC.open(s_upload.path, FILE_WRITE);
+    if (!s_upload.file) {
+        s_upload.failed = true;
+        LOG_ERROR(TAG_HTTP, "Upload: cannot open %s for writing", s_upload.path.c_str());
+        return;
+    }
+    LOG_INFO(TAG_HTTP, "Upload started: %s", s_upload.path.c_str());
+}
 
-        uint64_t freeSpace = SD_MMC.totalBytes() - SD_MMC.usedBytes();
-        // The ESP32 Arduino Core's HTTPUpload struct no longer exposes a declared
-        // `contentLength`; `totalSize` accumulates across chunks and is 0 at
-        // UPLOAD_FILE_START, so fall back to the chunk size as the minimum
-        // free-space requirement (was `upload.contentLength`).
-        uint64_t requiredSpace = upload.totalSize > 0 ? upload.totalSize : cfg::HTTP_CHUNK_SIZE;
-        if (freeSpace < requiredSpace) {
-            uploadFailed = true;
-            LOG_ERROR(TAG_HTTP, "Upload: insufficient storage (%llu bytes free, %llu needed)",
-                      static_cast<unsigned long long>(freeSpace),
-                      static_cast<unsigned long long>(requiredSpace));
-            return;
-        }
-
-        uploadPath = String(cfg::UPLOAD_DIR) + "/" + String(millis()) + "_" + upload.filename;
-        uploadFile = SD_MMC.open(uploadPath, FILE_WRITE);
-        if (!uploadFile) {
-            uploadFailed = true;
-            LOG_ERROR(TAG_HTTP, "Upload: cannot open %s for writing", uploadPath.c_str());
-            return;
-        }
-        LOG_INFO(TAG_HTTP, "Upload started: %s", uploadPath.c_str());
-    } else if (upload.status == UPLOAD_FILE_WRITE) {
-        if (uploadFile && !uploadFailed) {
-            storage::SdLock guard;
-            if (!guard.held()) {
-                uploadFailed = true;
-                LOG_ERROR(TAG_HTTP, "Upload: SD bus busy mid-stream, aborting");
-                return;
-            }
-            size_t written = uploadFile.write(upload.buf, upload.currentSize);
-            if (written < upload.currentSize) {
-                // Short write means the card filled up mid-stream.
-                uploadFailed = true;
-                LOG_ERROR(TAG_HTTP, "Upload: short write (%zu/%zu) — storage full", written,
-                          upload.currentSize);
-            }
-        }
-    } else if (upload.status == UPLOAD_FILE_END) {
-        const String finishedPath = uploadPath;
-        {
-            storage::SdLock guard;
-            if (uploadFile) {
-                uploadFile.close();
-            }
-            if (uploadFailed && uploadPath.length() > 0 && SD_MMC.exists(uploadPath)) {
-                SD_MMC.remove(uploadPath);
-            }
-        }
-        // Retire the path BEFORE responding. The framework re-enters this
-        // handler with UPLOAD_FILE_ABORTED right after a successful END when
-        // the client has already disconnected (WebServer Parsing.cpp: END is
-        // dispatched, then `if (!client.connected()) _parseFormUploadAborted()`),
-        // and an ABORTED branch that deletes unconditionally would erase the
-        // very file this response reports as stored. Clearing the path — plus
-        // the uploadFailed guard below — makes that re-entry a no-op.
-        uploadPath = "";
-        s_uploadInFlight = false;
-        if (uploadFailed) {
-            sendError(507, "storage full");
-            return;
-        }
-
-        JsonDocument doc;
-        doc["filename"] = finishedPath;
-        doc["size"] = upload.totalSize;
-        String response;
-        serializeJson(doc, response);
-        pServer->send(200, "application/json", response);
-        LOG_INFO(TAG_HTTP, "Upload complete: %s (%zu bytes)", finishedPath.c_str(),
-                 upload.totalSize);
-    } else if (upload.status == UPLOAD_FILE_ABORTED) {
-        storage::SdLock guard;
-        if (uploadFile) {
-            uploadFile.close();
-        }
-        // A non-empty `uploadPath` here means the transfer never reached END,
-        // so what is on the card is a partial file and must go. After a
-        // completed END the path is empty and this is the post-END re-entry
-        // for a disconnected client — nothing to clean up, and crucially
-        // nothing to delete.
-        if (uploadPath.length() > 0) {
-            if (SD_MMC.exists(uploadPath)) {
-                SD_MMC.remove(uploadPath);
-            }
-            LOG_WARNING(TAG_HTTP, "Upload aborted — removed partial %s", uploadPath.c_str());
-        }
-        uploadPath = "";
-        s_uploadInFlight = false;
+void uploadWrite(const uint8_t* data, size_t len) {
+    if (!s_upload.file || s_upload.failed) {
+        return;
+    }
+    storage::SdLock guard;
+    if (!guard.held()) {
+        s_upload.failed = true;
+        LOG_ERROR(TAG_HTTP, "Upload: SD bus busy mid-stream, aborting");
+        return;
+    }
+    if (s_upload.file.write(data, len) < len) {
+        s_upload.failed = true;
+        LOG_ERROR(TAG_HTTP, "Upload: short write — storage full");
     }
 }
 
-void handleGetPhotoNoId() {
-    noteActivity();
-    pServer->send(400, "application/json", "{\"error\":\"invalid photo id\"}");
+void uploadFinish(AsyncWebServerRequest* request, size_t total) {
+    const String finishedPath = s_upload.path;
+    {
+        storage::SdLock guard;
+        if (s_upload.file) {
+            s_upload.file.close();
+        }
+        if (s_upload.failed && s_upload.path.length() > 0 && SD_MMC.exists(s_upload.path)) {
+            SD_MMC.remove(s_upload.path);
+        }
+    }
+    // Retire the path BEFORE responding so the onDisconnect cleanup below is a
+    // no-op for a client that drops right after a successful transfer — it must
+    // never erase the file this response reports as stored.
+    s_upload.path = "";
+    s_upload.owner = nullptr;
+    s_uploadInFlight.store(false);
+    if (s_upload.failed) {
+        sendError(request, 507, "storage full");
+        return;
+    }
+    JsonDocument doc;
+    doc["filename"] = finishedPath;
+    doc["size"] = total;
+    String response;
+    serializeJson(doc, response);
+    request->send(200, "application/json", response);
+    LOG_INFO(TAG_HTTP, "Upload complete: %s (%zu bytes)", finishedPath.c_str(), total);
 }
 
-// Stream a pinned preview straight out of PSRAM. Same chunked write loop and
-// same watchdog/deadline contract as the full path, but with NO SdLock and no
-// File handle — which is exactly what lets a cached preview be served while a
-// USB host owns the card.
-static void sendPreview(uint32_t id, const previewStore::Handle& preview) {
-    // Headers BEFORE the If-None-Match branch, deliberately: WebServer emits
-    // queued headers on whichever send() runs, so putting X-Photo-Size below
-    // the branch would strip it from every 304 — and a client whose entire
-    // substitution test is "is this header `preview`?" would then misread every
-    // revalidation as a fallback to the full photo.
+// There is no UPLOAD_FILE_ABORTED callback in async; a client that vanishes
+// mid-transfer surfaces as a disconnect instead.
+void uploadAbort() {
+    storage::SdLock guard;
+    if (s_upload.file) {
+        s_upload.file.close();
+    }
+    // A non-empty path here means the transfer never finished, so what is on the
+    // card is partial and must go. After a completed upload the path is empty
+    // and there is nothing — crucially, nothing — to delete.
+    if (s_upload.path.length() > 0) {
+        if (SD_MMC.exists(s_upload.path)) {
+            SD_MMC.remove(s_upload.path);
+        }
+        LOG_WARNING(TAG_HTTP, "Upload aborted — removed partial %s", s_upload.path.c_str());
+    }
+    s_upload.path = "";
+    s_upload.owner = nullptr;
+    s_uploadInFlight.store(false);
+}
+
+}  // namespace
+
+static void handleUploadChunk(AsyncWebServerRequest* request, const String& filename, size_t index,
+                              uint8_t* data, size_t len, bool final) {
+    if (index == 0) {
+        noteActivity();
+        // Enforce, not merely assert, single-upload semantics. Under the sync
+        // server two concurrent uploads were structurally impossible, so the
+        // shared File handle was safe; under async they are trivially possible
+        // and would interleave into the same handle.
+        if (s_uploadInFlight.load()) {
+            sendError(request, 409, "UPLOAD_IN_PROGRESS");
+            return;
+        }
+        request->onDisconnect(uploadAbort);
+        uploadBegin(request, filename);
+    }
+    if (s_upload.owner != request) {
+        return;  // rejected at index 0, or a stray chunk after teardown
+    }
+    uploadWrite(data, len);
+    if (final) {
+        uploadFinish(request, index + len);
+    }
+}
+
+static void handleUploadBody(AsyncWebServerRequest* request, uint8_t* data, size_t len,
+                             size_t index, size_t total) {
+    if (index == 0) {
+        noteActivity();
+        if (s_uploadInFlight.load()) {
+            sendError(request, 409, "UPLOAD_IN_PROGRESS");
+            return;
+        }
+        request->onDisconnect(uploadAbort);
+        uploadBegin(request, "upload.bin");
+    }
+    if (s_upload.owner != request) {
+        return;  // rejected at index 0, or a stray chunk after teardown
+    }
+    uploadWrite(data, len);
+    if (index + len >= total) {
+        uploadFinish(request, total);
+    }
+}
+
+// Stream a pinned preview straight out of PSRAM. No SdLock and no File handle,
+// which is exactly what lets a cached preview be served while a USB host owns
+// the card.
+static void sendPreview(AsyncWebServerRequest* request, uint32_t id,
+                        const previewStore::Handle& preview) {
     std::array<char, 40> etag{};
     snprintf(etag.data(), etag.size(), "\"p%u-p-%u\"", static_cast<unsigned int>(id),
              static_cast<unsigned int>(preview.len));
-    pServer->sendHeader("ETag", etag.data());
-    pServer->sendHeader("Cache-Control", cfg::HTTP_PREVIEW_CACHE_CONTROL);
-    pServer->sendHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_PREVIEW);
-    if (pServer->header("If-None-Match") == etag.data()) {
-        pServer->send(304, cfg::HTTP_CONTENT_TYPE_JPEG, "");
+
+    if (request->hasHeader("If-None-Match") &&
+        request->header("If-None-Match") == etag.data()) {
+        previewStore::Handle copy = preview;
+        previewStore::release(copy);
+        AsyncWebServerResponse* notModified = request->beginResponse(304);
+        notModified->addHeader("ETag", etag.data());
+        notModified->addHeader("Cache-Control", cfg::HTTP_PREVIEW_CACHE_CONTROL);
+        // Rides the 304 too: a client whose entire substitution test is "is this
+        // header `preview`?" would otherwise misread every revalidation as a
+        // fallback to the full photo.
+        notModified->addHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_PREVIEW);
+        request->send(notModified);
         return;
     }
 
-    pServer->setContentLength(preview.len);
-    pServer->send(200, cfg::HTTP_CONTENT_TYPE_JPEG, "");
-
-    WiFiClient client = pServer->client();
-    client.setNoDelay(true);
-    const uint32_t txStartMs = millis();
-    size_t sent = 0;
-    while (sent < preview.len && client.connected()) {
-        esp_task_wdt_reset();
-        if (millis() - txStartMs > cfg::HTTP_TRANSFER_DEADLINE_MS) {
-            LOG_WARNING(TAG_HTTP, "Preview %u transfer deadline — dropping wedged client",
-                        static_cast<unsigned int>(id));
-            break;
-        }
-        const size_t remaining = preview.len - sent;
-        const size_t toWrite = std::min(remaining, cfg::HTTP_PHOTO_TX_CHUNK_SIZE);
-        const size_t written = client.write(preview.data + sent, toWrite);
-        if (written == 0) {
-            break;  // peer gone
-        }
-        sent += written;
-    }
-    const uint32_t elapsedMs = millis() - txStartMs;
-    LOG_INFO(TAG_HTTP, "Preview %u sent: %zu/%zu bytes in %lu ms (RSSI %d dBm, heap %u)",
-             static_cast<unsigned int>(id), sent, preview.len,
-             static_cast<unsigned long>(elapsedMs), static_cast<int>(WiFi.RSSI()),
+    // The handle is PINNED PSRAM that must outlive the transfer, so it is
+    // captured by the filler and released on disconnect. Deliberately NOT the
+    // raw-pointer beginResponse overload: whether that one copies is
+    // version-dependent, and guessing wrong here is a use-after-free.
+    auto held = std::make_shared<previewStore::Handle>(preview);
+    AsyncWebServerResponse* response = request->beginResponse(
+        cfg::HTTP_CONTENT_TYPE_JPEG, preview.len,
+        [held](uint8_t* buffer, size_t maxLen, size_t index) -> size_t {
+            if (index >= held->len) {
+                return 0;
+            }
+            const size_t remaining = held->len - index;
+            const size_t toCopy = std::min(remaining, maxLen);
+            memcpy(buffer, held->data + index, toCopy);
+            return toCopy;
+        });
+    response->addHeader("ETag", etag.data());
+    response->addHeader("Cache-Control", cfg::HTTP_PREVIEW_CACHE_CONTROL);
+    response->addHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_PREVIEW);
+    request->onDisconnect([held]() {
+        previewStore::Handle copy = *held;
+        previewStore::release(copy);
+    });
+    request->send(response);
+    LOG_INFO(TAG_HTTP, "Preview %u queued: %zu bytes (RSSI %d dBm, heap %u)",
+             static_cast<unsigned int>(id), held->len, static_cast<int>(WiFi.RSSI()),
              static_cast<unsigned int>(ESP.getFreeHeap()));
 }
 
-void handleGetPhoto() {
-    noteActivity();
-    if (s_transferPowerHook != nullptr) {
-        s_transferPowerHook();
-    }
-    const String raw = pServer->pathArg(0);
-    uint32_t id = 0;
-    if (!photoStore::parseId(raw.c_str(), id)) {
-        pServer->send(400, "application/json", "{\"error\":\"invalid photo id\"}");
-        return;
-    }
-
-    // Level of detail. An unrecognised value is treated as `full`: an invalid
-    // enum is a client bug, and answering 400 would create exactly the "error
-    // that only exists because of this feature" the contract forbids. An absent
-    // parameter takes the existing path with zero behavioural change.
-    const String sizeArg = pServer->arg(cfg::HTTP_ARG_PHOTO_SIZE);
-    const bool wantPreview = sizeArg == cfg::HTTP_PHOTO_SIZE_PREVIEW;
-    if (!wantPreview && sizeArg.length() > 0 && sizeArg != cfg::HTTP_PHOTO_SIZE_FULL) {
-        LOG_WARNING(TAG_HTTP, "Unknown size '%s' — serving full", sizeArg.c_str());
-    }
-
-    // The preview tiers run BEFORE the mount check on purpose: tier 1 is pure
-    // RAM, so a cached preview is served correctly while USB MSC owns the card
-    // and storage::isSuspended() is true. A miss falls through to the full path
-    // and produces today's 503/404, unchanged.
+// Everything after the tier-0 wait. Split out so the deferred path (tick()) can
+// re-enter at exactly this point once the generation finishes.
+static void servePhoto(AsyncWebServerRequest* request, uint32_t id, bool wantPreview) {
     if (wantPreview) {
-        // TIER 0 — the app requests the preview ~30 ms after the capture
-        // response, so the common case is hit-in-progress. This bounded wait is
-        // what buys the sub-second picture. Reachable only while a generation
-        // for THIS id is in flight, so at most one request can ever be waiting.
-        if (previewStore::isGenerating(id)) {
-            (void)previewStore::waitFor(id, cfg::HTTP_PREVIEW_WAIT_TIMEOUT_MS);
-        }
         // TIER 1 — PSRAM LRU. TIER 2 — the thumb on the card, promoted into the
         // LRU so the next open is a tier-1 hit.
         previewStore::Handle preview = previewStore::acquire(id);
@@ -315,8 +381,7 @@ void handleGetPhoto() {
             preview = previewStore::acquireFromStorage(id);
         }
         if (preview.valid) {
-            sendPreview(id, preview);
-            previewStore::release(preview);
+            sendPreview(request, id, preview);
             return;
         }
         // TIER 3 — no preview anywhere. Never an error: fall through to full.
@@ -324,128 +389,158 @@ void handleGetPhoto() {
     }
 
     if (!storage::ensureMounted()) {
-        pServer->send(503, "application/json", "{\"error\":\"storage unavailable\"}");
+        sendError(request, 503, "storage unavailable");
         return;
     }
 
     std::array<char, cfg::FILENAME_BUF_SIZE> path{};
     deepsleep::generateFilename(path.data(), path.size(), static_cast<int32_t>(id));
 
-    File file;
+    auto file = std::make_shared<File>();
     size_t expected = 0;
     {
         storage::SdLock guard;
         if (!guard.held()) {
-            sendError(503, "storage busy");
+            sendError(request, 503, "storage busy");
             return;
         }
         if (!SD_MMC.exists(path.data())) {
-            sendError(404, "photo not found");
+            sendError(request, 404, "photo not found");
             return;
         }
-        file = SD_MMC.open(path.data(), FILE_READ);
-        if (!file) {
-            sendError(503, "storage unavailable");
+        *file = SD_MMC.open(path.data(), FILE_READ);
+        if (!*file) {
+            sendError(request, 503, "storage unavailable");
             return;
         }
-        expected = file.size();
+        expected = file->size();
     }
 
     // A photo id's file is written exactly once per capture, so id+size is a
-    // stable validator. `Cache-Control: no-cache` forces revalidation on
-    // every use (a saturated-id overwrite is still caught) while letting a
-    // remount of an unchanged photo cost a ~100-byte 304 instead of another
-    // full stream through this single-connection server.
+    // stable validator.
     std::array<char, 40> etag{};
     snprintf(etag.data(), etag.size(), "\"p%u-%u\"", static_cast<unsigned int>(id),
              static_cast<unsigned int>(expected));
-    pServer->sendHeader("ETag", etag.data());
-    pServer->sendHeader("Cache-Control", "no-cache");
-    // Above the If-None-Match branch so it rides the 304 too — see sendPreview.
-    // On this path the value is always `full`, which is how a client that ASKED
-    // for a preview detects the substitution.
-    pServer->sendHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_FULL);
-    if (pServer->header("If-None-Match") == etag.data()) {
+
+    if (request->hasHeader("If-None-Match") && request->header("If-None-Match") == etag.data()) {
         {
             storage::SdLock guard;
-            file.close();
+            file->close();
         }
-        pServer->send(304, cfg::HTTP_CONTENT_TYPE_JPEG, "");
+        AsyncWebServerResponse* notModified = request->beginResponse(304);
+        notModified->addHeader("ETag", etag.data());
+        notModified->addHeader("Cache-Control", "no-cache");
+        notModified->addHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_FULL);
+        request->send(notModified);
         return;
     }
 
-    // Stream the JPEG WITHOUT holding the SD lock across the socket writes.
-    // `pServer->streamFile()` would push the whole file to a client that can
-    // stall at any point, so a slow or half-open TCP connection would park the
-    // Core-1 capture task and the logger flush on the card for as long as the
-    // client cared to take. Instead the lock is re-taken per chunk: only the
-    // SD reads are serialised, and network back-pressure stays off the bus.
-    pServer->setContentLength(expected);
-    pServer->send(200, cfg::HTTP_CONTENT_TYPE_JPEG, "");
-
-    WiFiClient client = pServer->client();
-    // Nagle would sit on the sub-MSS tail segment of every chunk waiting for
-    // an ACK; a one-way bulk transfer has nothing to coalesce it with.
-    client.setNoDelay(true);
-    const uint32_t txStartMs = millis();
-    size_t sent = 0;
-    while (sent < expected && client.connected()) {
-        // This loop runs on loopTask, whose 30 s task watchdog is armed: a
-        // slow or wedged client used to starve it past the budget and ABORT
-        // the whole device mid-transfer (hardware-observed). Feed it per
-        // chunk — the client write below is the only long pole.
-        esp_task_wdt_reset();
-        if (millis() - txStartMs > cfg::HTTP_TRANSFER_DEADLINE_MS) {
-            LOG_WARNING(TAG_HTTP, "Photo %u transfer deadline (%lu ms) — dropping wedged client",
-                        static_cast<unsigned int>(id),
-                        static_cast<unsigned long>(cfg::HTTP_TRANSFER_DEADLINE_MS));
-            break;
-        }
-        int read = 0;
-        {
+    // The filler writes STRAIGHT INTO the library's buffer, so the old shared
+    // 16 KB .bss chunk is gone along with the "one connection at a time" premise
+    // that made it race-free.
+    //
+    // The SD lock is still taken per chunk and never held across a socket write:
+    // network back-pressure stays off the card bus. What changed is the failure
+    // branch — returning 0 from a filler means END OF BODY, which under a known
+    // Content-Length hands the client a truncated JPEG with a correct length
+    // header. RESPONSE_TRY_AGAIN is the sentinel for "no data right now".
+    // By value, not a shared_ptr: a heap allocation plus refcount traffic to
+    // carry four bytes, and it pushed the closure past std::function's
+    // small-buffer size, forcing a second allocation per photo request.
+    const uint32_t startMs = millis();
+    AsyncWebServerResponse* response = request->beginResponse(
+        cfg::HTTP_CONTENT_TYPE_JPEG, expected,
+        [file, id, startMs](uint8_t* buffer, size_t maxLen, size_t /*index*/) -> size_t {
+            // The deadline no longer guards the loop-task watchdog — nothing in
+            // this path runs on loopTask any more. It bounds RESOURCES: a wedged
+            // client otherwise holds an open File handle and an lwIP PCB for as
+            // long as it likes.
+            if (millis() - startMs > cfg::HTTP_TRANSFER_DEADLINE_MS) {
+                LOG_WARNING(TAG_HTTP, "Photo %u transfer deadline — dropping wedged client",
+                            static_cast<unsigned int>(id));
+                return 0;
+            }
             storage::SdLock guard;
             if (!guard.held()) {
-                LOG_WARNING(TAG_HTTP, "Photo %u send aborted — SD bus busy",
-                            static_cast<unsigned int>(id));
-                break;
+                return RESPONSE_TRY_AGAIN;  // NOT 0 — see above
             }
-            read = file.read(s_txChunk.data(), s_txChunk.size());
-        }
-        if (read <= 0) {
-            break;
-        }
-        const size_t written = client.write(s_txChunk.data(), static_cast<size_t>(read));
-        if (written == 0) {
-            break;  // peer gone
-        }
-        sent += written;
-    }
-    {
+            const int read = file->read(buffer, maxLen);
+            return read > 0 ? static_cast<size_t>(read) : 0;
+        });
+    response->addHeader("ETag", etag.data());
+    response->addHeader("Cache-Control", "no-cache");
+    response->addHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_FULL);
+    // The File handle now outlives the handler, so it must be closed here as
+    // well as on the final chunk — a leak across a client abort is a genuinely
+    // new failure mode that the synchronous version could not have.
+    request->onDisconnect([file]() {
         storage::SdLock guard;
-        file.close();
+        if (*file) {
+            file->close();
+        }
+    });
+    request->send(response);
+}
+
+static void handleGetPhoto(AsyncWebServerRequest* request) {
+    noteActivity();
+    if (s_transferPowerHook != nullptr) {
+        s_transferPowerHook();
     }
-    // RSSI + heap on the outcome lines: a degraded transfer then shows on
-    // serial whether the RF sagged or the device is under memory pressure —
-    // without either, the slowness is the far side of the link.
-    if (sent != expected) {
-        LOG_WARNING(TAG_HTTP, "Photo %u short send (%zu/%zu, RSSI %d dBm, heap %u)",
-                    static_cast<unsigned int>(id), sent, expected, static_cast<int>(WiFi.RSSI()),
-                    static_cast<unsigned int>(ESP.getFreeHeap()));
-    } else {
-        const uint32_t elapsedMs = millis() - txStartMs;
-        LOG_INFO(TAG_HTTP, "Photo %u sent: %zu bytes in %lu ms = %lu kbit/s (RSSI %d dBm, heap %u)",
-                 static_cast<unsigned int>(id), sent, static_cast<unsigned long>(elapsedMs),
-                 static_cast<unsigned long>(elapsedMs > 0 ? (sent * 8UL) / elapsedMs : 0),
-                 static_cast<int>(WiFi.RSSI()), static_cast<unsigned int>(ESP.getFreeHeap()));
+    // Suffix parsing rather than a path template: pathArg() needs
+    // -D ASYNCWEBSERVER_REGEX, which drags std::regex onto an embedded target
+    // for a single numeric segment. photoStore::parseId already rejects the
+    // empty suffix, so `GET /photos` keeps answering 400 with no route of its own.
+    String raw = request->url();
+    const int slash = raw.lastIndexOf('/');
+    raw = (slash >= 0) ? raw.substring(slash + 1) : String();
+    uint32_t id = 0;
+    if (!photoStore::parseId(raw.c_str(), id)) {
+        sendError(request, 400, "invalid photo id");
+        return;
     }
+
+    // An unrecognised size is treated as `full`: an invalid enum is a client
+    // bug, and answering 400 would create an error that only exists because of
+    // this parameter.
+    String sizeArg;
+    if (request->hasParam(cfg::HTTP_ARG_PHOTO_SIZE)) {
+        sizeArg = request->getParam(cfg::HTTP_ARG_PHOTO_SIZE)->value();
+    }
+    const bool wantPreview = sizeArg == cfg::HTTP_PHOTO_SIZE_PREVIEW;
+    if (!wantPreview && sizeArg.length() > 0 && sizeArg != cfg::HTTP_PHOTO_SIZE_FULL) {
+        LOG_WARNING(TAG_HTTP, "Unknown size '%s' — serving full", sizeArg.c_str());
+    }
+
+    // TIER 0 — the app requests the preview shortly after the capture response,
+    // so the common case is hit-in-progress, and this wait is what buys the
+    // sub-second picture. It is up to 1.5 s of blocking, which MUST NOT happen on
+    // the AsyncTCP task, so the request is paused and resumed from loop()
+    // instead. Behaviour is otherwise identical, including the tiers running
+    // before the mount check so a cached preview survives USB MSC.
+    if (wantPreview && previewStore::isGenerating(id)) {
+        if (!s_pendingPreview.active.load()) {
+            s_pendingPreview.request = request->pause();
+            s_pendingPreview.id = id;
+            s_pendingPreview.deadlineMs = millis() + cfg::HTTP_PREVIEW_WAIT_TIMEOUT_MS;
+            s_pendingPreview.active.store(true);
+            return;
+        }
+        // Reachable only if the "at most one waiter per generation" invariant
+        // were violated; serve what is on hand rather than dropping the request.
+        LOG_WARNING(TAG_HTTP, "Preview %u wait slot busy — serving without the wait",
+                    static_cast<unsigned int>(id));
+    }
+    servePhoto(request, id, wantPreview);
 }
 
 // GET /perftest?bytes=N — CONTRACT-FREE diagnostic (deliberately not in
-// contracts/http/openapi.yaml; same rationale as the serial bench tokens in
-// src/main.cpp): streams a generated pattern straight from RAM, no SD
-// involved. Comparing it against GET /photos/<id> splits "the radio/TCP is
-// slow" from "the SD path is slow" in one bench session.
-void handleGetPerftest() {
+// contracts/http/openapi.yaml): streams a generated pattern straight from RAM,
+// no SD involved. Comparing it against GET /photos/<id> splits "the radio/TCP is
+// slow" from "the SD path is slow" in one bench session — which is exactly the
+// measurement needed to decide whether the smaller async chunk size costs
+// anything real.
+static void handleGetPerftest(AsyncWebServerRequest* request) {
     noteActivity();
     if (s_transferPowerHook != nullptr) {
         s_transferPowerHook();
@@ -454,59 +549,37 @@ void handleGetPerftest() {
     constexpr size_t kMaxBytes = 4 * 1024 * 1024;
     constexpr size_t kDefaultBytes = 256 * 1024;
     size_t total = kDefaultBytes;
-    if (pServer->hasArg("bytes")) {
-        const long requested = pServer->arg("bytes").toInt();
+    if (request->hasParam("bytes")) {
+        const long requested = request->getParam("bytes")->value().toInt();
         if (requested > 0) {
             total = static_cast<size_t>(requested);
         }
     }
     total = std::min(kMaxBytes, std::max(kMinBytes, total));
 
-    for (size_t i = 0; i < s_txChunk.size(); ++i) {
-        s_txChunk[i] = static_cast<uint8_t>(i);
-    }
-    pServer->setContentLength(total);
-    pServer->send(200, "application/octet-stream", "");
-
-    WiFiClient client = pServer->client();
-    client.setNoDelay(true);
-    const uint32_t txStartMs = millis();
-    size_t sent = 0;
-    while (sent < total && client.connected()) {
-        esp_task_wdt_reset();  // same loopTask-watchdog contract as handleGetPhoto
-        if (millis() - txStartMs > cfg::HTTP_TRANSFER_DEADLINE_MS) {
-            LOG_WARNING(TAG_HTTP, "perftest transfer deadline (%lu ms) — dropping wedged client",
-                        static_cast<unsigned long>(cfg::HTTP_TRANSFER_DEADLINE_MS));
-            break;
-        }
-        const size_t remaining = total - sent;
-        const size_t toWrite = std::min(remaining, s_txChunk.size());
-        const size_t written = client.write(s_txChunk.data(), toWrite);
-        if (written == 0) {
-            break;  // peer gone
-        }
-        sent += written;
-    }
-    const uint32_t elapsedMs = millis() - txStartMs;
-    LOG_INFO(TAG_HTTP, "perftest: %zu/%zu bytes in %lu ms = %lu kbit/s (RSSI %d dBm, heap %u)",
-             sent, total, static_cast<unsigned long>(elapsedMs),
-             static_cast<unsigned long>(elapsedMs > 0 ? (sent * 8UL) / elapsedMs : 0),
-             static_cast<int>(WiFi.RSSI()), static_cast<unsigned int>(ESP.getFreeHeap()));
+    request->send("application/octet-stream", total,
+                  [total](uint8_t* buffer, size_t maxLen, size_t index) -> size_t {
+                      if (index >= total) {
+                          return 0;
+                      }
+                      const size_t toWrite = std::min(total - index, maxLen);
+                      for (size_t i = 0; i < toWrite; ++i) {
+                          buffer[i] = static_cast<uint8_t>(index + i);
+                      }
+                      return toWrite;
+                  });
 }
 
-// POST /bluetooth — HTTP parity for the BLE SWITCH:ble opcode
-// (contracts/http/openapi.yaml `/bluetooth`, the BLE counterpart of the
-// `/wifi/*` routes). Bodiless ON PURPOSE: a POST without a Content-Type is a
-// CORS-simple request, so the browser UI (Expo web) sends it straight away
-// instead of preflighting with OPTIONS first — the old `/transport` JSON body
-// forced a preflight this server answered 404, and the web switch never
-// happened. Delegates every policy decision to the injected handler, which
-// owns the transport state machine; this function only maps the outcome onto
-// the pinned status codes.
-void handlePostBluetooth() {
+// POST /bluetooth — HTTP parity for the BLE SWITCH:ble opcode. Bodiless ON
+// PURPOSE: a POST without a Content-Type is a CORS-simple request, so the
+// browser UI (Expo web) sends it straight away instead of preflighting with
+// OPTIONS first — the old `/transport` JSON body forced a preflight this server
+// answered 404, and the web switch never happened. That property is client-side
+// and survives the move to async unchanged; do not add a body handler here.
+static void handlePostBluetooth(AsyncWebServerRequest* request) {
     noteActivity();
     if (s_transportSwitchHandler == nullptr) {
-        sendError(503, "transport switching unavailable");
+        sendError(request, 503, "transport switching unavailable");
         return;
     }
 
@@ -514,19 +587,19 @@ void handlePostBluetooth() {
     const httpServer::TransportSwitchOutcome outcome = s_transportSwitchHandler(kKind);
     switch (outcome) {
         case httpServer::TransportSwitchOutcome::UnknownKind:
-            sendError(400, "unknown transport");
+            sendError(request, 400, "unknown transport");
             return;
         case httpServer::TransportSwitchOutcome::SwitchInProgress:
-            sendError(409, "SWITCH_IN_PROGRESS");
+            sendError(request, 409, "SWITCH_IN_PROGRESS");
             return;
         case httpServer::TransportSwitchOutcome::CaptureInProgress:
-            sendError(409, "CAPTURE_IN_PROGRESS");
+            sendError(request, 409, "CAPTURE_IN_PROGRESS");
             return;
         case httpServer::TransportSwitchOutcome::UploadInProgress:
-            sendError(409, "UPLOAD_IN_PROGRESS");
+            sendError(request, 409, "UPLOAD_IN_PROGRESS");
             return;
         case httpServer::TransportSwitchOutcome::Failed:
-            sendError(503, "SWITCH_FAILED");
+            sendError(request, 503, "SWITCH_FAILED");
             return;
         case httpServer::TransportSwitchOutcome::Switching:
         case httpServer::TransportSwitchOutcome::AlreadyActive: {
@@ -536,63 +609,50 @@ void handlePostBluetooth() {
                 (outcome == httpServer::TransportSwitchOutcome::Switching) ? "switching" : "active";
             String response;
             serializeJson(out, response);
-            pServer->send(200, "application/json", response);
+            request->send(200, "application/json", response);
             return;
         }
     }
 }
 
-// POST /capture — HTTP parity for the BLE CAPTURE opcode, so a phone on the
-// Wi-Fi link (no BLE link, by construction) can still take a photo. Every
-// policy decision belongs to the injected handler; this only maps the outcome
-// onto status codes, exactly like handlePostBluetooth.
-void handlePostCapture() {
+// POST /capture — starts the attempt and PAUSES the request; tick() resolves it
+// from loop() once the Core-1 worker reports a result. Nothing waits on the
+// AsyncTCP task, so a capture no longer starves every other connection.
+static void handlePostCapture(AsyncWebServerRequest* request) {
     noteActivity();
-    if (s_captureHandler == nullptr) {
-        sendError(503, "capture unavailable");
+    if (s_captureHandler == nullptr || s_captureResultProbe == nullptr) {
+        sendError(request, 503, "capture unavailable");
         return;
     }
-    uint32_t id = 0;
-    switch (s_captureHandler(id)) {
-        case httpServer::CaptureOutcome::Ok: {
-            JsonDocument out;
-            out["id"] = id;
-            String response;
-            serializeJson(out, response);
-            pServer->send(200, "application/json", response);
-            return;
-        }
+    if (s_pendingCapture.active.load()) {
+        sendError(request, 409, "CAPTURE_IN_PROGRESS");
+        return;
+    }
+    switch (s_captureHandler()) {
         case httpServer::CaptureOutcome::InFlight:
-            sendError(409, "CAPTURE_IN_PROGRESS");
+            sendError(request, 409, "CAPTURE_IN_PROGRESS");
             return;
         case httpServer::CaptureOutcome::Failed:
-        default:
-            sendError(503, "CAPTURE_FAILED");
+            sendError(request, 503, "CAPTURE_FAILED");
             return;
+        case httpServer::CaptureOutcome::Ok:
+            break;
     }
+    s_pendingCapture.request = request->pause();
+    s_pendingCapture.deadlineMs = millis() + cfg::HTTP_CAPTURE_WAIT_TIMEOUT_MS;
+    s_pendingCapture.active.store(true);
 }
 
-// POST /sleep — HTTP parity for the BLE SLEEP opcode
-// (contracts/http/openapi.yaml `/sleep`). The endpoint has been in the contract
-// since the transport-parity work; this is the handler it never had.
-//
-// RESPOND FIRST, SLEEP LATER. The injected backend only records the request;
-// `loop()` runs the actual sequence on its next tick. Two reasons this ordering
-// is not optional: `esp_deep_sleep_start()` never returns, so anything after it
-// is dead code; and tearing the radios down from inside `handleClient()` would
-// free the stack that owns this very connection. The app needs the 200 to tell
-// "accepted" from "the device fell over", and the socket closing right after is
-// the expected teardown, not a fault.
 // Serialise the settings in force. Shared by GET and by a successful PUT: the
 // contract says a write echoes what is NOW in force, because the device may
 // clamp a value whose wire range is wider than the fitted sensor supports.
-void sendCameraSettings() {
+static void sendCameraSettings(AsyncWebServerRequest* request) {
     const camera::Settings s = camera::settings();
     const char* freq = cameraCodec::lightFrequency(s.lightFrequency);
     const char* low = cameraCodec::lowLight(s.lowLight);
     const char* orient = cameraCodec::orientation(s.orientation);
     if (freq == nullptr || low == nullptr || orient == nullptr) {
-        sendError(503, "CAMERA_UNAVAILABLE");
+        sendError(request, 503, "CAMERA_UNAVAILABLE");
         return;
     }
 
@@ -610,32 +670,23 @@ void sendCameraSettings() {
 
     String response;
     serializeJson(out, response);
-    pServer->send(200, "application/json", response);
+    request->send(200, "application/json", response);
 }
 
-// GET /camera — the settings now in force, plus read-only facts for display.
-void handleGetCamera() {
+static void handleGetCamera(AsyncWebServerRequest* request) {
     noteActivity();
-    sendCameraSettings();
+    sendCameraSettings(request);
 }
 
-// PUT /camera — apply a partial update.
-//
-// Reads the CURRENT settings and overlays only the fields present in the body,
-// which is what makes omitted fields "leave unchanged" without the client
-// having to read-modify-write. Validation is all-or-nothing: the overlay is
-// built on a copy, so a bad field in a multi-field body leaves the device
-// exactly as it was.
-void handlePutCamera() {
+// PUT /camera — apply a partial update. Reads the CURRENT settings and overlays
+// only the fields present in the body, which is what makes omitted fields "leave
+// unchanged" without the client read-modify-writing. Validation is
+// all-or-nothing: the overlay is built on a copy, so a bad field in a
+// multi-field body leaves the device exactly as it was.
+static void handlePutCamera(AsyncWebServerRequest* request, JsonVariant& body) {
     noteActivity();
-
-    JsonDocument body;
-    if (deserializeJson(body, pServer->arg("plain")) != DeserializationError::Ok) {
-        sendError(400, "INVALID_JSON");
-        return;
-    }
     if (!body.is<JsonObject>()) {
-        sendError(400, "INVALID_JSON");
+        sendError(request, 400, "INVALID_JSON");
         return;
     }
 
@@ -651,115 +702,334 @@ void handlePutCamera() {
         } else if (kv.value().is<const char*>()) {
             const char* v = kv.value().as<const char*>();
             if (v == nullptr || strlen(v) >= sizeof(token)) {
-                sendError(400, "INVALID_VALUE");
+                sendError(request, 400, "INVALID_VALUE");
                 return;
             }
             snprintf(token, sizeof(token), "%s", v);
         } else {
-            sendError(400, "INVALID_VALUE");
+            sendError(request, 400, "INVALID_VALUE");
             return;
         }
         if (!cameraCodec::applyKeyValue(next, key, token)) {
-            sendError(400, "INVALID_VALUE");
+            sendError(request, 400, "INVALID_VALUE");
             return;
         }
     }
 
     if (!camera::applySettings(next)) {
-        sendError(400, "INVALID_VALUE");
+        sendError(request, 400, "INVALID_VALUE");
         return;
     }
-    sendCameraSettings();
+    sendCameraSettings(request);
 }
 
-void handlePostSleep() {
+// POST /sleep. RESPOND FIRST, SLEEP LATER — and async makes that stronger, not
+// weaker: the response is queued before anything else runs. The injected backend
+// only records the request; loop() runs the sequence on its next tick.
+static void handlePostSleep(AsyncWebServerRequest* request) {
     noteActivity();
     if (s_sleepHandler == nullptr) {
-        sendError(500, "sleep unavailable");
+        sendError(request, 500, "sleep unavailable");
         return;
     }
     if (s_sleepHandler() == httpServer::SleepOutcome::Refused) {
-        sendError(500, "SLEEP_REFUSED");
+        sendError(request, 500, "SLEEP_REFUSED");
         return;
     }
-    pServer->send(200, "application/json", "{\"status\":\"sleeping\"}");
+    request->send(200, "application/json", "{\"status\":\"sleeping\"}");
 }
 
-void handleNotFound() {
+static void handleNotFound(AsyncWebServerRequest* request) {
     noteActivity();
-    // CORS preflight. enableCORS(true) only decorates responses with the
-    // Access-Control-Allow-* headers; it answers no OPTIONS by itself, and the
-    // strict method matching of WebServer would land every preflight here as a
-    // 404 — which a browser treats as "request forbidden". Answer 204 for any
-    // path so a future JSON body on a route the web app calls keeps working.
-    if (pServer->method() == HTTP_OPTIONS) {
-        pServer->sendHeader("Access-Control-Max-Age", "600");
-        pServer->send(204);
+    // Belt-and-braces beside AsyncCorsMiddleware. Kept because the history is
+    // specific: a preflight this server answered 404 made the web transport
+    // switch silently never fire, and a browser reads a 404 preflight as
+    // "request forbidden".
+    if (request->method() == HTTP_OPTIONS) {
+        AsyncWebServerResponse* response = request->beginResponse(204);
+        response->addHeader("Access-Control-Max-Age", "600");
+        request->send(response);
         return;
     }
-    pServer->send(404, "application/json", "{\"error\":\"not found\"}");
+    sendError(request, 404, "not found");
+}
+
+// --- SSE --------------------------------------------------------------------
+
+// Strips the trailing '\n' the drain appends. SSE framing is
+// `data: <payload>\n\n`, so a payload ending in a newline produces a spurious
+// blank line — and contracts/http/openapi.yaml already defines LogStreamEvent as
+// the BLE payload "minus the BLE trailing \n". Stripping here rather than in the
+// drain is what keeps that a BLE contract while making the HTTP one literally
+// true.
+//
+// MUST NEVER CALL LOG_*: a failure logged through logger::log would re-enter the
+// ring this line just came off.
+static bool anyLogClients() {
+    for (void* slot : s_logClients) {
+        if (slot != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool httpServer::sseLogLine(char* line, size_t len) {
+    if (!serverRunning || !anyLogClients()) {
+        return false;
+    }
+    size_t effective = len;
+    while (effective > 0 && line[effective - 1] == '\n') {
+        --effective;
+    }
+    if (effective == 0) {
+        return true;  // nothing to send, but not a drop
+    }
+    // In place: the drain hands us its own mutable line buffer and the trailing
+    // newline is the only byte we do not want, so overwriting it with the
+    // terminator avoids a memset and a memcpy per line on the log firehose.
+    line[effective] = '\0';
+    return s_events.send(line, "log_stream");
+}
+
+static void onEventClientConnect(AsyncEventSourceClient* client) {
+    const bool wantsLogs = s_pendingWantsLogs;
+    s_pendingWantsLogs = false;
+
+    // >=, not >: the library invokes this callback before adding the client to
+    // its list (AsyncEventSource::_addClient), so `count()` is the number of
+    // clients ALREADY attached, not including this one.
+    if (s_events.count() >= kMaxEventClients) {
+        LOG_WARNING(TAG_HTTP, "SSE client limit (%zu) reached — closing", kMaxEventClients);
+        client->close();
+        return;
+    }
+
+    // THE SNAPSHOT IS NOT OPTIONAL. CONNECTED:, WIFI_READY: and TRANSPORT:wifi_*
+    // are all emitted by the Wi-Fi bring-up BEFORE this server starts, so no SSE
+    // listener can ever observe them. Without this, a listener has no idea which
+    // transport it is on. It is the analogue of the BLE LINK_READY that the CCCD
+    // subscribe callback produces for free.
+    std::array<char, 256> snapshot{};
+    const size_t len = eventBus::renderSnapshot(snapshot.data(), snapshot.size(),
+                                                currentTransportKind());
+    if (len > 0) {
+        client->send(snapshot.data(), "status");
+    }
+
+    if (wantsLogs) {
+        const bool wasIdle = !anyLogClients();
+        for (auto& slot : s_logClients) {
+            if (slot == nullptr) {
+                slot = client;
+                break;
+            }
+        }
+        if (wasIdle && s_logStreamControl != nullptr) {
+            // First log listener claims the shared ring. The analogue of the BLE
+            // Log Control START opcode, which has no HTTP parity by contract.
+            s_logStreamControl(true);
+        }
+    }
+    LOG_INFO(TAG_HTTP, "SSE client attached (logs=%d, clients=%u)", wantsLogs ? 1 : 0,
+             static_cast<unsigned int>(s_events.count()));
+}
+
+static void onEventClientDisconnect(AsyncEventSourceClient* client) {
+    for (auto& slot : s_logClients) {
+        if (slot == client) {
+            slot = nullptr;
+        }
+    }
+    // Released as soon as the last client that ASKED for logs is gone, whether
+    // or not other listeners remain — which is the common case, since the app
+    // keeps a status-only listener mounted.
+    if (!anyLogClients() && s_logStreamControl != nullptr) {
+        s_logStreamControl(false);
+    }
 }
 
 namespace httpServer {
 
+void sendStatusEvent(const char* json, size_t len) {
+    if (!serverRunning || json == nullptr || len == 0 || s_events.count() == 0) {
+        return;
+    }
+    (void)s_events.send(json, "status");
+}
+
 void start() {
-    if (pServer) {
+    if (serverRunning) {
         LOG_WARNING(TAG_HTTP, "HTTP server already running");
         return;
     }
 
-    pServer = new WebServer(80);
-    // Browser UI (Expo web) fetches http://<device-ip>/health after WIFI_READY.
-    // Without CORS the response is opaque and fetchHealth returns false → the
-    // app auto-rescans while the device is already associated (solid green).
-    // This only adds the Access-Control-Allow-* headers; the preflight answer
-    // itself lives in handleNotFound (OPTIONS → 204).
-    pServer->enableCORS(true);
-    // WebServer discards request headers it was not told to keep; the photo
-    // conditional-GET path (If-None-Match → 304) needs this one.
-    static const char* kCollectedHeaders[] = {"If-None-Match"};
-    pServer->collectHeaders(kCollectedHeaders, 1);
+    if (!s_routesRegistered) {
+        // CORS. The middleware replaces the sync server's enableCORS(true).
+        static AsyncCorsMiddleware cors;
+        cors.setOrigin("*");
+        cors.setMethods("GET, POST, PUT, OPTIONS");
+        cors.setHeaders("Content-Type, If-None-Match");
+        cors.setMaxAge(600);
+        s_server.addMiddleware(&cors);
+        // FIXES A PRE-EXISTING BUG, not one this feature introduced. A browser
+        // cannot read a non-simple response header cross-origin without this, so
+        // on Expo web X-Photo-Size has been INVISIBLE and the app's preview
+        // substitution test ("is this header `preview`?") has always read `full`.
+        DefaultHeaders::Instance().addHeader("Access-Control-Expose-Headers",
+                                             "X-Photo-Size, ETag");
 
-    pServer->on("/health", HTTP_GET, handleHealth);
-    pServer->on("/status", HTTP_GET, handleStatus);
-    pServer->on("/upload", HTTP_POST, []() {}, handleUpload);
-    pServer->on("/bluetooth", HTTP_POST, handlePostBluetooth);
-    pServer->on("/capture", HTTP_POST, handlePostCapture);
-    pServer->on("/camera", HTTP_GET, handleGetCamera);
-    pServer->on("/camera", HTTP_PUT, handlePutCamera);
-    pServer->on("/sleep", HTTP_POST, handlePostSleep);
-    pServer->on(UriBraces("/photos/{}"), HTTP_GET, handleGetPhoto);
-    // Contract-free RAM-source throughput diagnostic — see handleGetPerftest.
-    pServer->on("/perftest", HTTP_GET, handleGetPerftest);
-    // "/photos/" needs no route of its own — UriBraces("/photos/{}") already
-    // matches it with an empty arg, which parseId rejects.
-    pServer->on("/photos", HTTP_GET, handleGetPhotoNoId);
-    pServer->onNotFound(handleNotFound);
+        s_server.on("/health", HTTP_GET, handleHealth);
+        s_server.on("/status", HTTP_GET, handleStatus);
+        s_server.on(
+            "/upload", HTTP_POST, [](AsyncWebServerRequest* request) { (void)request; },
+            handleUploadChunk, handleUploadBody);
+        s_server.on("/bluetooth", HTTP_POST, handlePostBluetooth);
+        s_server.on("/capture", HTTP_POST, handlePostCapture);
+        s_server.on("/camera", HTTP_GET, handleGetCamera);
+        static AsyncCallbackJsonWebHandler cameraPut("/camera", handlePutCamera);
+        cameraPut.setMethod(HTTP_PUT);
+        cameraPut.setMaxContentLength(512);
+        s_server.addHandler(&cameraPut);
+        s_server.on("/sleep", HTTP_POST, handlePostSleep);
+        s_server.on(AsyncURIMatcher::prefix("/photos"), HTTP_GET, handleGetPhoto);
+        s_server.on("/perftest", HTTP_GET, handleGetPerftest);
 
-    pServer->begin();
+        // The filter records the ?logs= opt-in for the onConnect below, which
+        // has no access to the request. Safe despite appearing racy: AsyncTCP
+        // dispatches on a single task, so the filter and the client construction
+        // it precedes run back to back with no other request interleaved.
+        s_events.setFilter([](AsyncWebServerRequest* request) {
+            s_pendingWantsLogs =
+                request->hasParam("logs") && request->getParam("logs")->value() == "1";
+            return true;
+        });
+        s_events.onConnect(onEventClientConnect);
+        s_events.onDisconnect(onEventClientDisconnect);
+        s_server.addHandler(&s_events);
+
+        s_server.onNotFound(handleNotFound);
+        s_routesRegistered = true;
+    }
+
+    s_server.begin();
     serverRunning = true;
+    s_lastHeartbeatMs = millis();
+    eventBus::setSseSink(sendStatusEvent);
+    eventBus::setStorageFreeProvider(storage::sdFreeBytesCached);
     LOG_INFO(TAG_HTTP, "HTTP server started on port 80");
 }
 
-void stop() {
-    if (pServer) {
-        pServer->stop();
-        delete pServer;
-        pServer = nullptr;
-        serverRunning = false;
-        // An upload torn down with the server never reaches END/ABORTED, so
-        // clear the flag here too — otherwise isUploading() latches true
-        // across a restart and every later SWITCH is rejected as busy.
-        s_uploadInFlight = false;
-        LOG_INFO(TAG_HTTP, "HTTP server stopped");
+// Resolve a paused request with an error and clear the slot. Called from stop()
+// so a pause cannot outlive the server it was taken on.
+static void resolvePaused(PendingRequest& slot, int code, const char* error) {
+    if (!slot.active.exchange(false)) {
+        return;
     }
+    if (auto request = slot.request.lock()) {
+        sendError(request.get(), code, error);
+    }
+    slot.request.reset();
+}
+
+void stop() {
+    if (!serverRunning) {
+        return;
+    }
+    // A pause must never outlive the server. stop() runs mid-switch, from the
+    // Wi-Fi surface teardown, from the BLE-central-gone path and pre-sleep.
+    resolvePaused(s_pendingCapture, 503, "server stopping");
+    resolvePaused(s_pendingPreview, 503, "server stopping");
+    // Close the SSE sockets explicitly. This matters most on the switch path,
+    // one line before the radio is dropped: a half-open stream leaves the app
+    // hanging instead of reconnecting.
+    s_logClients.fill(nullptr);
+    if (s_logStreamControl != nullptr) {
+        s_logStreamControl(false);
+    }
+    s_events.close();
+    eventBus::setSseSink(nullptr);
+    s_server.end();
+    serverRunning = false;
+    // An upload torn down with the server never reaches its final chunk, so
+    // clear the flag here too — otherwise isUploading() latches true across a
+    // restart and every later SWITCH is rejected as busy.
+    s_uploadInFlight.store(false);
+    LOG_INFO(TAG_HTTP, "HTTP server stopped");
 }
 
 bool isRunning() { return serverRunning; }
 
-void handleClient() {
-    if (pServer && serverRunning) {
-        pServer->handleClient();
+void tick() {
+    if (!serverRunning) {
+        // A request paused on the AsyncTCP task can be armed just after stop()
+        // resolved the slots. Clearing it here rather than only in stop() is
+        // what keeps a stale slot from latching 409 CAPTURE_IN_PROGRESS on every
+        // later request for the rest of the boot.
+        s_pendingCapture.active.store(false);
+        s_pendingCapture.request.reset();
+        s_pendingPreview.active.store(false);
+        s_pendingPreview.request.reset();
+        return;
+    }
+
+    // Sampling the SD free space belongs on this task, not in a handler — see
+    // handleStatus. Below the early-out on purpose: with the server down there
+    // is no /status handler and no listener to read it, so taking the card lock
+    // and walking the FAT would contend with the capture path for nothing.
+    storage::refreshSdFreeBytes();
+
+    if (s_pendingCapture.active.load()) {
+        bool ok = false;
+        uint32_t id = 0;
+        const bool finished =
+            (s_captureResultProbe != nullptr) && s_captureResultProbe(ok, id);
+        const bool expired = static_cast<int32_t>(millis() - s_pendingCapture.deadlineMs) >= 0;
+        if (finished || expired) {
+            s_pendingCapture.active.store(false);
+            if (auto request = s_pendingCapture.request.lock()) {
+                if (finished && ok) {
+                    JsonDocument out;
+                    out["id"] = id;
+                    String response;
+                    serializeJson(out, response);
+                    request->send(200, "application/json", response);
+                } else {
+                    // Same semantics as the old inline wait's timeout, minus the
+                    // loopTask stall: a truthful 503 beats a stalled surface, and
+                    // a blind retry gets an honest 409 from the in-flight gate.
+                    sendError(request.get(), 503, "CAPTURE_FAILED");
+                }
+            }
+            s_pendingCapture.request.reset();
+        }
+    }
+
+    if (s_pendingPreview.active.load()) {
+        const bool ready = !previewStore::isGenerating(s_pendingPreview.id);
+        const bool expired = static_cast<int32_t>(millis() - s_pendingPreview.deadlineMs) >= 0;
+        if (ready || expired) {
+            const uint32_t id = s_pendingPreview.id;
+            s_pendingPreview.active.store(false);
+            if (auto request = s_pendingPreview.request.lock()) {
+                servePhoto(request.get(), id, /*wantPreview=*/true);
+            }
+            s_pendingPreview.request.reset();
+        }
+    }
+
+    // Heartbeat. Lets a listener tell a quiet device from a dead link, keeps TCP
+    // intermediaries from timing the stream out, and is the one place besides the
+    // connect snapshot that carries storage_free.
+    if (s_events.count() > 0 &&
+        static_cast<uint32_t>(millis() - s_lastHeartbeatMs) >= cfg::HTTP_SSE_HEARTBEAT_MS) {
+        s_lastHeartbeatMs = millis();
+        std::array<char, 256> beat{};
+        const size_t len =
+            eventBus::renderSnapshot(beat.data(), beat.size(), currentTransportKind());
+        if (len > 0) {
+            (void)s_events.send(beat.data(), "status");
+        }
     }
 }
 
@@ -777,12 +1047,12 @@ void setTransportSwitchHandler(TransportSwitchHandler handler) {
 
 void setCaptureHandler(CaptureHandler handler) { s_captureHandler = handler; }
 
+void setCaptureResultProbe(CaptureResultProbe probe) { s_captureResultProbe = probe; }
+
 void setSleepHandler(SleepHandler handler) { s_sleepHandler = handler; }
 
-bool isUploading() {
-    // Set on UPLOAD_FILE_START, cleared on UPLOAD_FILE_END / UPLOAD_FILE_ABORTED
-    // and on stop() — see handleUpload.
-    return s_uploadInFlight;
-}
+void setLogStreamControl(LogStreamControl control) { s_logStreamControl = control; }
+
+bool isUploading() { return s_uploadInFlight.load(); }
 
 }  // namespace httpServer

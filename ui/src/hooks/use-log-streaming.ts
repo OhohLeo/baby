@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Subscription } from 'react-native-ble-plx';
 import { Device } from '@/types/device';
 import * as ble from '@/services/ble';
+import { clientFor } from '@/services/baby-control-client';
+import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 import { BLE_MTU_MIN_STREAMING } from '@/constants/ble';
 import { useLogsStore } from '@/stores/logs-store';
 
@@ -50,7 +52,7 @@ export function useLogStreaming(device: Device): UseLogStreaming {
   const markCapped = useLogsStore.setState;
 
   const pendingRef = useRef<string[]>([]);
-  const subRef = useRef<Subscription | null>(null);
+  const subRef = useRef<{ remove: () => void } | null>(null);
   const flushTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Generation counter that invalidates any `start()` still awaiting its START
   // write. Without it, a `stop()` or teardown landing inside that await window
@@ -61,6 +63,23 @@ export function useLogStreaming(device: Device): UseLogStreaming {
 
   const deviceId = device.id;
   const paired = device.paired;
+  const onWifi = isWifiMode(connectionModeOf(device));
+
+  // Shared by both transport arms. Backpressure lives here rather than in each
+  // arm: it is about render cost, not about how the line arrived.
+  const pushLine = useCallback(
+    (line: string) => {
+      const pending = pendingRef.current;
+      pending.push(line);
+      if (pending.length > PENDING_HIGH_WATER) {
+        // Dropped before the store ever sees them, so the store's own eviction
+        // latch cannot notice — say so here instead.
+        pendingRef.current = pending.slice(Math.floor(pending.length / 2));
+        markCapped({ capped: true });
+      }
+    },
+    [markCapped],
+  );
 
   const flushNow = useCallback(() => {
     const pending = pendingRef.current;
@@ -90,6 +109,28 @@ export function useLogStreaming(device: Device): UseLogStreaming {
       return;
     }
     setError(null);
+
+    // Wi-Fi arm. Nothing to negotiate: the SSE log feed is opted into with a
+    // query parameter at connect, so there is no START opcode, no MTU floor and
+    // therefore no LOG_REFUSED_MTU to watch for (contracts/http/openapi.yaml
+    // states there is no HTTP parity for Log Control). Batching and backpressure
+    // below are shared — they are about render cost, not transport.
+    if (onWifi) {
+      if (device.ip == null) {
+        // No address means the stream can never open, and the client's SSE arm
+        // returns silently in that case — so claiming "streaming" here would
+        // show a live feed that can never receive a line.
+        setError('device has no address yet');
+        return;
+      }
+      startTokenRef.current += 1;
+      const off = clientFor({ id: deviceId, ip: device.ip, onWifi }).on('log_stream', pushLine);
+      subRef.current = { remove: off };
+      flushTimerRef.current = setInterval(flushNow, FLUSH_INTERVAL_MS);
+      setStreaming(true);
+      setStreamingDevice(deviceId);
+      return;
+    }
     // Claim this attempt. A concurrent start(), a stop(), or any teardown bumps
     // the counter and strands whichever attempt is older.
     startTokenRef.current += 1;
@@ -121,16 +162,7 @@ export function useLogStreaming(device: Device): UseLogStreaming {
         }
         return;
       }
-      subRef.current = ble.subscribeLogStream(deviceId, (line) => {
-        const pending = pendingRef.current;
-        pending.push(line);
-        if (pending.length > PENDING_HIGH_WATER) {
-          // Dropped before the store ever sees them, so the store's own
-          // eviction latch cannot notice — say so here instead.
-          pendingRef.current = pending.slice(Math.floor(pending.length / 2));
-          markCapped({ capped: true });
-        }
-      });
+      subRef.current = ble.subscribeLogStream(deviceId, pushLine);
       flushTimerRef.current = setInterval(flushNow, FLUSH_INTERVAL_MS);
       setStreaming(true);
       // What puts the log entry in the nav rail.
@@ -144,14 +176,17 @@ export function useLogStreaming(device: Device): UseLogStreaming {
       setStreaming(false);
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [deviceId, flushNow, markCapped, setStreamingDevice, teardown]);
+  }, [device, deviceId, onWifi, flushNow, pushLine, setStreamingDevice, teardown]);
 
   const stop = useCallback(async () => {
     setStreaming(false);
     setStreamingDevice(null);
     const wasStreaming = subRef.current !== null;
     teardown();
-    if (!wasStreaming) {
+    if (!wasStreaming || onWifi) {
+      // Over Wi-Fi the unsubscribe IS the stop: dropping the last `log_stream`
+      // listener closes the stream, and the device releases the shared log ring
+      // when its last listener goes away. There is no opcode to send.
       return;
     }
     try {
@@ -161,26 +196,29 @@ export function useLogStreaming(device: Device): UseLogStreaming {
     }
     // Stop only halts new data; the collected lines stay until disconnect, so
     // what was captured is still readable (and exportable) afterwards.
-  }, [deviceId, setStreamingDevice, teardown]);
+  }, [deviceId, onWifi, setStreamingDevice, teardown]);
 
   // Shared exit path for device-id swap, unmount, and unpair: unsubscribe,
   // best-effort STOP, then clear render state (ui_spec §3 #6).
   const resetSession = useCallback(() => {
     const wasStreaming = subRef.current !== null;
     teardown();
-    if (wasStreaming) {
+    // Best-effort STOP only makes sense on a Bluetooth link; over Wi-Fi the
+    // unsubscribe in teardown() is the stop, and writing an opcode to a device
+    // that has no BLE stack up would just log a failure.
+    if (wasStreaming && !onWifi) {
       ble.stopLogStreaming(deviceId).catch(() => {});
     }
     setStreaming(false);
     setStreamingDevice(null);
     clearLines();
     setError(null);
-  }, [clearLines, deviceId, setStreamingDevice, teardown]);
+  }, [clearLines, deviceId, onWifi, setStreamingDevice, teardown]);
 
   // Settle the CURRENT device before `deviceId` changes, and on unmount. The
   // cleanup closes over the `deviceId` of the render that installed it, so the
   // STOP opcode always reaches the device the subscription belonged to.
-  useEffect(() => () => resetSession(), [deviceId, resetSession]);
+  useEffect(() => () => resetSession(), [deviceId, onWifi, resetSession]);
 
   // Teardown on unpair (ui_spec §3 #6) for callers that keep the section mounted
   // across the transition. Skipped on the first render of an already-unpaired
