@@ -1,8 +1,9 @@
 ---
-id: feat-$(python3 -c "import uuid; print(uuid.uuid4())")
-title: 
+id: <YYYY-MM-DD-HHmm>-<8hex>-<slug>   # equals the branch name minus `features/`
+title: <one line naming the feature>
 status: under_review   # under_review | objection_raised | agreed | validated | blocked
-created: $(date +%Y-%m-%d)
+created: <YYYY-MM-DD>
+# mode: light          # uncomment for work that does not touch contracts/ (no specs, no negotiation)
 ---
 
 # Feature:

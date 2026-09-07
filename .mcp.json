@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "maestro": {
+      "command": "maestro",
+      "args": ["mcp"]
+    },
+    "ble": {
+      "command": "ble_mcp",
+      "env": {
+        "BLE_MCP_ALLOW_WRITES": "true",
+        "BLE_MCP_PLUGINS": "all"
+      }
+    }
+  }
+}

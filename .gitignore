@@ -33,7 +33,7 @@ ui/modules/wifi-lock
 # --- Python ---
 __pycache__/
 
-# --- BLE MCP server (opencode MCP) ---
+# --- BLE MCP server (see .mcp.json) ---
 .ble_mcp/
 
 # --- OS / editor cruft ---
@@ -45,3 +45,7 @@ __pycache__/
 # are intentionally tracked per feature branch — do not ignore them.
 # (**/*.log above would otherwise swallow them.)
 !features/**/negotiation.log
+
+# --- Claude Code per-feature worktrees (see worktree.sh) ---
+.claude/worktrees/
+docker-compose.override.yml

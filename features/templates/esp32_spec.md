@@ -1,4 +1,6 @@
 ---
+id: <YYYY-MM-DD-HHmm>-<8hex>-<slug>   # equals the branch name minus `features/`
+title: <same title as feature.md>
 spec: esp32
 status: under_review   # under_review | objection_raised | agreed
 objection_count: 0
@@ -10,26 +12,28 @@ objection_count: 0
 <Is the proposed contract feasible on ESP32-S3? Summarise key risks, or "No objections.">
 
 ## 2. Active Objections
-> One block per objection, format below. While any are open: set `status: objection_raised`
-> in the frontmatter and keep `objection_count` equal to the number of open blocks here.
+> One block per objection, format below. The frontmatter is the only place the state is written:
+> while any block is open, `status: objection_raised` and `objection_count` = the number of open
+> blocks. Never restate the status inside this file.
 
 <!-- template — copy per objection:
 - Field: `telemetry.frequency`
   Issue: 1000 Hz exceeds safe sampling + RAM budget (≤512 KB per feature).
   Proposal: cap at 100 Hz.
   Location: feature.md §2 Shared Contract
-  Status: open
 -->
 
 ## 3. Resolved Objections
-<!-- move a block here (Status: resolved) once feature.md addresses it -->
+<!-- move a block here once feature.md addresses it -->
 
-<!-- When no open objections remain: set frontmatter status: agreed, objection_count: 0 -->
+<!-- When no open objections remain: set frontmatter status: agreed, objection_count: 0.
+     `./features.sh check` verifies this against feature.md. -->
 
 ## 4. Implementation Plan
-> Filled by `@esp32` once §2 objections are resolved, before setting `status: agreed`.
+> Filled by the `esp32` agent once §2 objections are resolved, before setting `status: agreed`.
 > Describe the device-side work concretely so it can be executed without re-deriving it.
-> Respect the constraints: ≤512 KB RAM per feature, no >100 mA continuous draw, ESP32-WROOM-32.
+> Respect the hardware constraints in `esp32-s3/AGENTS.md` (ESP32-S3: heap/flash budget,
+> GPIO conflicts, power draw, Wi-Fi/BLE coexistence).
 >
 > **This section contains ALL technical details** that were excluded from `feature.md`:
 > - Pin assignments and RTC GPIO bank validation
@@ -41,11 +45,11 @@ objection_count: 0
 > - Concrete implementation steps
 
 - Files / modules: <which source files in `esp32-s3/` get created or changed>
-- GATT / HTTP surface: <callbacks/handlers to add, with exact UUIDs / endpoints from `/contracts`>
-- Data & memory: <buffers, types, RAM footprint vs the 512 KB budget>
+- GATT / HTTP surface: <callbacks/handlers to add, with exact UUIDs / endpoints from `contracts/`>
+- Data & memory: <buffers, types, heap/PSRAM footprint>
 - Pin configuration: <GPIO assignments, pull-up/pull-down, RTC capabilities>
 - Execution flow: <step-by-step sequence with API calls>
-- Tests: <Unity host tests under `esp32-s3/tests/unit/` to add>. After implementation, run `./test.sh all` to validate.
+- Tests: <Unity host tests under `esp32-s3/tests/unit/` to add>. Run `./test.sh unit`, then `./test.sh all` before handing back.
 
 <!-- example:
 - Files: esp32-s3/src/device_info.cpp (new), esp32-s3/src/ble_gatt.cpp (wire up service)
@@ -55,7 +59,7 @@ objection_count: 0
 -->
 
 ## 5. Commit Plan
-> Ordered list of the commits `implement-feature` should produce, each a Conventional Commit
+> Ordered list of the commits `/feature implement` should produce, each a Conventional Commit
 > subject (≤50 chars) plus one sentence on what it contains. Keep commits atomic.
 > After all commits, run `./test.sh all` and document results in `negotiation.log`.
 

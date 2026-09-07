@@ -90,13 +90,13 @@ When reviewing `feature.md`, if you find technical details that belong in `esp32
      - Wokwi automation steps (button presses, sensor changes, delays)
      - Serial log assertions (patterns to match)
    - After implementation, run `./test.sh e2e` to validate all scenarios.
-   - Document E2E test results in `negotiation.log` as `e2e_tested:` lines.
+   - Document E2E test results in `negotiation.log` as `tested:` lines.
 8. **Objections**:
-   - If violations exist:
-     - Increment `Objection Count` in `esp32_spec.md`.
-     - Append objections to `## 2. Active Objections`.
-     - Set `Status: objection_raised`.
-   - If no violations, set `Status: agreed`.
+   - If violations exist: append one block per objection to `## 2. Active Objections`, then in the
+     **frontmatter** — the only place the state is written — set `status: objection_raised` and
+     `objection_count` to the number of open blocks.
+   - If no violations, set `status: agreed` with `objection_count: 0`, then run
+     `./features.sh check` — it refuses `validated` on `feature.md` until both specs agree.
 
 ## Inspiration: ESP32 Project Examples
 Explore these examples to inspire feature proposals and understand hardware constraints:

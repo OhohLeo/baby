@@ -61,3 +61,12 @@ periodically to catch unused exports and dependencies too.
 ## One command
 
 `yarn run check` = `format:check` + `lint` + `typecheck` + `dup` + `knip:files`.
+
+## Typed routes
+
+`expo-router` generates the route union into `ui/.expo/types/router.d.ts`, which is gitignored and
+written by the dev server. Add a screen under `src/app/` without running `expo start` since, and
+`typecheck` reports a phantom error — `router.replace('/library')` "not assignable" while the file
+plainly exists. The code is fine; the cache is stale. Regenerate it by starting the dev server once
+(`yarn start`, then stop it). CI never sees this: `.expo` is excluded from the Docker context, so
+the union is absent there and the type falls back to permissive.

@@ -3,6 +3,7 @@
 # Each block fires only when its own files are staged, so unrelated commits stay fast:
 #   - contracts/  → HTTP/OpenAPI (Spectral) + BLE GATT (ajv/JSON Schema) linters.
 #   - ui/         → Prettier, ESLint, tsc, jscpd (duplication) and knip (unused files) via `yarn run check`.
+#   - features/   → the blackboard state machine, on a features/ branch only (see AGENTS.md).
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -30,4 +31,17 @@ if grep -q '^ui/' <<<"$staged"; then
     exit 1
   fi
   echo "✓ UI checks passed."
+fi
+
+# --- features -------------------------------------------------------------
+branch="$(git rev-parse --abbrev-ref HEAD)"
+if [[ "$branch" == features/* ]]; then
+  echo "▶ features branch — checking the blackboard state…"
+
+  if ! ( cd "$repo_root" && ./features.sh check ); then
+    echo "✗ Feature state check failed — commit aborted." >&2
+    echo "  Fix the frontmatter or the branch name (see AGENTS.md), then commit again." >&2
+    exit 1
+  fi
+  echo "✓ Feature state consistent."
 fi

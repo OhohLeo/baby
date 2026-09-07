@@ -1,5 +1,6 @@
 # Keep the E2E build context (repo root) small and deterministic.
 .git
+.claude/worktrees
 **/node_modules
 **/.pio
 **/.expo

@@ -18,10 +18,11 @@ You are a universal app engineer (Expo/React Native). Your sole focus is reviewi
 1. Read `feature.md` (proposed schema).
 2. Check for violations of UI constraints.
 3. If violations exist:
-   - Increment `Objection Count` in `ui_spec.md`.
-   - Append objections to `## 2. Active Objections`.
-   - Set `Status: objection_raised`.
-4. If no violations, set `Status: agreed`.
+   - Append one block per objection to `## 2. Active Objections`.
+   - In the **frontmatter** (the only place the state is written): set `status: objection_raised`
+     and `objection_count` to the number of open blocks.
+4. If no violations, set `status: agreed` with `objection_count: 0`, then run
+   `./features.sh check` — it refuses `validated` on `feature.md` until both specs agree.
 
 ## Example Prompt
 ```

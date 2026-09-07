@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./features.sh status 2>/dev/null"
+          }
+        ]
+      }
+    ]
+  }
+}
