@@ -1083,7 +1083,14 @@ void tick() {
                 std::array<uint32_t, cfg::PHOTO_INDEX_PAGE_MAX> ids{};
                 std::array<uint32_t, cfg::PHOTO_INDEX_PAGE_MAX> sizes{};
                 size_t count = 0;
-                if (!photoStore::listIds(ids.data(), sizes.data(), ids.size(), count)) {
+                // The bounds go INTO the walk, not around it: filtering the
+                // result here would take the newest page and then throw it
+                // away, so a client paging backwards could never see past the
+                // newest PHOTO_INDEX_PAGE_MAX photos. `limit` is already
+                // clamped to the buffer by handleGetPhotoIndex; min() keeps
+                // that true if the clamp ever changes.
+                const size_t max = std::min(static_cast<size_t>(limit), ids.size());
+                if (!photoStore::listIds(after, before, ids.data(), sizes.data(), max, count)) {
                     sendError(request.get(), 503, "storage unavailable");
                 } else {
                     JsonDocument out;
@@ -1093,19 +1100,10 @@ void tick() {
                     // exactly like a counter restart. They mean opposite things.
                     out["latest"] = photoStore::latestId();
                     JsonArray photos = out["photos"].to<JsonArray>();
-                    uint32_t emitted = 0;
-                    for (size_t i = 0; i < count && emitted < limit; ++i) {
-                        const uint32_t id = ids[i];
-                        if (after != 0 && id <= after) {
-                            continue;
-                        }
-                        if (before != 0 && id >= before) {
-                            continue;
-                        }
+                    for (size_t i = 0; i < count; ++i) {
                         JsonObject entry = photos.add<JsonObject>();
-                        entry["id"] = id;
+                        entry["id"] = ids[i];
                         entry["bytes"] = sizes[i];
-                        ++emitted;
                     }
                     String body;
                     serializeJson(out, body);

@@ -19,11 +19,8 @@ static uint32_t s_nextId = 0;
 static bool s_loaded = false;
 static bool s_reconciled = false;
 
-// `photo_<6 digits>.jpg` → the id, or false if this entry is not a photo.
-//
-// Shared by the reconcile scan, the listing and the release so the three cannot
-// disagree about what counts as a photo — a mismatch there would either hide
-// files from the index or delete something that is not ours.
+}  // namespace
+
 bool idFromEntryName(const char* name, uint32_t& outId) {
     // SD_MMC may return a full path or a basename depending on board.
     const char* base = strrchr(name, '/');
@@ -37,6 +34,8 @@ bool idFromEntryName(const char* name, uint32_t& outId) {
     memcpy(digits, base + 6, 6);
     return parseId(digits, outId);
 }
+
+namespace {
 
 void ensureLoaded() {
     if (s_loaded) {
@@ -183,7 +182,8 @@ uint32_t latestId() {
     return (s_nextId > 0) ? (s_nextId - 1u) : 0u;
 }
 
-bool listIds(uint32_t* outIds, uint32_t* outSizes, size_t max, size_t& outCount) {
+bool listIds(uint32_t after, uint32_t before, uint32_t* outIds, uint32_t* outSizes, size_t max,
+             size_t& outCount) {
     outCount = 0;
     if (outIds == nullptr || outSizes == nullptr || max == 0) {
         return true;
@@ -210,7 +210,11 @@ bool listIds(uint32_t* outIds, uint32_t* outSizes, size_t max, size_t& outCount)
             break;
         }
         uint32_t id = 0;
-        if (idFromEntryName(entry.name(), id)) {
+        // The bounds are applied HERE, inside the walk, so the `max` newest
+        // entries are chosen from what the client asked for rather than from
+        // the whole card and then discarded — see the header.
+        if (idFromEntryName(entry.name(), id) && (after == 0 || id > after) &&
+            (before == 0 || id < before)) {
             const uint32_t size = static_cast<uint32_t>(entry.size());
             // Insertion sort, descending, dropping the smallest once full. The
             // caller wants the NEWEST `max`, and the directory hands entries

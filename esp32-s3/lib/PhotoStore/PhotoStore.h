@@ -21,6 +21,15 @@ bool commitId(uint32_t id);
 // mean opposite things.
 uint32_t latestId();
 
+// Pure: `photo_<6 digits>.jpg` (with or without a directory prefix) -> the id.
+// False for anything else.
+//
+// Exported so the preview store can read the SAME grammar rather than keeping
+// its own copy: thumbs are named after the photo they derive from, and two
+// parsers for one filename shape can drift — at which point a thumb outlives
+// its photo silently.
+bool idFromEntryName(const char* name, uint32_t& outId);
+
 // Pure: validate an HTTP path argument against `^[0-9]{1,6}$` and convert.
 // Accepts zero padding ("000042" -> 42); rejects empty, non-digit, >6 digits.
 bool parseId(const char* raw, uint32_t& outId);
@@ -32,6 +41,11 @@ bool reconcileWithStorage();
 // Identifiers currently on the card, DESCENDING, at most `max` of them, with
 // each one's size beside it. `outCount` reports how many were written.
 //
+// `after` and `before` are exclusive bounds applied DURING the walk, not after
+// it: filtering afterwards would gather the newest `max` ids and then discard
+// them all, so a client paging backwards would get an empty page and could
+// never see past the newest `max` photos. 0 means unbounded on that side.
+//
 // Sizes come from the same walk rather than a second pass: the directory entry
 // already carries them, and re-opening every file to ask again would be one
 // card round trip per photo for something already in hand.
@@ -41,7 +55,8 @@ bool reconcileWithStorage();
 //
 // Walks the directory, so it takes the SD lock — call from loop() only, never
 // from an HTTP handler on the AsyncTCP task.
-bool listIds(uint32_t* outIds, uint32_t* outSizes, size_t max, size_t& outCount);
+bool listIds(uint32_t after, uint32_t before, uint32_t* outIds, uint32_t* outSizes, size_t max,
+             size_t& outCount);
 
 // Delete every stored photo whose id is strictly below `before`, reporting how
 // many went and how many bytes came back.
