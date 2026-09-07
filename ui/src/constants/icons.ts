@@ -53,6 +53,17 @@ export const ICON_MAP: Record<string, string> = {
   signal: 'signal',
   sleep: 'sleep',
   photo_camera: 'camera',
+  // Library rail entry, and the faint glyph inside an index-only tile — the
+  // same symbol in both places, so a placeholder reads as "a photo belongs
+  // here" rather than as a broken image.
+  photo_library: 'image-multiple',
+  image: 'image-outline',
+  pause: 'pause',
+  play_arrow: 'play',
+  // The header's link affordance: filled while the archive can be reached,
+  // struck through while it cannot.
+  cloud_done: 'cloud-check-outline',
+  cloud_off: 'cloud-off-outline',
   aspect_ratio: 'image-size-select-large',
   // The phone end of the hotspot connection-mode icon: the camera joins the
   // network THIS phone hosts, so the destination glyph is a handset, not a

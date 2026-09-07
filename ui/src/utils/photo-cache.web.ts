@@ -32,6 +32,10 @@ export async function cacheThumb(): Promise<CachedThumb> {
   return null;
 }
 
+export function listCachedThumbs(): { id: number; bytes: number; uri: string }[] {
+  return [];
+}
+
 export function purgeDeviceThumbs(): void {
   // No app-managed cache on web, so nothing to purge. Staleness after a device
   // identifier reset is bounded by the preview level's five-minute `max-age`.

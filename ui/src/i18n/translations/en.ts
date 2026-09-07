@@ -261,6 +261,40 @@ const en = {
     // NotificationCenter entry on GOING_TO_SLEEP — verbatim from feature.md §2.
     notification: 'ESP32 entering Deep Sleep mode',
   },
+  library: {
+    title: 'Library',
+    // Two words the timeline cannot get from ICU, because they are relative to
+    // the reader's day rather than a format of the date itself.
+    today: 'Today',
+    yesterday: 'Yesterday',
+    empty: 'No photos on the camera yet.',
+    // The link affordance in the header. Tapping `online` forces a sync;
+    // tapping `offline` attempts to reconnect.
+    online: 'Online',
+    offline: 'Offline',
+    loadingPreviews: 'Loading previews… {{done}}/{{total}}',
+    storingFull: 'Storing full photos in background · {{done}}/{{total}}',
+    allStored: '{{total}} photos stored on this phone',
+    // Bluetooth is a first-class state, never an error: the index is there, the
+    // pixels are not, and that is the contract rather than a fault.
+    bluetoothIndexOnly: '{{done}} of {{total}} photos on this phone · rest not downloaded',
+    pause: 'Pause downloading',
+    resume: 'Resume downloading',
+    // Tile label: the ONLY selector both E2E suites have, since this project
+    // uses no testIDs.
+    tileLabel: 'Photo #{{id}}, {{day}} {{time}}, {{state}}',
+    stateIndexOnly: 'not downloaded',
+    stateThumb: 'preview only',
+    stateFull: 'on this phone',
+    dayLabel: '{{day}}, {{count}} photos',
+    viewerClose: 'Close photo',
+    viewerQueued: 'Preview only · full photo queued',
+    viewerNotDownloaded: 'not downloaded',
+    viewerOnPhone: 'on this phone',
+    onlyLocationKnown:
+      'Only this photo\u2019s place is known. Bluetooth carries the photo index, not the pixels — switch to Wi-Fi and it downloads to your phone.',
+    scrubber: 'Jump through the archive',
+  },
   photos: {
     title: 'Photos',
     capture: 'Take a photo',
@@ -492,6 +526,31 @@ export type TranslationDictionary = {
   };
   sleep: {
     notification: string;
+  };
+  library: {
+    title: string;
+    today: string;
+    yesterday: string;
+    empty: string;
+    online: string;
+    offline: string;
+    loadingPreviews: string;
+    storingFull: string;
+    allStored: string;
+    bluetoothIndexOnly: string;
+    pause: string;
+    resume: string;
+    tileLabel: string;
+    stateIndexOnly: string;
+    stateThumb: string;
+    stateFull: string;
+    dayLabel: string;
+    viewerClose: string;
+    viewerQueued: string;
+    viewerNotDownloaded: string;
+    viewerOnPhone: string;
+    onlyLocationKnown: string;
+    scrubber: string;
   };
   photos: {
     title: string;

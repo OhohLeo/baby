@@ -1,5 +1,5 @@
 import { fetchWithTimeout, HttpTimeoutError, withHttpRetries } from '@/services/http-retry';
-import { fetchStatus, postBluetooth, postCapture } from '@/services/http';
+import { fetchPhotoIndex, fetchStatus, postBluetooth, postCapture } from '@/services/http';
 
 describe('withHttpRetries', () => {
   beforeEach(() => {
@@ -366,5 +366,103 @@ describe('postBluetooth', () => {
     await expect(postBluetooth('http://device', ONE_SHOT)).rejects.toThrow(
       'Unexpected /bluetooth response: 418',
     );
+  });
+});
+
+describe('fetchPhotoIndex', () => {
+  const originalFetch = globalThis.fetch;
+  const FAST = { timeoutMs: 1000, retryDelaysMs: [] };
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    jest.useRealTimers();
+  });
+
+  function respond(body: unknown, status = 200) {
+    const mock = jest.fn(async () => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    })) as unknown as typeof fetch;
+    globalThis.fetch = mock;
+    return mock as unknown as jest.Mock;
+  }
+
+  it('parses a page of the index', async () => {
+    respond({ latest: 447, photos: [{ id: 447, bytes: 412300 }] });
+    await expect(fetchPhotoIndex('http://device', {}, FAST)).resolves.toEqual({
+      latest: 447,
+      photos: [{ id: 447, bytes: 412300 }],
+    });
+  });
+
+  it('sends no query at all when neither parameter is given', async () => {
+    const mock = respond({ latest: 0, photos: [] });
+    await fetchPhotoIndex('http://device', {}, FAST);
+    expect(mock.mock.calls[0][0]).toBe('http://device/photos');
+  });
+
+  it('passes after and limit through as query parameters', async () => {
+    const mock = respond({ latest: 9, photos: [] });
+    await fetchPhotoIndex('http://device', { after: 5, limit: 200 }, FAST);
+    expect(mock.mock.calls[0][0]).toBe('http://device/photos?after=5&limit=200');
+  });
+
+  it('sends after=0, which is a real cursor and not an absent one', async () => {
+    const mock = respond({ latest: 9, photos: [] });
+    await fetchPhotoIndex('http://device', { after: 0 }, FAST);
+    expect(mock.mock.calls[0][0]).toBe('http://device/photos?after=0');
+  });
+
+  it('reports 404 as an empty index, not a failure', async () => {
+    // Firmware predating this endpoint answers 404. "No photos yet" is the
+    // truth for such a device; a failure banner would not be, and there is
+    // nothing the user could do about it either way.
+    respond({}, 404);
+    await expect(fetchPhotoIndex('http://device', {}, FAST)).resolves.toEqual({
+      latest: 0,
+      photos: [],
+    });
+  });
+
+  it('throws on an out-of-contract status', async () => {
+    respond({}, 500);
+    await expect(fetchPhotoIndex('http://device', {}, FAST)).rejects.toThrow('/photos');
+  });
+
+  it('throws rather than merging a body it cannot validate', async () => {
+    // An index the app cannot trust must not reach the store, where it would
+    // outlive the session.
+    respond({ latest: 'soon', photos: [] });
+    await expect(fetchPhotoIndex('http://device', {}, FAST)).rejects.toThrow();
+  });
+
+  it('rejects a non-integer id rather than rounding it', async () => {
+    respond({ latest: 2, photos: [{ id: 1.5, bytes: 10 }] });
+    await expect(fetchPhotoIndex('http://device', {}, FAST)).rejects.toThrow();
+  });
+});
+
+describe('fetchPhotoIndex paging cursors', () => {
+  const originalFetch = globalThis.fetch;
+  const FAST = { timeoutMs: 1000, retryDelaysMs: [] };
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('walks backwards with before, which after cannot express', () => {
+    const mock = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ latest: 447, photos: [] }),
+    })) as unknown as typeof fetch;
+    globalThis.fetch = mock;
+
+    return fetchPhotoIndex('http://device', { before: 248, limit: 200 }, FAST).then(() => {
+      expect((mock as unknown as jest.Mock).mock.calls[0][0]).toBe(
+        'http://device/photos?before=248&limit=200',
+      );
+    });
   });
 });

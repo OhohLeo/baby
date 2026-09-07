@@ -1,28 +1,18 @@
 import { selectLatestPhotoId, usePhotosStore } from '@/stores/photos-store';
 
-const mockMemory = new Map<string, string>();
-
 const mockPurgeDeviceThumbs = jest.fn();
 jest.mock('@/utils/photo-cache', () => ({
   __esModule: true,
   purgeDeviceThumbs: (...args: unknown[]) => mockPurgeDeviceThumbs(...args),
 }));
 
-jest.mock('@/utils/mmkv', () => ({
-  zustandStorage: {
-    getItem: (name: string) => mockMemory.get(name) ?? null,
-    setItem: (name: string, value: string) => {
-      mockMemory.set(name, value);
-    },
-    removeItem: (name: string) => {
-      mockMemory.delete(name);
-    },
-  },
-}));
+jest.mock('@/utils/mmkv', () =>
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('@/__tests__/test-support').mmkvMemoryMock(),
+);
 
 describe('photos-store', () => {
   beforeEach(() => {
-    mockMemory.clear();
     mockPurgeDeviceThumbs.mockClear();
     usePhotosStore.setState({ latestByDeviceId: {} });
   });

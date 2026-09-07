@@ -5,11 +5,12 @@ import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import { DevicesProvider } from '@/contexts/DevicesContext';
 import { LogStreamingProvider } from '@/contexts/LogStreamingContext';
 import { useDevices } from '@/hooks/use-devices';
+import { usePhotoSyncEngine } from '@/hooks/use-photo-sync';
 import { useNotificationsStore } from '@/stores/notifications-store';
 import { useLogsStore } from '@/stores/logs-store';
 import NavRail from './NavRail';
 import DevicesSheet from './DevicesSheet';
-import DeviceBleSession from './DeviceBleSession';
+import DeviceSession from './DeviceSession';
 
 type AppShellProps = {
   children: React.ReactNode;
@@ -32,6 +33,12 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
   // session it drives must never disagree about which device they mean.
   const logDevice = selectedDevice ?? devices[0] ?? null;
 
+  // Mounted HERE, above the router, and not in the library screen: the archive
+  // must keep filling while the user is on Settings, on the logs, or anywhere
+  // else. Resolved to the same device the log session uses, for the same
+  // reason — the two must never disagree about which device they mean.
+  usePhotoSyncEngine(logDevice);
+
   // Both feeds are routed pages now, so the shell owns no open/close state for
   // them and no mark-read rules: each page marks its own on mount. The pair of
   // adjust-during-render guards that used to live here — closing a panel whose
@@ -50,15 +57,20 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
         updateDevice,
       }}
     >
-      {/* Heartbeat + GOING_TO_SLEEP for every bluetooth device — not only the
-          selected tile — so idle PING keeps the link alive and sleep notices
-          still land when another device is focused. The BLE half is gated on
-          connectionMode INSIDE DeviceBleSession (Wi-Fi mode mounts no BLE session). */}
-      {devices
-        .filter((device) => device.transport === 'bluetooth')
-        .map((device) => (
-          <DeviceBleSession key={device.id} device={device} updateDevice={updateDevice} />
-        ))}
+      {/* One session per device, for EVERY device — not only the ones added
+          over Bluetooth. `transport` records how a device was added, not how it
+          is connected now, so filtering on it left a device found by mDNS or
+          typed in by hand with no event subscription at all: no photo
+          announcements, no transport changes, nothing. The session already
+          decides internally which transport it can use, so the filter was
+          deciding a second time, on the wrong question.
+
+          Mounted for every device rather than the selected one so idle PING
+          keeps a Bluetooth link alive and sleep notices still land when another
+          device is focused. */}
+      {devices.map((device) => (
+        <DeviceSession key={device.id} device={device} updateDevice={updateDevice} />
+      ))}
       {/* Above the router, so walking from Settings to the Logs page neither
           stops the stream nor wipes the buffer the user went there to read. */}
       <LogStreamingProvider device={logDevice}>

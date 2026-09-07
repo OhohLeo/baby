@@ -4,7 +4,7 @@ import { useDeviceBleSession } from '@/hooks/useDeviceBleSession';
 import { useDeviceEvents } from '@/hooks/use-device-events';
 import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
 
-type DeviceBleSessionProps = {
+type DeviceSessionProps = {
   device: Device;
   updateDevice: (deviceId: string, updates: Partial<Device>) => void;
 };
@@ -19,7 +19,7 @@ type DeviceBleSessionProps = {
  * needs neither (the device heartbeats on its own event stream). What they share
  * is what an event MEANS, and that lives in `utils/status-effects`.
  */
-const DeviceBleSession: React.FC<DeviceBleSessionProps> = ({ device, updateDevice }) => {
+const DeviceSession: React.FC<DeviceSessionProps> = ({ device, updateDevice }) => {
   // Exclusive connection model: no BLE session at all in Wi-Fi mode (the device
   // has no BLE stack up), and no event stream in Bluetooth mode (no HTTP server).
   const onWifi = isWifiMode(connectionModeOf(device));
@@ -28,4 +28,4 @@ const DeviceBleSession: React.FC<DeviceBleSessionProps> = ({ device, updateDevic
   return null;
 };
 
-export default DeviceBleSession;
+export default DeviceSession;

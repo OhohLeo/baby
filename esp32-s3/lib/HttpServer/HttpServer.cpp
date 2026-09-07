@@ -87,6 +87,29 @@ struct PendingRequest {
 static PendingRequest s_pendingCapture;
 static PendingRequest s_pendingPreview;
 
+// A THIRD slot, shared by the two routes that walk the card.
+//
+// Listing the photo directory and releasing a range of photos are both bounded
+// but genuinely blocking, so neither may run on the AsyncTCP task — the same
+// rule the preview wait obeys. They share one slot rather than taking one each
+// because they are the same kind of work (walk the card, answer) and because
+// two more single-slot tables would mean two more resolve branches in tick()
+// and two more in stop(), for no behaviour the shared one lacks. A second
+// request arriving while one is pending is answered 503 rather than queued:
+// the caller retries, and a queue here would only let a slow card grow a
+// backlog of sockets.
+enum class SdJobKind : uint8_t { None, ListPhotos, ReleasePhotos };
+
+struct PendingSdJob {
+    AsyncWebServerRequestPtr request;
+    SdJobKind kind = SdJobKind::None;
+    uint32_t before = 0;  // ReleasePhotos, and the ListPhotos cursor
+    uint32_t after = 0;   // ListPhotos
+    uint32_t limit = 0;   // ListPhotos
+    std::atomic<bool> active{false};
+};
+static PendingSdJob s_pendingSdJob;
+
 static void servePhoto(AsyncWebServerRequest* request, uint32_t id, bool wantPreview);
 
 static void noteActivity() {
@@ -120,7 +143,7 @@ static void handleStatus(AsyncWebServerRequest* request) {
     JsonDocument doc;
     doc["mode"] = wifiManager::getMode() == wifiManager::WifiMode::STA       ? "STA"
                   : wifiManager::getMode() == wifiManager::WifiMode::HOTSPOT ? "HOTSPOT"
-                                                                            : "IDLE";
+                                                                             : "IDLE";
     doc["current_transport"] = currentTransportKind();
     doc["ip"] = wifiManager::getIPAddress();
     doc["ssid"] = wifiManager::getSSID();
@@ -192,9 +215,8 @@ void uploadBegin(AsyncWebServerRequest* request, const String& filename) {
                   static_cast<unsigned long long>(freeSpace));
         return;
     }
-    s_upload.path =
-        String(cfg::UPLOAD_DIR) + "/" + String(millis()) + "_" +
-        (filename.length() > 0 ? filename : String("upload.bin"));
+    s_upload.path = String(cfg::UPLOAD_DIR) + "/" + String(millis()) + "_" +
+                    (filename.length() > 0 ? filename : String("upload.bin"));
     s_upload.file = SD_MMC.open(s_upload.path, FILE_WRITE);
     if (!s_upload.file) {
         s_upload.failed = true;
@@ -326,8 +348,7 @@ static void sendPreview(AsyncWebServerRequest* request, uint32_t id,
     snprintf(etag.data(), etag.size(), "\"p%u-p-%u\"", static_cast<unsigned int>(id),
              static_cast<unsigned int>(preview.len));
 
-    if (request->hasHeader("If-None-Match") &&
-        request->header("If-None-Match") == etag.data()) {
+    if (request->hasHeader("If-None-Match") && request->header("If-None-Match") == etag.data()) {
         previewStore::Handle copy = preview;
         previewStore::release(copy);
         AsyncWebServerResponse* notModified = request->beginResponse(304);
@@ -346,17 +367,17 @@ static void sendPreview(AsyncWebServerRequest* request, uint32_t id,
     // raw-pointer beginResponse overload: whether that one copies is
     // version-dependent, and guessing wrong here is a use-after-free.
     auto held = std::make_shared<previewStore::Handle>(preview);
-    AsyncWebServerResponse* response = request->beginResponse(
-        cfg::HTTP_CONTENT_TYPE_JPEG, preview.len,
-        [held](uint8_t* buffer, size_t maxLen, size_t index) -> size_t {
-            if (index >= held->len) {
-                return 0;
-            }
-            const size_t remaining = held->len - index;
-            const size_t toCopy = std::min(remaining, maxLen);
-            memcpy(buffer, held->data + index, toCopy);
-            return toCopy;
-        });
+    AsyncWebServerResponse* response =
+        request->beginResponse(cfg::HTTP_CONTENT_TYPE_JPEG, preview.len,
+                               [held](uint8_t* buffer, size_t maxLen, size_t index) -> size_t {
+                                   if (index >= held->len) {
+                                       return 0;
+                                   }
+                                   const size_t remaining = held->len - index;
+                                   const size_t toCopy = std::min(remaining, maxLen);
+                                   memcpy(buffer, held->data + index, toCopy);
+                                   return toCopy;
+                               });
     response->addHeader("ETag", etag.data());
     response->addHeader("Cache-Control", cfg::HTTP_PREVIEW_CACHE_CONTROL);
     response->addHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_PREVIEW);
@@ -482,6 +503,59 @@ static void servePhoto(AsyncWebServerRequest* request, uint32_t id, bool wantPre
     request->send(response);
 }
 
+// One bounded unsigned query argument, or `fallback` when absent or malformed.
+// An unparseable value is treated as absent rather than rejected, matching how
+// `?size=` already handles a value it does not know: a client bug should not
+// invent an error the contract does not describe.
+static uint32_t uintArg(AsyncWebServerRequest* request, const char* name, uint32_t fallback,
+                        uint32_t maxValue) {
+    if (!request->hasParam(name)) {
+        return fallback;
+    }
+    const String raw = request->getParam(name)->value();
+    if (raw.length() == 0 || raw.length() > 6) {
+        return fallback;
+    }
+    for (size_t i = 0; i < raw.length(); ++i) {
+        if (isdigit(static_cast<unsigned char>(raw[i])) == 0) {
+            return fallback;
+        }
+    }
+    const uint32_t value = static_cast<uint32_t>(raw.toInt());
+    return (value > maxValue) ? maxValue : value;
+}
+
+// Claim the shared card-walking slot, or answer 503. Returns false when the
+// caller must stop — the response has already been sent in that case.
+static bool claimSdJob(AsyncWebServerRequest* request, SdJobKind kind) {
+    if (s_pendingSdJob.active.load()) {
+        sendError(request, 503, "SD_BUSY");
+        return false;
+    }
+    s_pendingSdJob.request = request->pause();
+    s_pendingSdJob.kind = kind;
+    s_pendingSdJob.active.store(true);
+    return true;
+}
+
+// GET /photos — the index. Identifiers and sizes only; never pixels.
+static void handleGetPhotoIndex(AsyncWebServerRequest* request) {
+    noteActivity();
+    s_pendingSdJob.after = uintArg(request, "after", 0, cfg::PHOTO_ID_MAX);
+    s_pendingSdJob.before = uintArg(request, "before", 0, cfg::PHOTO_ID_MAX);
+    s_pendingSdJob.limit =
+        uintArg(request, "limit", cfg::PHOTO_INDEX_PAGE_MAX, cfg::PHOTO_INDEX_PAGE_MAX);
+    (void)claimSdJob(request, SdJobKind::ListPhotos);
+}
+
+// DELETE /photos?before=<id> — the client says what it has safely stored, and
+// the card gets the space back.
+static void handleDeletePhotos(AsyncWebServerRequest* request) {
+    noteActivity();
+    s_pendingSdJob.before = uintArg(request, "before", 0, cfg::PHOTO_ID_MAX);
+    (void)claimSdJob(request, SdJobKind::ReleasePhotos);
+}
+
 static void handleGetPhoto(AsyncWebServerRequest* request) {
     noteActivity();
     if (s_transferPowerHook != nullptr) {
@@ -491,6 +565,15 @@ static void handleGetPhoto(AsyncWebServerRequest* request) {
     // -D ASYNCWEBSERVER_REGEX, which drags std::regex onto an embedded target
     // for a single numeric segment. photoStore::parseId already rejects the
     // empty suffix, so `GET /photos` keeps answering 400 with no route of its own.
+    // The prefix matcher catches `/photos` as well as `/photos/<id>`, and the
+    // bare form is the index rather than a malformed id. Branching here keeps
+    // one route registration: a second `on("/photos", ...)` would depend on
+    // which matcher the server consults first, which is not a thing to rely on.
+    if (request->url() == "/photos") {
+        handleGetPhotoIndex(request);
+        return;
+    }
+
     String raw = request->url();
     const int slash = raw.lastIndexOf('/');
     raw = (slash >= 0) ? raw.substring(slash + 1) : String();
@@ -811,8 +894,8 @@ static void onEventClientConnect(AsyncEventSourceClient* client) {
     // transport it is on. It is the analogue of the BLE LINK_READY that the CCCD
     // subscribe callback produces for free.
     std::array<char, 256> snapshot{};
-    const size_t len = eventBus::renderSnapshot(snapshot.data(), snapshot.size(),
-                                                currentTransportKind());
+    const size_t len =
+        eventBus::renderSnapshot(snapshot.data(), snapshot.size(), currentTransportKind());
     if (len > 0) {
         client->send(snapshot.data(), "status");
     }
@@ -868,7 +951,9 @@ void start() {
         // CORS. The middleware replaces the sync server's enableCORS(true).
         static AsyncCorsMiddleware cors;
         cors.setOrigin("*");
-        cors.setMethods("GET, POST, PUT, OPTIONS");
+        // DELETE is here for `DELETE /photos`: without it a browser client
+        // fails the preflight and never sends the request at all.
+        cors.setMethods("GET, POST, PUT, DELETE, OPTIONS");
         cors.setHeaders("Content-Type, If-None-Match");
         cors.setMaxAge(600);
         s_server.addMiddleware(&cors);
@@ -876,8 +961,7 @@ void start() {
         // cannot read a non-simple response header cross-origin without this, so
         // on Expo web X-Photo-Size has been INVISIBLE and the app's preview
         // substitution test ("is this header `preview`?") has always read `full`.
-        DefaultHeaders::Instance().addHeader("Access-Control-Expose-Headers",
-                                             "X-Photo-Size, ETag");
+        DefaultHeaders::Instance().addHeader("Access-Control-Expose-Headers", "X-Photo-Size, ETag");
 
         s_server.on("/health", HTTP_GET, handleHealth);
         s_server.on("/status", HTTP_GET, handleStatus);
@@ -893,6 +977,7 @@ void start() {
         s_server.addHandler(&cameraPut);
         s_server.on("/sleep", HTTP_POST, handlePostSleep);
         s_server.on(AsyncURIMatcher::prefix("/photos"), HTTP_GET, handleGetPhoto);
+        s_server.on(AsyncURIMatcher::prefix("/photos"), HTTP_DELETE, handleDeletePhotos);
         s_server.on("/perftest", HTTP_GET, handleGetPerftest);
 
         // The filter records the ?logs= opt-in for the onConnect below, which
@@ -970,6 +1055,8 @@ void tick() {
         s_pendingCapture.request.reset();
         s_pendingPreview.active.store(false);
         s_pendingPreview.request.reset();
+        s_pendingSdJob.active.store(false);
+        s_pendingSdJob.request.reset();
         return;
     }
 
@@ -979,11 +1066,74 @@ void tick() {
     // and walking the FAT would contend with the capture path for nothing.
     storage::refreshSdFreeBytes();
 
+    // The card-walking jobs. Both are bounded — one directory walk, at most
+    // cfg::PHOTO_INDEX_PAGE_MAX / PHOTO_RELEASE_BATCH_MAX entries — and both run
+    // HERE rather than in their handler, because taking the SD lock on the
+    // AsyncTCP task stalls every other connection including the SSE keep-alive.
+    if (s_pendingSdJob.active.load()) {
+        const SdJobKind kind = s_pendingSdJob.kind;
+        const uint32_t before = s_pendingSdJob.before;
+        const uint32_t after = s_pendingSdJob.after;
+        const uint32_t limit = s_pendingSdJob.limit;
+        s_pendingSdJob.active.store(false);
+        s_pendingSdJob.kind = SdJobKind::None;
+
+        if (auto request = s_pendingSdJob.request.lock()) {
+            if (kind == SdJobKind::ListPhotos) {
+                std::array<uint32_t, cfg::PHOTO_INDEX_PAGE_MAX> ids{};
+                std::array<uint32_t, cfg::PHOTO_INDEX_PAGE_MAX> sizes{};
+                size_t count = 0;
+                // The bounds go INTO the walk, not around it: filtering the
+                // result here would take the newest page and then throw it
+                // away, so a client paging backwards could never see past the
+                // newest PHOTO_INDEX_PAGE_MAX photos. `limit` is already
+                // clamped to the buffer by handleGetPhotoIndex; min() keeps
+                // that true if the clamp ever changes.
+                const size_t max = std::min(static_cast<size_t>(limit), ids.size());
+                if (!photoStore::listIds(after, before, ids.data(), sizes.data(), max, count)) {
+                    sendError(request.get(), 503, "storage unavailable");
+                } else {
+                    JsonDocument out;
+                    // From the durable counter, NOT from what the walk found:
+                    // releasing empties the card without rewinding the counter,
+                    // and a listing-derived figure would make a release look
+                    // exactly like a counter restart. They mean opposite things.
+                    out["latest"] = photoStore::latestId();
+                    JsonArray photos = out["photos"].to<JsonArray>();
+                    for (size_t i = 0; i < count; ++i) {
+                        JsonObject entry = photos.add<JsonObject>();
+                        entry["id"] = ids[i];
+                        entry["bytes"] = sizes[i];
+                    }
+                    String body;
+                    serializeJson(out, body);
+                    request->send(200, "application/json", body);
+                }
+            } else if (kind == SdJobKind::ReleasePhotos) {
+                uint32_t deleted = 0;
+                uint64_t freed = 0;
+                if (!photoStore::removeBelow(before, deleted, freed)) {
+                    sendError(request.get(), 503, "storage unavailable");
+                } else {
+                    // A thumb must never outlive its photo — and here it would
+                    // also occupy the very space the release was for.
+                    previewStore::evictBelow(before);
+                    JsonDocument out;
+                    out["deleted"] = deleted;
+                    out["freed"] = freed;
+                    String body;
+                    serializeJson(out, body);
+                    request->send(200, "application/json", body);
+                }
+            }
+        }
+        s_pendingSdJob.request.reset();
+    }
+
     if (s_pendingCapture.active.load()) {
         bool ok = false;
         uint32_t id = 0;
-        const bool finished =
-            (s_captureResultProbe != nullptr) && s_captureResultProbe(ok, id);
+        const bool finished = (s_captureResultProbe != nullptr) && s_captureResultProbe(ok, id);
         const bool expired = static_cast<int32_t>(millis() - s_pendingCapture.deadlineMs) >= 0;
         if (finished || expired) {
             s_pendingCapture.active.store(false);

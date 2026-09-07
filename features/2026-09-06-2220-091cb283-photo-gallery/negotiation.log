@@ -1,0 +1,40 @@
+# Negotiation Log — 2026-09-06-2220-091cb283-photo-gallery
+# Append-only. One line per action. Never edit or delete prior lines.
+# Created and used ONLY during the implementation phase.
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = esp32 | ui | main | hitl
+#   action = issue | resolved | implemented | tested | resumed
+
+[2026-09-06T20:25:00Z] ui issue: SPEC-1 §2.2 specifies `ts` in "unix seconds, from the device", but the device has no wall clock. No configTime/SNTP anywhere in esp32-s3/, RTC_DATA_ATTR holds only operationalBootCount (src/main.cpp:23), photos are photo_<NNNNNN>.jpg, and the only temporal field in either contract is LogStreamEvent.time = "Device uptime in milliseconds" (openapi.yaml:1028). Day sections, sticky headers and the month scrubber all rested on that field.
+[2026-09-06T20:25:00Z] hitl resolved: `ts` becomes a PHONE-side field for now — the date the phone first learns a photo exists, written once and never rewritten. Recorded as an explicit stopgap in feature.md §5; the real answer is a clock on the device, which is firmware work and out of scope here.
+[2026-09-06T20:25:00Z] ui issue: similar-photo stacks and the "sharpest frame" keeper need pixel access. No image-decode API is available (no expo-image-manipulator, no expo-gl, no canvas on native; RN Image exposes no pixel buffer), and with phone-assigned timestamps burst proximity stops discriminating — a batch discovered in one index pass shares a millisecond.
+[2026-09-06T20:25:00Z] hitl resolved: stacks, the Similaires toggle, the triage screen and the "La plus nette" badge removed from the feature. A weak grouping would produce silently wrong stacks, which is worse than none.
+[2026-09-06T20:25:00Z] ui issue: no DELETE exists anywhere in contracts/http/openapi.yaml and firmware is out of scope, so a "delete" could free nothing on the SD card and the next index refresh would relist every photo.
+[2026-09-06T20:25:00Z] hitl resolved: deleting is out of scope for this iteration. A later "free space on this phone" is a different promise and must be worded as one; `hiddenIds` is in the store already so the copy can be honest when it lands.
+[2026-09-06T20:32:00Z] main implemented: commit 1 `docs(gallery): open the photo library feature`.
+[2026-09-06T20:41:00Z] main implemented: commit 2 `feat(contracts): add the photo index endpoint` — GET /photos, spectral clean.
+[2026-09-06T20:55:00Z] main implemented: commit 3 `refactor(ui): share the photo file-store basics` — photo-cache.test.ts green with no modification, which is the control on the refactor.
+[2026-09-06T21:02:00Z] main implemented: commit 4 `test(ui): mock the list and gesture primitives` — jest.setup.ts had neither FlatList nor PanResponder, and a list declared as a host string never invokes renderItem, so a timeline test would have asserted against an empty tree. Landed alone; all 20 existing suites green.
+[2026-09-06T21:20:00Z] main implemented: commit 5 `feat(ui): keep full photos in a bounded archive`.
+[2026-09-06T21:31:00Z] main implemented: commit 6 `feat(ui): read the device photo index`.
+[2026-09-06T21:45:00Z] ui issue: GET /photos as first specified had one cursor, `after`, documented as doing both refresh and paging. It cannot: `after` returns ids GREATER than the cursor, so it only ever walks towards the newest photo, and a client discovering a 447-photo archive 200 at a time had no way to ask for the next 200 older ones — which is the case the paging existed for. Found while writing the engine's index phase.
+[2026-09-06T21:45:00Z] main resolved: added `before` as a second, opposite cursor and described the two as directions of travel rather than one clever knob. contracts re-linted.
+[2026-09-06T21:47:00Z] main implemented: commit 7 `feat(ui): remember every photo the device holds`.
+[2026-09-06T21:52:00Z] main implemented: commit 8 `feat(ui): track which photo bytes are on disk`.
+[2026-09-06T21:58:00Z] main implemented: commit 9 `fix(contracts): give the photo index a backwards cursor`.
+[2026-09-06T22:10:00Z] main implemented: commit 10 `feat(ui): sync photos in the background`.
+[2026-09-06T22:18:00Z] main implemented: commit 11 `feat(ui): lay out photos on a timeline`.
+[2026-09-06T22:30:00Z] ui issue: the tile's never-regress ratchet was written as a ref mutated during render, which `react-hooks/refs` rejects — `experiments.reactCompiler` is on in app.json, so the compiler would be free to break it. `Date.now()` inside the timeline memo failed `react-hooks/purity` for the same reason.
+[2026-09-06T22:30:00Z] main resolved: ratchet rewritten as React's adjust-state-during-render pattern with lazy initial state, so an already-cached photo still paints on its first frame rather than showing a frame of hatching an effect would have cost. `now` resolved once at mount.
+[2026-09-06T22:33:00Z] main implemented: commit 12 `feat(ui): browse the photo library` — i18n strings landed with the screen rather than in a later commit, since an intermediate state with hardcoded English would not be reviewable and this repo allows no raw strings.
+[2026-09-06T22:45:00Z] main implemented: commit 13 `feat(ui): jump through the archive with a rail`.
+[2026-09-06T22:55:00Z] main implemented: commit 14 `feat(ui): show sync progress in the header`.
+[2026-09-06T23:04:00Z] main implemented: commit 15 `feat(ui): open a photo full screen`.
+[2026-09-06T23:12:00Z] main implemented: commit 16 `refactor(ui): extract the photo capture hook` — photos-screen.test.tsx green with no modification.
+[2026-09-06T23:20:00Z] ui issue: giving the capture path `photoSync.hold()` dragged the sync engine — and with it the index store, MMKV and both disk caches — into the module graph of every screen that can take a photo. Three suites stopped being able to import their subject at all.
+[2026-09-06T23:20:00Z] main resolved: extracted `services/device-lane.ts`, a dozen lines owning the "device serves one visitor" claim. The engine subscribes to it; the capture path only holds it. jest.setup.ts also gained an in-memory MMKV, since a persisted store can now appear in more graphs than the store suites that already faked it.
+[2026-09-06T23:26:00Z] main implemented: commit 17 `feat(ui): capture from the library`.
+[2026-09-06T23:35:00Z] ui issue: with SYNC_FULL_PHOTOS on, the engine attempted the full-photo phase on web, where the archive is a no-op. Every photo would have earned three futile 250-500 KB requests before being parked — spending the very link the engine exists to protect, to store nothing.
+[2026-09-06T23:35:00Z] main resolved: `ARCHIVE_AVAILABLE` exported from photo-archive as a platform capability (true native, false web); the engine skips the full phase, and the priority path with it, when there is nowhere to keep the result.
+[2026-09-06T23:52:00Z] ui issue: the web E2E scenario "the timeline keeps its shape across a mode switch" cannot run — the Bluetooth segment is disabled on web, and `settings-transport-switch.spec.ts` asserts that disablement as intended (Web Bluetooth only ever prompts on a user gesture).
+[2026-09-06T23:52:00Z] main resolved: scenario dropped from library.spec.ts with the reason recorded in its docstring; the claim is covered in screens/__tests__/library-screen.test.tsx, which constructs a Bluetooth device against a populated index directly.

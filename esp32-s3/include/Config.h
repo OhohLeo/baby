@@ -244,6 +244,19 @@ constexpr char NVS_PHOTO_NEXT_ID_KEY[] = "next_id";
 constexpr uint32_t PHOTO_ID_MAX = 999999;
 constexpr size_t PHOTO_ID_MAX_DIGITS = 6;
 
+// How many photos one release call may remove.
+//
+// A bound, not a target: the two arrays it sizes are stack-allocated in
+// photoStore::removeBelow, and a directory walk must never size an allocation
+// from whatever the card happens to hold. A client with more to release simply
+// calls again — the operation is idempotent, so repeating it is free.
+//
+// 64 * (4 + 4) bytes is half a kilobyte of stack, which loopTask affords.
+constexpr size_t PHOTO_RELEASE_BATCH_MAX = 64;
+
+// How many identifiers one index page may carry, for the same reason.
+constexpr size_t PHOTO_INDEX_PAGE_MAX = 64;
+
 constexpr char HTTP_CONTENT_TYPE_JPEG[] = "image/jpeg";
 
 // ---------------------------------------------------------------------------

@@ -21,13 +21,16 @@ type NavRailProps = {
 };
 
 type NavItem = {
-  key: 'photos' | 'settings';
-  href: '/' | '/photos';
-  labelKey: 'photos.title' | 'common.settings';
+  key: 'library' | 'photos' | 'settings';
+  href: '/' | '/photos' | '/library';
+  labelKey: 'library.title' | 'photos.title' | 'common.settings';
   icon: string;
 };
 
+// Library before the camera: browsing what the device already holds is the
+// commoner errand, and taking a photo is available from inside the library too.
 const NAV_ITEMS: NavItem[] = [
+  { key: 'library', href: '/library', labelKey: 'library.title', icon: 'photo_library' },
   { key: 'photos', href: '/photos', labelKey: 'photos.title', icon: 'photo_camera' },
   { key: 'settings', href: '/', labelKey: 'common.settings', icon: 'settings' },
 ];
@@ -68,7 +71,9 @@ const NavRail: React.FC<NavRailProps> = ({
     >
       <View style={styles.navItems}>
         {NAV_ITEMS.map((item) => {
-          const active = item.key === 'photos' ? pathname.startsWith('/photos') : pathname === '/';
+          // Settings is the index route, so it is the only entry that cannot
+          // be matched by prefix — `pathname.startsWith('/')` is every route.
+          const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
           return (
             <Pressable
               key={item.key}

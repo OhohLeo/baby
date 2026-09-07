@@ -90,3 +90,109 @@ export const PHOTO_REVEAL_DURATION_MS = 180;
  * thing: what is on screen is all that is coming.
  */
 export const LOAD_FULL_PHOTO: boolean = false;
+
+/**
+ * Free space below which the archive stops writing.
+ *
+ * The ONLY bound on the archive, now that there is no size budget: the device
+ * deletes its copy once the phone confirms holding a photo, so evicting would
+ * destroy the last one. Refusing to take more is the safe direction — the
+ * device simply keeps its copies and the pipeline stalls where it can be seen.
+ */
+export const PHOTO_ARCHIVE_MIN_FREE_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Whether the engine sweeps the whole archive for full photos in the
+ * background, once every preview is present.
+ *
+ * EXPLICITLY ANNOTATED `: boolean`, and it must stay that way, for the same
+ * reason as `LOAD_FULL_PHOTO`: inferred as the literal, TypeScript proves the
+ * other branch dead and `tsc` fails with TS2367 on code that is correct and
+ * deliberately reachable.
+ *
+ * The cost is real and worth stating where the switch is. At the ~0.9 Mbit/s
+ * measured over the device hotspot a full photo is ~3.3 s of wire time, so 500
+ * of them is ~28 minutes of saturated link on a server that takes one visitor
+ * at a time, plus ~187 MB in a directory the OS will not reclaim. During that
+ * window every `/status`, `/health` and `/capture` queues behind a photo.
+ *
+ * Three things keep that survivable and they are not optional:
+ *   - `hold()` (see `photo-sync.ts`) silences the engine around anything the
+ *     user asked for, so a capture never waits behind a background download;
+ *   - the sweep runs only AFTER every preview is present, so the timeline is
+ *     complete and browsable long before the link is busy;
+ *   - it pauses on backgrounding, on link loss and on demand, and resumes from
+ *     disk with nothing re-downloaded.
+ *
+ * Turning this off leaves the library fully usable: previews still stream in,
+ * and the viewer still pulls a full photo on demand.
+ */
+export const SYNC_FULL_PHOTOS: boolean = true;
+
+/**
+ * Pause between requests, so the device's `loopTask` gets air.
+ *
+ * The device serves one connection at a time from `WebServer::handleClient` on
+ * `loopTask`; back-to-back requests give that loop nothing else. This is small
+ * enough to be invisible over hundreds of photos and large enough to matter.
+ */
+export const PHOTO_SYNC_GAP_MS = 150;
+
+/**
+ * Backoff after consecutive failures, indexed by failure count.
+ *
+ * Deliberately separate from `HTTP_RETRY_DELAYS_MS`, and photo-byte requests
+ * are issued with a SINGLE-ATTEMPT budget rather than the default
+ * `withHttpRetries` one: `HTTP_TIMEOUTS_MS` escalates 5/10/15/20 s with three
+ * delays between, which against an unreachable device burns ~80 s per photo
+ * before the queue even learns anything is wrong. One attempt plus this ladder
+ * costs a fraction of that and reaches the same conclusion.
+ */
+export const PHOTO_SYNC_BACKOFF_MS = [1_000, 3_000, 10_000, 30_000] as const;
+
+/** Entries per `GET /photos` page. Matches the contract's default. */
+export const PHOTO_INDEX_PAGE_SIZE = 200;
+
+/**
+ * How many consecutive failures park a photo for the rest of the session.
+ *
+ * A photo the device will not give — a truncated file, a bad sector — must not
+ * hold the queue at the head of the line forever. Parked means "skip it and
+ * carry on", not "give up": the next session tries again from scratch.
+ */
+export const PHOTO_SYNC_MAX_ATTEMPTS = 3;
+
+/** How long the completed sync readout stays on screen before disappearing. */
+export const SYNC_READOUT_LINGER_MS = 5_000;
+
+/**
+ * Grid geometry, from the mockup: four square tiles edge to edge with hairline
+ * gaps, so the photos read as one surface rather than a set of cards.
+ *
+ * Columns and gap are constants; the CELL is derived from the measured width of
+ * the list (see `photo-timeline.ts`), because the rail, the scrubber and the
+ * screen itself all differ between a phone, a tablet and a split screen.
+ */
+export const PHOTO_GRID_COLS = 4;
+export const PHOTO_GRID_GAP = 3;
+
+/**
+ * Height of a sticky day header.
+ *
+ * A fixed number rather than a measurement, and that is what makes the whole
+ * timeline layout exact: with one constant header height and one derived row
+ * height, a prefix-sum table gives `getItemLayout` in O(1) and hands the
+ * scrubber every month's offset before the first frame. Measuring would mean
+ * knowing only the offsets of headers that have already rendered — which are
+ * precisely the ones the scrubber does not need.
+ */
+export const PHOTO_DAY_HEADER_HEIGHT = 44;
+
+/** Width of the scrubber rail. Reserved in the layout, never overlaid. */
+export const SCRUBBER_WIDTH = 38;
+
+/**
+ * The archive must be at least this many screens tall before the scrubber
+ * appears. Below it, ordinary scrolling is faster than aiming at a rail.
+ */
+export const SCRUBBER_MIN_SCREENS = 4;
