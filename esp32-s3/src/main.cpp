@@ -11,6 +11,7 @@
 #include "Config.h"
 #include "HttpServer.h"
 #include "Logger.h"
+#include "PocHardware.h"
 #include "PowerSession.h"
 #include "PreviewStore.h"
 #include "RgbLed.h"
@@ -64,6 +65,11 @@ void setup() {
     rgbLed::set(rgbLed::State::BootFlash);  // blocking 150 ms white flash
 
     initLogger();
+#if defined(BOARD_WAVESHARE_POC)
+    if (!pocHardware::init()) {
+        LOG_WARNING(TAG_SYS, "POC I2C bus init failed; RTC unavailable");
+    }
+#endif
     // SD mutex must exist before the Core-1 capture task can contend for it.
     storage::initSdLock();
     // Same reason: the preview cache is written on Core 1 and read on loopTask,

@@ -15,6 +15,7 @@
 #include "EventBus.h"
 #include "Logger.h"
 #include "PhotoStore.h"
+#include "PocHardware.h"
 #include "PreviewStore.h"
 #include "Storage.h"
 #include "esp_task_wdt.h"
@@ -67,6 +68,17 @@ PendingPreview s_pendingPreview;
 // across camera::capture() or the NVS commit would stall Core-0 HTTP/logger
 // for the whole frame-grab duration for no reason.
 bool capturePhotoToStorage(uint32_t& outId) {
+#if defined(BOARD_WAVESHARE_POC)
+    pocHardware::DateTime capturedAt{};
+    char capturedAtIso[20] = {};
+    const bool rtcOk = pocHardware::readRtc(capturedAt) &&
+                       pocHardware::formatIso8601(capturedAt, capturedAtIso, sizeof(capturedAtIso));
+    if (rtcOk) {
+        LOG_INFO(TAG_CAM, "[RTC] capture time %s", capturedAtIso);
+    } else {
+        LOG_WARNING(TAG_CAM, "[RTC] unavailable or time invalid (VL set)");
+    }
+#endif
     if (!storage::ensureMounted()) {
         LOG_ERROR(TAG_STRG, "SD init failed");
         return false;

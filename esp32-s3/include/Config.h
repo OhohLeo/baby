@@ -6,32 +6,68 @@
 
 namespace cfg {
 
-// microSD slot on the Freenove ESP32-S3 board is hard-wired to the SD_MMC
-// peripheral in 1-bit mode (the example header marks these "do not modify").
-// It is NOT an SPI card, and these pins are dedicated — they don't overlap the
-// camera bus.
+// The application has two physical targets selected at build time:
+//   Dev (default) — Freenove ESP32-S3-WROOM CAM
+//   POC           — Waveshare ESP32-S3-CAM-OV5640
+// Keep board differences in this file / the hardware adapters so the capture,
+// radio and storage services remain board-agnostic.
+#if defined(BOARD_WAVESHARE_POC)
+constexpr bool WAVESHARE_POC = true;
+#else
+constexpr bool WAVESHARE_POC = false;
+#endif
+
+// Both boards use the SD_MMC peripheral in 1-bit mode, but their slots are
+// wired to different GPIOs.
 enum SdMmcPins : uint8_t {
+#if defined(BOARD_WAVESHARE_POC)
+    SD_MMC_CMD = 43,
+    SD_MMC_CLK = 16,
+    SD_MMC_D0 = 44,
+#else
     SD_MMC_CMD = 38,
     SD_MMC_CLK = 39,
     SD_MMC_D0 = 40,
+#endif
 };
 
-// GPIO 0 (BOOT) — RTC-capable so it can drive ext1 deep-sleep wakeup. Kept off
-// the camera bus (the old GPIO 4 collided with the camera's SCCB SDA line).
+// Dev retains its direct shutter input. On the Waveshare POC the shutter is
+// wired directly to GPIO6 through the EYESPI breakout's TCS-labelled pad
+// (which is LCD_CS on the Waveshare FPC connector).
 enum ButtonPins : uint8_t {
+#if defined(BOARD_WAVESHARE_POC)
+    BUTTON = 6,
+    BUTTON_RETURN = 3,
+#else
     BUTTON = 0,
+#endif
 };
+
+#if defined(BOARD_WAVESHARE_POC)
+enum I2cPins : uint8_t {
+    I2C_SCL = 7,
+    I2C_SDA = 8,
+};
+constexpr uint32_t I2C_FREQUENCY_HZ = 400000;
+constexpr uint8_t PCF85063A_ADDRESS = 0x51;
+#endif
 
 // ---------------------------------------------------------------------------
 // RGB status indicator LED (feature: 2026-07-27-2325-8efb87e0-rgb-status-led)
 // ---------------------------------------------------------------------------
-// Three discrete GPIO pins driven by the Arduino-ESP32 v3 LEDC peripheral.
-// Pins were chosen off every existing bus (camera, SD_MMC, button, strapping,
-// SPI flash/PSRAM) — see esp32_spec.md §3.1 / §3.2 for the conflict audit.
+// Three discrete GPIO pins driven by LEDC. Dev uses the RGB header pins; POC
+// repurposes EYESPI MISO/MOSI/SCK as GPIO because no display is attached. The
+// Waveshare mapping and pin audit are documented in POC_WIRING.md.
 enum RgbPins : uint8_t {
+#if defined(BOARD_WAVESHARE_POC)
+    RGB_R = 2,  // EYESPI MISO (SCL on a reversed cable)
+    RGB_G = 5,  // EYESPI SCK (INT on a reversed cable)
+    RGB_B = 1,  // EYESPI MOSI (SDA on a reversed cable)
+#else
     RGB_R = 48,
     RGB_G = 47,
     RGB_B = 21,
+#endif
 };
 
 // LEDC channel assignment. DO NOT "fix" these back to 0/1/2: channels 0 and 1

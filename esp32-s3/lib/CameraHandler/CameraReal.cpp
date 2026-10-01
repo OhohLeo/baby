@@ -10,12 +10,27 @@
 
 namespace {
 
-// Freenove ESP32-S3 WROOM CAM / ESP32-S3-EYE pinout. Must match the board's
-// fixed wiring; see examples/Freenove_.../Sketch_32.1_CameraWebServer/camera_pins.h
-// (CAMERA_MODEL_ESP32S3_EYE). The SD card lives on a separate SD_MMC bus
-// (GPIO 38/39/40) and the shutter button on GPIO 0, so none of these collide.
 constexpr int PWDN_GPIO_NUM = -1;
 constexpr int RESET_GPIO_NUM = -1;
+#if defined(BOARD_WAVESHARE_POC)
+// Waveshare ESP32-S3-CAM-OVxxxx official BSP. SCCB shares the already
+// initialized external I2C bus on GPIO8/GPIO7 with the PCF85063A RTC.
+constexpr int XCLK_GPIO_NUM = 38;
+constexpr int SIOD_GPIO_NUM = -1;
+constexpr int SIOC_GPIO_NUM = -1;
+constexpr int Y9_GPIO_NUM = 21;
+constexpr int Y8_GPIO_NUM = 39;
+constexpr int Y7_GPIO_NUM = 40;
+constexpr int Y6_GPIO_NUM = 42;
+constexpr int Y5_GPIO_NUM = 46;
+constexpr int Y4_GPIO_NUM = 48;
+constexpr int Y3_GPIO_NUM = 47;
+constexpr int Y2_GPIO_NUM = 45;
+constexpr int VSYNC_GPIO_NUM = 17;
+constexpr int HREF_GPIO_NUM = 18;
+constexpr int PCLK_GPIO_NUM = 41;
+#else
+// Freenove ESP32-S3 WROOM CAM / ESP32-S3-EYE pinout.
 constexpr int XCLK_GPIO_NUM = 15;
 constexpr int SIOD_GPIO_NUM = 4;
 constexpr int SIOC_GPIO_NUM = 5;
@@ -31,6 +46,7 @@ constexpr int Y2_GPIO_NUM = 11;
 constexpr int VSYNC_GPIO_NUM = 6;
 constexpr int HREF_GPIO_NUM = 7;
 constexpr int PCLK_GPIO_NUM = 13;
+#endif
 
 constexpr int XCLK_FREQ_HZ = 20000000;
 
@@ -589,6 +605,9 @@ auto init() -> bool {
     config.pin_href = HREF_GPIO_NUM;
     config.pin_sccb_sda = SIOD_GPIO_NUM;
     config.pin_sccb_scl = SIOC_GPIO_NUM;
+#if defined(BOARD_WAVESHARE_POC)
+    config.sccb_i2c_port = 0;
+#endif
     config.pin_pwdn = PWDN_GPIO_NUM;
     config.pin_reset = RESET_GPIO_NUM;
     config.xclk_freq_hz = XCLK_FREQ_HZ;

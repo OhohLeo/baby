@@ -12,6 +12,7 @@
 #include "HttpServer.h"
 #include "Logger.h"
 #include "MdnsManager.h"
+#include "PocHardware.h"
 #include "RgbLed.h"
 #include "Transport.h"
 #include "USBMscManager.h"
@@ -45,6 +46,14 @@ static uint32_t s_modeStartMs = 0;
 static bool s_buttonArmed = false;
 static bool s_awaitButtonRelease = false;
 
+bool buttonHeld() {
+#if defined(BOARD_WAVESHARE_POC)
+    return pocHardware::buttonHeld();
+#else
+    return digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW;
+#endif
+}
+
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
 // Classify the press that woke us from deep sleep. MUST run before any other
 // init — see the call site at the top of setup(). Two hazards this guards
@@ -66,9 +75,14 @@ static bool s_awaitButtonRelease = false;
 // NOLINTNEXTLINE(modernize-use-trailing-return-type)
 buttonPress::PressPhase classifyWakePress() {
     rtc_gpio_deinit(BUTTON_GPIO);
+#if defined(BOARD_WAVESHARE_POC)
+    // Restore the shared I2C bus and direct shutter GPIO after deep sleep.
+    (void)pocHardware::init();
+#else
     pinMode(static_cast<int>(BUTTON_GPIO), INPUT_PULLUP);
+#endif
 
-    if (digitalRead(static_cast<int>(BUTTON_GPIO)) != LOW) {
+    if (!buttonHeld()) {
         return buttonPress::PressPhase::Short;
     }
 
@@ -76,7 +90,7 @@ buttonPress::PressPhase classifyWakePress() {
     buttonPress::PressPhase phase = buttonPress::PressPhase::Idle;
     while (phase == buttonPress::PressPhase::Idle) {
         delay(cfg::BUTTON_DEBOUNCE_MS);
-        phase = buttonPress::poll(digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW);
+        phase = buttonPress::poll(buttonHeld());
     }
     buttonPress::reset();
     return phase;
@@ -89,11 +103,13 @@ buttonPress::PressPhase classifyWakePress() {
 // as long as the button is held.
 // cppcheck-suppress unusedFunction
 void waitForButtonRelease() {
+#if !defined(BOARD_WAVESHARE_POC)
     pinMode(static_cast<int>(BUTTON_GPIO), INPUT_PULLUP);
+#endif
     constexpr int RELEASE_STABLE_MS = 50;  // debounce: require a steady release
     int stableMs = 0;
     while (stableMs < RELEASE_STABLE_MS) {
-        stableMs = (digitalRead(static_cast<int>(BUTTON_GPIO)) == HIGH) ? stableMs + 10 : 0;
+        stableMs = !buttonHeld() ? stableMs + 10 : 0;
         delay(10);
     }
     LOG_INFO(TAG_SYS, "Button released");
@@ -101,6 +117,11 @@ void waitForButtonRelease() {
 
 // cppcheck-suppress unusedFunction
 void configureExt1Wakeup() {
+#if defined(BOARD_WAVESHARE_POC)
+    if (!pocHardware::prepareButtonWakeReturn()) {
+        LOG_ERROR(TAG_SYS, "Could not hold EYESPI DC button return low for deep sleep");
+    }
+#endif
     rtc_gpio_pullup_en(BUTTON_GPIO);
     rtc_gpio_pulldown_dis(BUTTON_GPIO);
     // Keep the RTC peripherals powered through deep sleep so the internal
@@ -291,7 +312,7 @@ void handleSerialBenchWake() {
 //                  (physical escape hatch); otherwise start BLE advertising if
 //                  it isn't already running
 void handleButtonWhileAwake() {
-    const bool held = digitalRead(static_cast<int>(BUTTON_GPIO)) == LOW;
+    const bool held = buttonHeld();
 
     if (s_awaitButtonRelease) {
         s_awaitButtonRelease = held;
