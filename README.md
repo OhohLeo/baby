@@ -63,6 +63,30 @@ The status state machine, the branch-name format and the ownership rules are doc
 in [`AGENTS.md`](./AGENTS.md), and enforced by `./features.sh check` — which the pre-commit hook
 and CI both run.
 
+## Build and deploy
+
+From the repository root or from `esp32-s3/`:
+
+```bash
+./build.sh --platform dev                 # Freenove, OV2640 by default
+./build.sh --platform dev --camera OV3660 --deploy
+./build.sh --platform poc --deploy        # Waveshare OV5640
+./build.sh --platform wokwi               # simulator firmware
+```
+
+`--deploy` flashes the selected firmware when a board is connected; use
+`--port /dev/ttyACM0` to select it explicitly. With Wokwi it builds only,
+prints that flashing is skipped, and does not start a simulation.
+POC requires OV5640; `--camera` selects OV2640/OV3660/OV5640 on Dev.
+The platform and camera are validated before compiling.
+
+At the root, `--platform` targets ESP32 only; the explicit form
+`./build.sh esp32-s3 --platform poc --deploy` also works.
+A bare root `./build.sh` still builds both UI and Dev firmware.
+`esp32-s3/deploy.sh` delegates to the same implementation.
+Old positional environment names remain compatibility aliases.
+See [POC wiring](esp32-s3/POC_WIRING.md) for hardware connections.
+
 ## Prerequisites
 
 1. **PlatformIO** (firmware build)

@@ -2,7 +2,7 @@
 
 Wired in from platformio.ini's [base] as `extra_scripts = pre:...`, so it
 applies to every env and every entry point that builds this project —
-build.sh, deploy.sh (which runs its own `pio run --target upload`), test.sh
+build.sh, deploy.sh (which delegates to build.sh --deploy), test.sh
 and a bare `pio run`. Doing it here rather than exporting
 PLATFORMIO_BUILD_FLAGS from build.sh means deploy.sh needs no plumbing and
 there is no way to accidentally clobber ${base.build_flags}.

@@ -50,7 +50,7 @@ esp32:test:
   image: docker:24
   script:
     - docker build -t esp32-ci esp32-s3/
-    - docker run --rm esp32-ci ./build.sh wokwi
+    - docker run --rm esp32-ci ./build.sh --platform wokwi
   rules:
     - changes:
         - esp32-s3/**/*

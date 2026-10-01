@@ -40,10 +40,8 @@ lint() {
 #
 # RUNNING them needs a board or Wokwi, so it stays opt-in: `./test.sh unit run`.
 #
-# Scoped to ONE environment. The four envs differ by camera module and upload
-# settings, none of which decides whether a suite compiles — building all four
-# multiplies the gate's cost by four and its coverage by nothing.
-UNIT_ENV="${UNIT_ENV:-realhw}"
+# Defaults to the Dev platform. Override UNIT_ENV for another PlatformIO target.
+UNIT_ENV="${UNIT_ENV:-dev}"
 
 unit() {
     local mode="${1:-compile}"
@@ -155,7 +153,7 @@ e2e() {
 
 all() {
     info "Running full CI gate..."
-    "$SCRIPT_DIR/build.sh" build
+    "$SCRIPT_DIR/build.sh" --platform dev
     lint
     unit compile
     success "All checks passed"
@@ -171,7 +169,7 @@ case "$MODE" in
     *)
         error "Unknown mode: $MODE"
         echo "Usage: $0 {run|lint|e2e|all} [arg]"
-        echo "  (Building firmware + test suites is now handled by ./build.sh.)"
+        echo "  (Build firmware with ./build.sh; compile test suites with ./test.sh unit.)"
         echo "  run   - Upload firmware to hardware"
         echo "  lint  - Run static analysis (fail on HIGH defects)"
         echo "  e2e   - Run E2E tests. Sub-mode (2nd arg):"
@@ -185,8 +183,8 @@ case "$MODE" in
         echo "                        (default for 'both': refuse if no ESP32-S3 detected)"
         echo ""
         echo "For firmware + test compilation (with optional flash):"
-        echo "  ./build.sh                # build only"
-        echo "  ./build.sh --deploy       # build + flash to connected ESP32-S3"
+        echo "  ./build.sh --platform dev       # build only"
+        echo "  ./build.sh --platform poc --deploy  # build + flash Waveshare"
         echo "  ./build.sh --help"
         exit 1
         ;;

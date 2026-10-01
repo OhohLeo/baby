@@ -1,129 +1,112 @@
 #!/usr/bin/env bash
 #
-# Build the ESP32-S3 firmware and (optionally) flash it to a connected board.
-#
-# Compiles the main firmware only. Test suites are compiled separately
-# (see ./test.sh). With --deploy, flashes the firmware to the first detected
-# ESP32-S3 serial port by shelling out to the existing ./deploy.sh.
+# Build ESP32 firmware; optionally flash the selected platform.
 #
 # Usage:
-#   ./build.sh                          # build firmware, no flash
-#   ./build.sh build                    #   "   (explicit form)
-#   ./build.sh wokwi                    # build wokwi env firmware
-#   ./build.sh --deploy                 # build realhw + flash if a board is
-#                                       #   detected on /dev/ttyACM* or /dev/ttyUSB*
-#   ./build.sh --deploy -p /dev/ttyUSB0 # same, override port
-#   ./build.sh --deploy -c OV2640       # same, override camera (maps to env)
-#   ./build.sh --deploy -c OV2640 -p /dev/ttyUSB0
-#   ./build.sh --enable-usb-msc --deploy -c OV2640   # + USB SD-card sharing
-#   ./build.sh -h | --help
+#   ./build.sh --platform dev|poc|wokwi [--deploy] [options]
+#   ./build.sh --platform dev --camera OV3660 --deploy --port /dev/ttyUSB0
+#   ./build.sh --platform poc --deploy
+#   ./build.sh --platform wokwi
 #
-# Notes:
-#   --deploy requires a real-hardware env (default realhw). It is silently
-#   skipped for the wokwi env (simulator-only) and when no board is detected.
+# Options:
+#   -b, --platform NAME  dev (default), poc or wokwi
+#   -c, --camera NAME    Dev: OV2640 (default), OV3660, OV5640; POC: OV5640
+#   -p, --port PATH      Upload port; otherwise detect the first serial device
+#   --deploy            Flash after building; Wokwi builds only
+#   --enable-usb-msc     Enable USB SD sharing (ignored for Wokwi)
+#   --print-env         Print resolved PlatformIO environment without building
+#   -h, --help          Show this help
 #
-#   --enable-usb-msc sets USB_MSC=1 for BOTH the build below and the forwarded
-#   deploy.sh, so the firmware that is compiled is the one that gets flashed.
-#   It builds in USB-OTG mode (-DARDUINO_USB_MODE=0 -DENABLE_USB_MSC=1); see
-#   scripts/usb_msc_flag.py and deploy.sh --help for the details and caveats.
-#   Not meaningful for the wokwi env, which has no USB device model.
-#
-# Run from the repo root as `./build.sh esp32-s3`, or directly from
-# esp32-s3/ as `./build.sh`.
+# Without a connected board, --deploy leaves the firmware built and skips flash.
+# Legacy positional environment names remain accepted for compatibility.
+# From the repository root: ./build.sh esp32-s3 --platform poc --deploy
+# or ./build.sh --platform poc --deploy.
 set -euo pipefail
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-info()    { echo -e "\033[1;34m[INFO]\033[0m $*"; }
-success() { echo -e "\033[1;32m[PASS]\033[0m $*"; }
-error()   { echo -e "\033[1;31m[FAIL]\033[0m $*" >&2; }
-
-usage() {
-    sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'
-    exit "${1:-0}"
-}
-
-# Parse args. A leading bare token is the PlatformIO env (e.g. wokwi).
-# --deploy enables flashing; -p/-c are forwarded to deploy.sh.
-ENV=""
-DEPLOY=0
-PORT=""
+usage() { sed -n '3,/^set -/p' "$0" | sed '$d;s/^# \{0,1\}//'; }
+fail() { echo "Error: $*" >&2; exit 1; }
+require_value() { [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || fail "$1 requires a value"; }
+PLATFORM=""
 CAMERA=""
+PORT=""
+DEPLOY=0
+PRINT_ENV=0
+
+select_platform() {
+    local value="${1,,}"
+    [[ -z "$PLATFORM" || "$PLATFORM" == "$value" ]] || fail "Conflicting platforms"
+    PLATFORM="$value"
+}
+select_camera() {
+    local value="${1^^}"
+    [[ -z "$CAMERA" || "$CAMERA" == "$value" ]] || fail "Conflicting cameras"
+    CAMERA="$value"
+}
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -h|--help) usage 0 ;;
-        --deploy)  DEPLOY=1; shift ;;
-        -p|--port)   PORT="$2";   shift 2 ;;
-        -c|--camera) CAMERA="$2"; shift 2 ;;
-        # Exported so it reaches BOTH `pio run` below and the deploy.sh child
-        # (which compiles again via --target upload). Setting it on only one of
-        # them would build one firmware and flash a different one.
+        -h|--help) usage; exit 0 ;;
+        -b|--platform) require_value "$@"; select_platform "$2"; shift 2 ;;
+        -c|--camera) require_value "$@"; select_camera "$2"; shift 2 ;;
+        -p|--port) require_value "$@"; PORT="$2"; shift 2 ;;
+        --deploy) DEPLOY=1; shift ;;
+        --print-env) PRINT_ENV=1; shift ;;
         --enable-usb-msc) export USB_MSC=1; shift ;;
-        build)     ENV=""; shift ;;  # explicit "build only" — use default_envs
-        wokwi|realhw|realhw_ov3660|realhw_ov5640)
-                   ENV="$1"; shift ;;
-        *)         error "Unknown option: $1"; usage 1 ;;
+        dev|poc|wokwi) select_platform "$1"; shift ;;
+        realhw) select_platform dev; select_camera OV2640; shift ;;
+        realhw_ov3660) select_platform dev; select_camera OV3660; shift ;;
+        realhw_ov5640) select_platform dev; select_camera OV5640; shift ;;
+        build) shift ;;
+        *) fail "Unknown option: $1" ;;
     esac
 done
-
-# Detect a connected ESP32-S3 serial port. Echoes the port path, empty if none.
-_detect_esp32_port() {
-    pio device list 2>/dev/null | grep -Eo "^/dev/(ttyACM|ttyUSB)[0-9]+" | head -n1
-}
-
-env_flag=""
-if [[ -n "$ENV" ]]; then
-    env_flag="-e $ENV"
+PLATFORM="${PLATFORM:-dev}"
+case "$PLATFORM" in
+    dev)
+        CAMERA="${CAMERA:-OV2640}"
+        case "$CAMERA" in
+            OV2640) ENV=dev ;;
+            OV3660) ENV=realhw_ov3660 ;;
+            OV5640) ENV=realhw_ov5640 ;;
+            *) fail "Unsupported Dev camera: $CAMERA" ;;
+        esac ;;
+    poc)
+        CAMERA="${CAMERA:-OV5640}"
+        [[ "$CAMERA" == OV5640 ]] || fail "Platform poc requires camera OV5640"
+        ENV=poc ;;
+    wokwi)
+        [[ -z "$CAMERA" ]] || fail "--camera is not supported for Wokwi"
+        ENV=wokwi ;;
+    *) fail "Unsupported platform: $PLATFORM (expected dev, poc or wokwi)" ;;
+esac
+if [[ "$PRINT_ENV" -eq 1 ]]; then
+    printf '%s\n' "$ENV"
+    exit 0
 fi
-
-# The simulator has no USB device model, and the wokwi env builds with -Werror
-# over code that can never run there. Drop the knob rather than produce a
-# simulator firmware carrying a USB stack nobody asked for.
-if [[ "$ENV" == "wokwi" && "${USB_MSC:-0}" != "0" ]]; then
-    info "--enable-usb-msc ignored for wokwi env (simulator has no USB device model)."
+if [[ "$PLATFORM" == wokwi && "${USB_MSC:-0}" != 0 ]]; then
+    echo "USB MSC ignored for Wokwi (no USB device model)."
     unset USB_MSC
 fi
-
-info "Building main firmware..."
-pio run -d "$SCRIPT_DIR" $env_flag
-success "Main firmware built"
-
-if [[ "$DEPLOY" -eq 0 ]]; then
+build_only() {
+    echo "Building platform $PLATFORM (env=$ENV)..."
+    pio run -d "$SCRIPT_DIR" -e "$ENV"
+}
+[[ "$DEPLOY" -eq 1 ]] || { build_only; exit 0; }
+if [[ "$PLATFORM" == wokwi ]]; then
+    build_only
+    echo "--deploy: Wokwi is simulator-only; firmware built, no hardware flashed."
     exit 0
 fi
-
-if [[ "$ENV" == "wokwi" ]]; then
-    info "--deploy ignored for wokwi env (simulator-only)."
-    exit 0
-fi
-
-# Resolve port: explicit -p wins, else auto-detect, else fallback to default.
 if [[ -z "$PORT" ]]; then
-    PORT="$(_detect_esp32_port)"
-    if [[ -z "$PORT" ]]; then
-        PORT="/dev/ttyACM0"
-    fi
+    PORT="$(pio device list 2>/dev/null | awk '/^\/dev\/(ttyACM|ttyUSB)[0-9]+/ && !found { print $1; found=1 }' || true)"
 fi
-
-# Map camera to env (mirrors deploy.sh).
-if [[ -z "$CAMERA" ]]; then
-    CAMERA="OV3660"
-fi
-case "${CAMERA^^}" in
-    OV3660) DEPLOY_ENV="realhw_ov3660" ;;
-    OV2640) DEPLOY_ENV="realhw" ;;
-    OV5640) DEPLOY_ENV="realhw_ov5640" ;;
-    *)
-        error "Unsupported camera: '$CAMERA' (expected OV3660, OV2640 or OV5640)"
-        exit 1
-        ;;
-esac
-
-if [[ ! -e "$PORT" ]]; then
-    info "No ESP32-S3 detected at $PORT; firmware left built (not flashed)."
+if [[ -z "$PORT" || ! -e "$PORT" ]]; then
+    build_only
+    echo "No board detected${PORT:+ at $PORT}; firmware built, flash skipped."
     exit 0
 fi
-
-info "Deploying env '$DEPLOY_ENV' (camera ${CAMERA^^}) to $PORT ..."
-"$SCRIPT_DIR/deploy.sh" -p "$PORT" -c "$CAMERA"
-success "Firmware deployed to $PORT"
+# One pio invocation: the upload target builds first, and even a no-op
+# PlatformIO build costs ~100 s here (LDF scan + SCons up-to-date checks).
+echo "Building and flashing platform $PLATFORM (env=$ENV) to $PORT..."
+pio run -d "$SCRIPT_DIR" -e "$ENV" --target upload --upload-port "$PORT"
+echo "Firmware deployed to $PORT"

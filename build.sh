@@ -15,7 +15,8 @@
 #   ./build.sh ui --deploy               # build APK + adb install if device connected
 #   ./build.sh ui --no-install           # DEPRECATED no-op (kept for back-compat)
 #   ./build.sh esp32-s3                  # build only the ESP32-S3 firmware
-#   ./build.sh esp32-s3 --deploy -c OV2640  # build firmware + flash to connected board
+#   ./build.sh --platform poc --deploy  # ESP32 only, Waveshare POC
+#   ./build.sh esp32-s3 --platform dev --deploy -c OV2640
 #   ./build.sh --help
 #
 # --deploy may appear before or after the target name. Extra args after the
@@ -30,7 +31,7 @@ error()   { echo -e "\033[1;31m[FAIL]\033[0m $*" >&2; }
 
 usage() {
     # Extract the comment block header (lines 3-20) as the help text.
-    sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,/^set -/p' "$0" | sed '$d;s/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -69,6 +70,10 @@ if [[ "$TARGET" == "-h" || "$TARGET" == "--help" ]]; then
 fi
 
 case "$TARGET" in
+    --platform|-b)
+        [[ "$DEPLOY" -eq 1 ]] && set -- "$@" --deploy
+        build_esp32 "$@"
+        ;;
     "")
         if [[ "$DEPLOY" -eq 1 ]]; then
             build_ui --deploy

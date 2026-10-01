@@ -67,8 +67,9 @@ When reviewing `feature.md`, if you find technical details that belong in `esp32
    - Address any compilation errors or warnings before proceeding.
 5. **Testing**:
    - Validate the firmware in the Wokwi simulator or on real hardware if available.
-   - Use `./build.sh` to compile all test suites without uploading.
-   - Use `./build.sh --deploy` to build and flash the firmware to hardware.
+   - Use `./test.sh unit` to compile all test suites without uploading.
+   - Use `./build.sh --platform dev|poc|wokwi` to build the selected firmware.
+   - Add `--deploy` to flash Dev/POC; Wokwi builds only and skips hardware upload.
    - Ensure the feature works as expected and does not interfere with existing functionality.
 6. **Post-Implementation Test Validation** (mandatory after feature implementation):
    - After all feature commits are complete, run the full test suite:
