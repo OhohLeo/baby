@@ -48,7 +48,12 @@ constexpr int HREF_GPIO_NUM = 7;
 constexpr int PCLK_GPIO_NUM = 13;
 #endif
 
-constexpr int XCLK_FREQ_HZ = 20000000;
+// Sensor master clock. Overridable per build (-DCAMERA_XCLK_FREQ_HZ=...) so
+// the bench can trade frame rate for less clock noise on the sensor.
+#ifndef CAMERA_XCLK_FREQ_HZ
+#define CAMERA_XCLK_FREQ_HZ 20000000
+#endif
+constexpr int XCLK_FREQ_HZ = CAMERA_XCLK_FREQ_HZ;
 
 // Capture resolution. Override per environment with
 // -DPHOTO_FRAMESIZE=FRAMESIZE_xxx (see framesize_t in esp_camera). Default QXGA
@@ -76,6 +81,36 @@ constexpr int OV_FAMILY_SATURATION = -2;
 #ifndef OV2640_GAIN_CEILING
 #define OV2640_GAIN_CEILING GAINCEILING_16X
 #endif
+
+// OV5640 AEC max exposure, in lines, for the 60 Hz (0x3A02/03) and 50 Hz
+// (0x3A14/15) banding paths. esp32-camera's table caps both at 0x03D8 = 984,
+// about half the QXGA frame (VTS 0x07B0 = 1968), so in a dim room AE runs out
+// of exposure early and reaches for gain — and at high gain this sensor's
+// column noise shows as fine vertical stripes across the frame (bench,
+// Waveshare POC: strong indoors, nearly gone in bright light). OmniVision's
+// app note (QSXGA JPEG capture) sets the full VTS, with 6 x 50 Hz / 8 x 60 Hz
+// max bands (0x3A0E / 0x3A0D). Written after esp_camera_init(), which is the
+// only set_framesize call this firmware makes.
+constexpr int OV5640_MAX_EXPOSURE_LINES = 0x07B0;
+constexpr int OV5640_AEC_MAX_EXPO_60HZ_HI = 0x3A02;
+constexpr int OV5640_AEC_MAX_EXPO_60HZ_LO = 0x3A03;
+constexpr int OV5640_AEC_MAX_EXPO_50HZ_HI = 0x3A14;
+constexpr int OV5640_AEC_MAX_EXPO_50HZ_LO = 0x3A15;
+constexpr int OV5640_AEC_MAX_BANDS_60HZ = 0x3A0D;
+constexpr int OV5640_AEC_MAX_BANDS_50HZ = 0x3A0E;
+
+auto applyOv5640StillExposure(sensor_t* s) -> void {
+    const int hi = (OV5640_MAX_EXPOSURE_LINES >> 8) & 0xFF;
+    const int lo = OV5640_MAX_EXPOSURE_LINES & 0xFF;
+    if (s->set_reg(s, OV5640_AEC_MAX_EXPO_60HZ_HI, 0xFF, hi) != 0 ||
+        s->set_reg(s, OV5640_AEC_MAX_EXPO_60HZ_LO, 0xFF, lo) != 0 ||
+        s->set_reg(s, OV5640_AEC_MAX_EXPO_50HZ_HI, 0xFF, hi) != 0 ||
+        s->set_reg(s, OV5640_AEC_MAX_EXPO_50HZ_LO, 0xFF, lo) != 0 ||
+        s->set_reg(s, OV5640_AEC_MAX_BANDS_60HZ, 0x3F, 0x08) != 0 ||
+        s->set_reg(s, OV5640_AEC_MAX_BANDS_50HZ, 0x3F, 0x06) != 0) {
+        LOG_WARNING(TAG_CAM, "[CAM] OV5640 max-exposure write failed");
+    }
+}
 
 // Default mains frequency, overridable per build. 50 Hz covers Europe, most of
 // Asia and Africa; set -DCAMERA_LIGHT_FREQ_DEFAULT=1 for 60 Hz (North America,
@@ -205,7 +240,10 @@ auto applyBaseProfile(sensor_t* s) -> void {
         case OV5640_PID:
             // ov3660.c and ov5640.c ship byte-identical setter implementations,
             // so these two share a branch.
-            s->set_brightness(s, OV_FAMILY_BRIGHTNESS);
+            // Not on OV5640: there set_brightness(+1) is a flat +16 offset in
+            // the digital effects block (0x5587), which lifts the blacks into
+            // a milky, low-contrast haze (bench, Waveshare POC).
+            s->set_brightness(s, s->id.PID == OV5640_PID ? 0 : OV_FAMILY_BRIGHTNESS);
             s->set_saturation(s, OV_FAMILY_SATURATION);
             if (s->id.PID == OV3660_PID) {
                 // Mounting orientation, not a sensor property — kept exactly as
@@ -214,6 +252,8 @@ auto applyBaseProfile(sensor_t* s) -> void {
                 // Left alone for OV5640: that env is new and unverified, so
                 // guessing a flip would be worse than not flipping.
                 s->set_vflip(s, 1);
+            } else {
+                applyOv5640StillExposure(s);
             }
             // NEVER call set_gainceiling on this family. The setter writes its
             // RAW argument as a 6.4 fixed-point gain into 0x3A18/0x3A19, not the
