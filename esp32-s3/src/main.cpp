@@ -69,6 +69,13 @@ void setup() {
     if (!pocHardware::init()) {
         LOG_WARNING(TAG_SYS, "POC I2C bus init failed; RTC unavailable");
     }
+    uint8_t exioBefore = 0;
+    if (pocHardware::releaseSdD3(exioBefore)) {
+        LOG_INFO(TAG_SYS, "POC expander EXIO levels 0x%02x -> SD D3 (EXIO2) high",
+                 static_cast<unsigned>(exioBefore));
+    } else {
+        LOG_WARNING(TAG_SYS, "POC I/O expander unreachable; SD D3 left as is");
+    }
 #endif
     // SD mutex must exist before the Core-1 capture task can contend for it.
     storage::initSdLock();
@@ -108,6 +115,7 @@ void setup() {
     // runs untouched. Compiled out for Wokwi: no SD in the sim, and
     // ensureMounted()'s bounded retries must not delay timing-sensitive sim
     // witnesses.
+    (void)storage::mountAtBoot();  // patient first mount; load() then finds it mounted
     (void)bootConfig::load();
     if (bootConfig::active()) {
         LOG_WARNING(TAG_SYS,

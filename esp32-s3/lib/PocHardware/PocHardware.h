@@ -27,6 +27,15 @@ bool buttonHeld();
 // pull the EXT1 shutter input low while the CPU is asleep.
 bool prepareButtonWakeReturn();
 
+// Drives the SD slot's D3 (expander EXIO2) high. At power-on the CH32V003
+// expander pulls it low over the board's 10 k pull-up, and a card that sees
+// D3 low at its first command latches SPI mode until power is removed, so
+// SD-mode init times out (send_op_cond 0x107). Every other EXIO keeps the
+// level it reads back now (CAM_PWDN, BAT_EN, ...); EXIO7 (CHG_DET) stays an
+// input. `levelsBefore` gets the pin levels read before the write, for the
+// boot log. Call after init(), before the first SD_MMC.begin().
+bool releaseSdD3(uint8_t& levelsBefore);
+
 // Reads the PCF85063A calendar. Returns false for I2C errors, invalid BCD/ranges
 // or when the oscillator-stop (VL) flag says the time cannot be trusted.
 bool readRtc(DateTime& out);

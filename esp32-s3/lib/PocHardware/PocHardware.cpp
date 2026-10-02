@@ -14,6 +14,11 @@ namespace pocHardware {
 namespace {
 
 constexpr uint8_t kRtcSeconds = 0x04;
+constexpr uint8_t kExioDirection = 0x02;  // bit = 1 -> output
+constexpr uint8_t kExioOutput = 0x03;
+constexpr uint8_t kExioInput = 0x04;
+constexpr uint8_t kExioSdD3 = 1U << 2U;
+constexpr uint8_t kExioChargeDetect = 1U << 7U;
 
 bool s_initialized = false;
 bool s_ready = false;
@@ -30,6 +35,13 @@ bool readRegisters(uint8_t address, uint8_t reg, uint8_t* out, size_t count) {
 
 bool readRegister(uint8_t address, uint8_t reg, uint8_t& out) {
     return readRegisters(address, reg, &out, 1);
+}
+
+bool writeRegister(uint8_t address, uint8_t reg, uint8_t value) {
+    Wire.beginTransmission(address);
+    Wire.write(reg);
+    Wire.write(value);
+    return Wire.endTransmission() == 0;
 }
 
 uint8_t fromBcd(uint8_t value) {
@@ -70,6 +82,16 @@ bool prepareButtonWakeReturn() {
     return rtc_gpio_init(returnPin) == ESP_OK &&
            rtc_gpio_set_direction(returnPin, RTC_GPIO_MODE_OUTPUT_ONLY) == ESP_OK &&
            rtc_gpio_set_level(returnPin, 0) == ESP_OK && rtc_gpio_hold_en(returnPin) == ESP_OK;
+}
+
+bool releaseSdD3(uint8_t& levelsBefore) {
+    if (!s_ready && !init()) return false;
+    if (!readRegister(cfg::IO_EXPANDER_ADDRESS, kExioInput, levelsBefore)) return false;
+    // Output first, so no pin glitches when the direction write turns it on.
+    const uint8_t outputs = static_cast<uint8_t>(levelsBefore | kExioSdD3);
+    return writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioOutput, outputs) &&
+           writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioDirection,
+                         static_cast<uint8_t>(~kExioChargeDetect));
 }
 
 bool readRtc(DateTime& out) {
@@ -117,6 +139,10 @@ bool init() { return true; }
 bool ready() { return true; }
 bool buttonHeld() { return false; }
 bool prepareButtonWakeReturn() { return true; }
+bool releaseSdD3(uint8_t& levelsBefore) {
+    levelsBefore = 0;
+    return true;
+}
 bool readRtc(DateTime&) { return false; }
 bool formatIso8601(const DateTime&, char*, size_t) { return false; }
 }  // namespace pocHardware

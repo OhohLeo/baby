@@ -7,6 +7,10 @@
 namespace storage {
 
 bool initStorage();
+
+// Boot-time mount with the longer retry window (cfg::SD_BOOT_INIT_RETRY_COUNT).
+// Call once from setup(), before anything else touches the card.
+bool mountAtBoot();
 bool saveFile(const char* path, const uint8_t* buf, size_t len);
 
 // Ensure a single-level directory exists (creates it if missing). Returns true

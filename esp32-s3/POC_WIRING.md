@@ -94,7 +94,9 @@ is added here.
 ## Board pin audit
 
 - OV5640: XCLK38, PCLK41, VSYNC17, HREF18, D0..D7 = 45,47,48,46,42,40,39,21
-- SD_MMC 1-bit: CLK16, CMD43, D0=44
+- SD_MMC 1-bit: CLK16, CMD43, D0=44; CS/D3 is EXIO2 on the CH32V003 I/O expander
+  (I2C 0x24), pulled low at power-on and driven high at boot by
+  `pocHardware::releaseSdD3()` — without it the card latches SPI mode (0x107)
 - I2C shared with RTC/camera control: SCL7, SDA8
 - RGB: R=GPIO2, G=GPIO5, B=GPIO1
 - Button / EXT1 wake: GPIO6 (TCS sense), GPIO3 (DC return held LOW)

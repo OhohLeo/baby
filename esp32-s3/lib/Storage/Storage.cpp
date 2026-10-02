@@ -64,36 +64,52 @@ void storage::unlockSd() {
     }
 }
 
-// cppcheck-suppress unusedFunction
-auto storage::initStorage() -> bool {
+namespace {
+
+auto mountWithRetries(uint32_t attempts) -> bool {
     // 1-bit SD_MMC on the board's dedicated SD pins. setPins() must precede
     // begin(); the 4th arg (1-bit mode) keeps us off pins the camera uses.
     if (s_suspended) {
         LOG_WARNING(TAG_STRG, "SD init refused — card suspended (another owner holds it)");
         return false;
     }
-    SdLock guard;
+    storage::SdLock guard;
     if (!guard.held()) {
         return false;
     }
     SD_MMC.setPins(cfg::SdMmcPins::SD_MMC_CLK, cfg::SdMmcPins::SD_MMC_CMD,
                    cfg::SdMmcPins::SD_MMC_D0);
-    for (uint8_t attempt = 1; attempt <= cfg::SD_INIT_RETRY_COUNT; ++attempt) {
-        LOG_INFO(TAG_STRG, "SD init attempt %u/%u", attempt, cfg::SD_INIT_RETRY_COUNT);
+    for (uint32_t attempt = 1; attempt <= attempts; ++attempt) {
+        LOG_INFO(TAG_STRG, "SD init attempt %lu/%lu", static_cast<unsigned long>(attempt),
+                 static_cast<unsigned long>(attempts));
         if (SD_MMC.begin("/sdcard", true)) {
             LOG_INFO(TAG_STRG, "SD card initialized (SD_MMC 1-bit mode)");
             s_mounted = true;
             return true;
         }
-        LOG_WARNING(TAG_STRG, "SD init attempt %u failed", attempt);
-        if (attempt < cfg::SD_INIT_RETRY_COUNT) {
-            delay(cfg::SD_INIT_RETRY_DELAY_MS);
+        LOG_WARNING(TAG_STRG, "SD init attempt %lu failed", static_cast<unsigned long>(attempt));
+        if (attempt < attempts) {
+            const uint32_t backoff = cfg::SD_INIT_RETRY_DELAY_MS << (attempt - 1U);
+            delay(backoff < cfg::SD_INIT_RETRY_DELAY_MAX_MS ? backoff
+                                                           : cfg::SD_INIT_RETRY_DELAY_MAX_MS);
         }
     }
-    LOG_ERROR(TAG_STRG, "SD card initialization failed after %u attempts",
-              cfg::SD_INIT_RETRY_COUNT);
+    LOG_ERROR(TAG_STRG, "SD card initialization failed after %lu attempts",
+              static_cast<unsigned long>(attempts));
     s_mounted = false;
     return false;
+}
+
+}  // namespace
+
+// cppcheck-suppress unusedFunction
+auto storage::initStorage() -> bool { return mountWithRetries(cfg::SD_INIT_RETRY_COUNT); }
+
+auto storage::mountAtBoot() -> bool {
+    if (s_mounted) {
+        return true;
+    }
+    return mountWithRetries(cfg::SD_BOOT_INIT_RETRY_COUNT);
 }
 
 auto storage::ensureMounted() -> bool {

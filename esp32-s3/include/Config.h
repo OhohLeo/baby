@@ -50,6 +50,9 @@ enum I2cPins : uint8_t {
 };
 constexpr uint32_t I2C_FREQUENCY_HZ = 400000;
 constexpr uint8_t PCF85063A_ADDRESS = 0x51;
+// On-board CH32V003 running Waveshare's I/O-expander firmware (EXIO0..7).
+// EXIO2 drives the SD slot's CS/D3 line; see pocHardware::releaseSdD3().
+constexpr uint8_t IO_EXPANDER_ADDRESS = 0x24;
 #endif
 
 // ---------------------------------------------------------------------------
@@ -88,8 +91,16 @@ constexpr uint8_t RGB_PWM_RES_BITS = 8;     // 0–255 duty
 constexpr uint16_t RGB_DUTY_MAX = 255;      // (1 << RGB_PWM_RES_BITS) - 1
 // ---------------------------------------------------------------------------
 
+// Lazy remounts (ensureMounted() from capture / GET /photos) stay short: they
+// can run on an HTTP handler. The boot mount gets a longer window — the card
+// keeps power across an ESP32 reset, so a reset mid-write (flash, RESET,
+// opening the native USB port) can leave it unresponsive for a while. Backoff
+// doubles from SD_INIT_RETRY_DELAY_MS up to the cap: ~0.6 s for the lazy path,
+// ~3.4 s at boot, nothing when the card answers right away.
 constexpr uint32_t SD_INIT_RETRY_COUNT = 3;
+constexpr uint32_t SD_BOOT_INIT_RETRY_COUNT = 6;
 constexpr uint32_t SD_INIT_RETRY_DELAY_MS = 200;
+constexpr uint32_t SD_INIT_RETRY_DELAY_MAX_MS = 1000;
 
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
 // Upper bound on a saved frame. Sized for QXGA (2048x1536) JPEGs at quality 10,
