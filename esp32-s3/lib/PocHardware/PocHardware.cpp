@@ -19,6 +19,8 @@ constexpr uint8_t kExioOutput = 0x03;
 constexpr uint8_t kExioInput = 0x04;
 constexpr uint8_t kExioSdD3 = 1U << 2U;
 constexpr uint8_t kExioChargeDetect = 1U << 7U;
+constexpr uint32_t kExioSettleMs = 10;
+constexpr int kExioWriteAttempts = 3;
 
 bool s_initialized = false;
 bool s_ready = false;
@@ -84,14 +86,30 @@ bool prepareButtonWakeReturn() {
            rtc_gpio_set_level(returnPin, 0) == ESP_OK && rtc_gpio_hold_en(returnPin) == ESP_OK;
 }
 
-bool releaseSdD3(uint8_t& levelsBefore) {
+bool releaseSdD3(uint8_t& levelsBefore, uint8_t& levelsAfter) {
     if (!s_ready && !init()) return false;
     if (!readRegister(cfg::IO_EXPANDER_ADDRESS, kExioInput, levelsBefore)) return false;
-    // Output first, so no pin glitches when the direction write turns it on.
+    // The CH32V003 serves I2C in firmware and, on bench, silently dropped the
+    // second of two back-to-back register writes: only the first one ever took
+    // effect. So every write is followed by a settle delay, and the output
+    // write is repeated until EXIO2 reads back high.
     const uint8_t outputs = static_cast<uint8_t>(levelsBefore | kExioSdD3);
-    return writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioOutput, outputs) &&
-           writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioDirection,
-                         static_cast<uint8_t>(~kExioChargeDetect));
+    if (!writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioDirection,
+                       static_cast<uint8_t>(~kExioChargeDetect))) {
+        return false;
+    }
+    delay(kExioSettleMs);
+    for (int attempt = 0; attempt < kExioWriteAttempts; ++attempt) {
+        if (writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioOutput, outputs)) {
+            delay(kExioSettleMs);
+            if (readRegister(cfg::IO_EXPANDER_ADDRESS, kExioInput, levelsAfter) &&
+                (levelsAfter & kExioSdD3) != 0) {
+                return true;
+            }
+        }
+        delay(kExioSettleMs);
+    }
+    return false;
 }
 
 bool readRtc(DateTime& out) {
@@ -139,8 +157,9 @@ bool init() { return true; }
 bool ready() { return true; }
 bool buttonHeld() { return false; }
 bool prepareButtonWakeReturn() { return true; }
-bool releaseSdD3(uint8_t& levelsBefore) {
+bool releaseSdD3(uint8_t& levelsBefore, uint8_t& levelsAfter) {
     levelsBefore = 0;
+    levelsAfter = 0;
     return true;
 }
 bool readRtc(DateTime&) { return false; }

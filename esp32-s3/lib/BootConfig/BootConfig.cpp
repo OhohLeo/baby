@@ -69,7 +69,9 @@ bool parse(const char* json, Config& out) {
 
 bool load() {
     s_config = Config{};
-    if (!storage::ensureMounted()) {
+    // isMounted(), not ensureMounted(): setup() has just run the patient boot
+    // mount, and a second retry round would only add ~0.6 s to a failed boot.
+    if (!storage::isMounted()) {
         // No card, no diagnostic — silent by design: the stock (production)
         // boot has no reason to mention a file that cannot exist.
         return false;

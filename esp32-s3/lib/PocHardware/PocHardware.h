@@ -32,9 +32,10 @@ bool prepareButtonWakeReturn();
 // D3 low at its first command latches SPI mode until power is removed, so
 // SD-mode init times out (send_op_cond 0x107). Every other EXIO keeps the
 // level it reads back now (CAM_PWDN, BAT_EN, ...); EXIO7 (CHG_DET) stays an
-// input. `levelsBefore` gets the pin levels read before the write, for the
-// boot log. Call after init(), before the first SD_MMC.begin().
-bool releaseSdD3(uint8_t& levelsBefore);
+// input. `levelsBefore`/`levelsAfter` get the pin levels read around the
+// write, for the boot log; false also when EXIO2 does not read back high.
+// Call after init(), before the first SD_MMC.begin().
+bool releaseSdD3(uint8_t& levelsBefore, uint8_t& levelsAfter);
 
 // Reads the PCF85063A calendar. Returns false for I2C errors, invalid BCD/ranges
 // or when the oscillator-stop (VL) flag says the time cannot be trusted.

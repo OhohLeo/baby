@@ -70,11 +70,13 @@ void setup() {
         LOG_WARNING(TAG_SYS, "POC I2C bus init failed; RTC unavailable");
     }
     uint8_t exioBefore = 0;
-    if (pocHardware::releaseSdD3(exioBefore)) {
-        LOG_INFO(TAG_SYS, "POC expander EXIO levels 0x%02x -> SD D3 (EXIO2) high",
-                 static_cast<unsigned>(exioBefore));
+    uint8_t exioAfter = 0;
+    if (pocHardware::releaseSdD3(exioBefore, exioAfter)) {
+        LOG_INFO(TAG_SYS, "POC expander EXIO 0x%02x -> 0x%02x, SD D3 (EXIO2) high",
+                 static_cast<unsigned>(exioBefore), static_cast<unsigned>(exioAfter));
     } else {
-        LOG_WARNING(TAG_SYS, "POC I/O expander unreachable; SD D3 left as is");
+        LOG_WARNING(TAG_SYS, "POC expander: SD D3 (EXIO2) not high (0x%02x -> 0x%02x)",
+                    static_cast<unsigned>(exioBefore), static_cast<unsigned>(exioAfter));
     }
 #endif
     // SD mutex must exist before the Core-1 capture task can contend for it.
