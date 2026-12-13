@@ -30,8 +30,8 @@ services:
       # Command — app→device well-known opcodes (UTF-8 strings):
       # SCAN_WIFI, CONNECT:<ssid>:<password>,
       # HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP,
-      # STATUS, CAPTURE, GET_CAM, SET_CAM:<key>=<value>, GET_CLOCK,
-      # SET_CLOCK:<utc>,<utc_offset>, and
+      # STATUS, GET_BATTERY, CAPTURE, GET_CAM, SET_CAM:<key>=<value>,
+      # GET_CLOCK, SET_CLOCK:<utc>,<utc_offset>, and
       # SWITCH:<kind> (NEW — switchable-transport feature; see below).
       #
       # Vocabulary vs. the prior feature:
@@ -96,6 +96,14 @@ services:
       # STATUS (NORMATIVE, v2): non-mutating query. The device MUST NOT change
       # currentMode, tear down a link, or otherwise mutate state. Reply is a
       # single TRANSPORT:<kind> notify (see Status characteristic).
+      #
+      # GET_BATTERY (NORMATIVE, poc-battery): bare UTF-8 opcode, no arguments.
+      # Replies with one cached BATTERY:<mv>,<pct>,<state> Status token.
+      # It never reads hardware in a BLE callback. It is a valid command and
+      # resets the inactivity timer. STATUS remains transport-only. Older
+      # firmware ignores this unknown command; a client must time out this
+      # optional feature without failing the connection or other functions.
+      # HTTP parity is GET /battery (BatteryStatus).
       #
       # CAPTURE (NORMATIVE, remote-photo): bare UTF-8 string with no argument.
       # Triggers one JPEG capture on the device camera and stores it under
@@ -189,8 +197,11 @@ services:
       # notification.
       # SLEEP is a manual sleep request: the device runs the same sleep
       # sequence as the inactivity-timeout path (emit GOING_TO_SLEEP on the
-      # Status characteristic, take a short flush window, then deep-sleep,
-      # severing the BLE link). SLEEP is a valid command and resets the
+      # Status characteristic, take a short flush window, then sever the BLE
+      # link and turn radios off). Normally this enters deep sleep. On the
+      # Waveshare PoC an active charge can keep only charge monitoring and the
+      # white LED running. Battery timer wakes never resume radio services or
+      # capture photos. SLEEP is a valid command and resets the
       # inactivity timer before the sleep sequence runs.
       #
       # SWITCH:<kind> (NORMATIVE, switchable-transport): request the device
@@ -249,7 +260,8 @@ services:
       # `:`-separated argument: LINK_READY, PONG, NETWORKS:<csv>,
       # CONNECTED:<mode>, WIFI_READY:<ip>, WIFI_FAILED,
       # LOG_REFUSED_MTU:<negotiated_mtu>, GOING_TO_SLEEP,
-      # TRANSPORT:<kind>, PHOTO:<id>, PHOTO_FAILED, CAM:<csv>, CLOCK:<csv>,
+      # TRANSPORT:<kind>, BATTERY:<mv>,<pct>,<state>, PHOTO:<id>, PHOTO_FAILED,
+      # CAM:<csv>, CLOCK:<csv>,
       # and (switchable-transport) SWITCHING:<kind>, SWITCH_FAILED:<kind>.
       #
       # Vocabulary vs. the prior feature:
@@ -270,6 +282,25 @@ services:
       #  - UNCHANGED: LINK_READY, PONG, CONNECTED:<mode>, LOG_REFUSED_MTU:<mtu>,
       #               GOING_TO_SLEEP.
       # The app MUST ignore tokens it does not recognise.
+      #
+      # BATTERY:<mv>,<pct>,<state> (NORMATIVE, poc-battery): one ASCII snapshot,
+      # fits the default 20-byte notification payload. <state> maps to the HTTP
+      # BatteryStatus.charge_state: C=charging, N=not_charging,
+      # F=full_estimated, U=unknown, X=unsupported. <mv> is decimal battery
+      # voltage in millivolts (2500..4500); <pct> is decimal estimated percent
+      # (0..100). U and X require -1 for BOTH numeric values; other states
+      # require both valid numbers. X means supported=false; all others true.
+      # Examples: BATTERY:3920,72,C; BATTERY:-1,-1,U; BATTERY:-1,-1,X.
+      # Whitespace, unknown codes, extra fields and out-of-range values are
+      # invalid and must not overwrite the last valid client snapshot.
+      # Supported boards sample at least once per second while awake. Publish
+      # on changed snapshots (at most once per second), on GET_BATTERY, and
+      # every ten seconds over the active transport. The SSE token is identical.
+      # A subscriber obtains the initial snapshot with GET_BATTERY; HTTP clients
+      # use GET /battery. Battery-only deep-sleep probes have no notifications.
+      # F is an estimate, never a promise that USB is attached: voltage trends
+      # also depend on load and cannot reliably distinguish unplugging from
+      # charge completion. A disconnected client's saved reading is stale.
       #
       # THIS VOCABULARY IS THE CANONICAL FORM (NORMATIVE, dual-transport-
       # notifications). The device emits the SAME events over Wi-Fi as

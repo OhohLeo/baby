@@ -121,6 +121,41 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /battery:
+    get:
+      operationId: getBatteryStatus
+      summary: Get the latest battery estimate
+      description: >-
+        Returns the cached battery snapshot, without performing a hardware read
+        in the request handler. BLE parity is GET_BATTERY and the BATTERY status
+        token defined in contracts/ble/gatt-profile.yaml. Values are estimates
+        from battery voltage and the charge signal, not USB-presence detection.
+        Supported devices refresh readings at least once per second while
+        awake and publish a BATTERY event on change and at least every ten
+        seconds over the active transport. Disconnected clients must treat
+        previously received readings as stale. Older firmware may return 404;
+        clients must keep other device features working in that case.
+      tags:
+        - Device
+      responses:
+        '200':
+          description: Battery snapshot, including unsupported or unknown readings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatteryStatus'
+              example:
+                supported: true
+                voltage_mv: 3920
+                level_pct: 72
+                charge_state: charging
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /photos:
     get:
       operationId: listPhotos
@@ -574,11 +609,14 @@ paths:
   /sleep:
     post:
       operationId: requestSleep
-      summary: Request the device enter deep sleep
+      summary: Request the device end its communication session
       description: >-
         HTTP parity for the BLE `SLEEP` opcode. The device acknowledges with
         `SleepResult` (parity with the BLE `GOING_TO_SLEEP` Status token) and
-        then tears down its radios and enters deep sleep. The HTTP connection
+        then tears down its radios. Normally it enters deep sleep; a Waveshare
+        PoC detecting charge may instead continue charge monitoring and the
+        white indicator with its radios off. Battery-only timer wakeups never
+        resume communication services or trigger a photo. The HTTP connection
         is closed by the server after the 200 is sent; the client MUST treat
         the response (or a subsequent connection close) as the authoritative
         end-of-session signal.
@@ -586,7 +624,7 @@ paths:
         - Control
       responses:
         '200':
-          description: Sleep acknowledged; device is entering deep sleep
+          description: Sleep acknowledged; device is ending its communication session
           content:
             application/json:
               schema:
@@ -1158,6 +1196,71 @@ components:
           example: 1073741824
       required: [mode, current_transport, storage_free]
       additionalProperties: false
+
+    BatteryStatus:
+      type: object
+      additionalProperties: false
+      description: >-
+        Voltage-based estimate for the connected single-cell lithium battery.
+        supported is false only for unsupported hardware, with charge_state
+        unsupported and both numeric values null. A supported board with an
+        unavailable or invalid reading reports unknown and both values null.
+        Other states require both numeric values. full_estimated means a
+        sustained high voltage with no detected charge, not confirmed USB
+        presence or certified charge termination. A full unplugged battery can
+        have this state. Charging alone never proves that the battery is full.
+        No physical battery-presence guarantee or remaining runtime is implied.
+      properties:
+        supported:
+          type: boolean
+          description: Whether this hardware supports the battery measurement
+          example: true
+        voltage_mv:
+          type: [integer, 'null']
+          minimum: 2500
+          maximum: 4500
+          description: Filtered battery terminal voltage in millivolts, or null
+          example: 3920
+        level_pct:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 100
+          description: Estimated remaining percentage, or null; no runtime guarantee
+          example: 72
+        charge_state:
+          type: string
+          enum: [charging, not_charging, full_estimated, unknown, unsupported]
+          description: Interpretation of battery voltage and the charger signal
+          example: charging
+      required: [supported, voltage_mv, level_pct, charge_state]
+      oneOf:
+        - properties:
+            supported:
+              const: false
+            charge_state:
+              const: unsupported
+            voltage_mv:
+              type: 'null'
+            level_pct:
+              type: 'null'
+        - properties:
+            supported:
+              const: true
+            charge_state:
+              const: unknown
+            voltage_mv:
+              type: 'null'
+            level_pct:
+              type: 'null'
+        - properties:
+            supported:
+              const: true
+            charge_state:
+              enum: [charging, not_charging, full_estimated]
+            voltage_mv:
+              type: integer
+            level_pct:
+              type: integer
 
     PhotoIndexPage:
       type: object

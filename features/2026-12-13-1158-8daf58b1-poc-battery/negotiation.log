@@ -1,0 +1,4 @@
+resolved: implementation opened after user approved no-added-hardware design and both domain specs agreed with zero objections; exact contract names/ranges reside in contracts/.
+resolved: ignored native ui/modules/wifi-lock provisioned from existing main checkout into the isolated worktree; no source or dependency change required.
+tested: baseline application suite passed, 35 suites / 532 tests; baseline application check passed; existing RGB host harness passed 2 executed tests.
+tested: baseline PoC firmware build passed before implementation; unit suite compilation is not on-device execution and physical calibration/charge-current/polarity trials remain distinct.
