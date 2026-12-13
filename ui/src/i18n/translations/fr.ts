@@ -217,6 +217,13 @@ const fr: TranslationDictionary = {
     unsupported: 'Non prise en charge',
     lastReading: 'Dernière mesure',
     refresh: 'Actualiser la batterie',
+    // Compact Settings badge: « Batterie 72 %, charge probable ».
+    badge: {
+      charging: 'charge probable',
+      not_charging: 'décharge probable',
+      full_estimated: 'pleine estimée',
+      unknown: 'état de charge indéterminé',
+    },
   },
   sleep: {
     notification: "L'ESP32 entre en veille ; la surveillance de charge peut continuer",

@@ -25,6 +25,8 @@ export const TOKENS = {
      * selection state and the mode identity the same colour.
      */
     wifi: '#2e7d32',
+    /** Positive status accent (battery likely charging); pairs with `error`. */
+    success: '#2e7d32',
     error: '#ba1a1a',
     errorCont: '#ffdad6',
     onErrorCont: '#410002',
@@ -54,6 +56,8 @@ export const TOKENS = {
     bluetooth: '#64b5f6',
     /** Wi-Fi accent for the connection-mode icons (see the light comment). */
     wifi: '#81c784',
+    /** Positive status accent (see the light comment). */
+    success: '#81c784',
     error: '#ffb4ab',
     errorCont: '#93000a',
     onErrorCont: '#ffdad6',

@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Button, Text } from 'react-native-paper';
-import { useBatteryStore, BATTERY_STALE_MS, isBatteryCurrent } from '@/stores/battery-store';
-import { batteryTargetFor, refreshBattery } from '@/services/battery-session';
+import { refreshBattery } from '@/services/battery-session';
+import { useBatteryReading } from '@/hooks/use-battery-reading';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import type { Device } from '@/types/device';
@@ -11,18 +11,7 @@ import type { Device } from '@/types/device';
 export default function BatteryStatusRow({ device }: { device: Device }): React.ReactElement {
   const { t, locale } = useLocale();
   const theme = useThemeTokens();
-  const reading = useBatteryStore((state) => state.byDeviceId[device.id]);
-  const [, setClock] = useState(0);
-  const receivedAt = reading?.receivedAt;
-  useEffect(() => {
-    if (receivedAt === undefined) return;
-    const remaining = receivedAt + BATTERY_STALE_MS + 1 - Date.now();
-    if (remaining <= 0) return;
-    const timer = setTimeout(() => setClock((clock) => clock + 1), remaining);
-    return () => clearTimeout(timer);
-  }, [receivedAt, device.id]);
-
-  const usable = batteryTargetFor(device) !== null;
+  const { reading, usable, old } = useBatteryReading(device);
   const snapshot = reading?.snapshot;
   let text = t('battery.title');
   if (
@@ -39,8 +28,7 @@ export default function BatteryStatusRow({ device }: { device: Device }): React.
       ? t('battery.unavailable')
       : t(`battery.${snapshot.charge_state}`);
   text += ` · ${chargeLabel}`;
-  if (snapshot && (!usable || !isBatteryCurrent(reading)))
-    text = `${t('battery.lastReading')} · ${text}`;
+  if (old) text = `${t('battery.lastReading')} · ${text}`;
 
   return (
     <View style={styles.container}>

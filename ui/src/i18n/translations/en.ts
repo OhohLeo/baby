@@ -267,6 +267,13 @@ const en = {
     unsupported: 'Unsupported',
     lastReading: 'Last reading',
     refresh: 'Refresh battery reading',
+    // Compact Settings badge: "Battery 72%, likely charging".
+    badge: {
+      charging: 'likely charging',
+      not_charging: 'likely discharging',
+      full_estimated: 'estimated full',
+      unknown: 'charge state undetermined',
+    },
   },
   sleep: {
     // NotificationCenter entry on GOING_TO_SLEEP — verbatim from feature.md §2.
@@ -551,6 +558,12 @@ export type TranslationDictionary = {
     unsupported: string;
     lastReading: string;
     refresh: string;
+    badge: {
+      charging: string;
+      not_charging: string;
+      full_estimated: string;
+      unknown: string;
+    };
   };
   sleep: {
     notification: string;

@@ -179,6 +179,18 @@ None.
   wording: radios close, while charge observation/white indication may continue.
   Do not claim that every sleep request enters deep sleep or turns all hardware
   off. Preserve the existing notification kind and acknowledgement flow.
+- Compact badge (user request, post-agreement, UI-only): `battery-badge.tsx`
+  sits right-aligned on the DeviceCard name row in Settings. It shows an
+  optional direction arrow, a tenths battery glyph (`battery-10` … `battery`)
+  and the percent (`72 %` / `72%`). C → green (`success` token) `arrow-up`; N →
+  red (`error` token) `arrow-down`; F and numeric U → no arrow. No numeric level
+  (null U, X, no sample) renders nothing. An old reading stays visible at 50 %
+  opacity with the same `Dernière mesure` / `Last reading` prefix in its
+  accessible label, e.g. `Batterie 72 %, décharge probable` /
+  `Battery 72%, likely discharging`. The badge's "discharging" wording
+  is the user's own framing of N; the detailed row keeps its neutral
+  `Probablement hors charge`. Both share the stale clock via
+  `ui/src/hooks/use-battery-reading.ts`.
 - Update accepted state locally within 500 ms after receipt; the four-second
   compatibility timeout is not a UI render delay. Hardware sample timing and
   network latency are separate from this app-side budget.

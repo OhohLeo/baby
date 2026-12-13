@@ -110,6 +110,7 @@ export const themeTokensMock = () => ({
     outline: '#ccc',
     primary: '#00f',
     error: '#f00',
+    success: '#0a0',
     surface: '#eee',
   }),
 });
