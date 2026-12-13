@@ -1,7 +1,9 @@
 # Waveshare POC wiring
 
 This target is selected with `./build.sh --platform poc`. Add `--deploy` to
-flash. The Waveshare POC uses the OV5640. The existing Freenove target remains
+flash. The Waveshare POC defaults to OV5640; for an OV3660 module use
+`./build.sh --platform poc --camera OV3660 --deploy`. The board wiring below
+is shared by both sensors. The existing Freenove target remains
 the Dev platform (`./build.sh --platform dev`).
 
 Use the Waveshare native USB-C port for the POC serial monitor. The firmware

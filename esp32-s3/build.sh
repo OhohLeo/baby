@@ -10,7 +10,7 @@
 #
 # Options:
 #   -b, --platform NAME  dev (default), poc or wokwi
-#   -c, --camera NAME    Dev: OV2640 (default), OV3660, OV5640; POC: OV5640
+#   -c, --camera NAME    Dev: OV2640 (default), OV3660, OV5640; POC: OV5640 (default), OV3660
 #   -p, --port PATH      Upload port; otherwise detect the first serial device
 #   --deploy            Flash after building; Wokwi builds only
 #   --enable-usb-msc     Enable USB SD sharing (ignored for Wokwi)
@@ -72,8 +72,11 @@ case "$PLATFORM" in
         esac ;;
     poc)
         CAMERA="${CAMERA:-OV5640}"
-        [[ "$CAMERA" == OV5640 ]] || fail "Platform poc requires camera OV5640"
-        ENV=poc ;;
+        case "$CAMERA" in
+            OV5640) ENV=poc ;;
+            OV3660) ENV=poc_ov3660 ;;
+            *) fail "Unsupported POC camera: $CAMERA (expected OV5640 or OV3660)" ;;
+        esac ;;
     wokwi)
         [[ -z "$CAMERA" ]] || fail "--camera is not supported for Wokwi"
         ENV=wokwi ;;

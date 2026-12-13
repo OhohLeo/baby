@@ -37,6 +37,7 @@ class BuildCliTest(unittest.TestCase):
             ("dev", "OV3660", "realhw_ov3660"),
             ("dev", "OV5640", "realhw_ov5640"),
             ("poc", "OV5640", "poc"),
+            ("poc", "OV3660", "poc_ov3660"),
         ]:
             with self.subTest(platform=platform, camera=camera):
                 self.log.write_text("")
@@ -58,7 +59,7 @@ class BuildCliTest(unittest.TestCase):
         for args in [
             ["--platform"], ["--camera"], ["--port"],
             ["--platform", "unknown"],
-            ["--platform", "poc", "--camera", "OV3660"],
+            ["--platform", "poc", "--camera", "OV2640"],
             ["--platform", "wokwi", "--camera", "OV2640"],
             ["--platform", "poc", "dev"],
         ]:
@@ -72,11 +73,13 @@ class BuildCliTest(unittest.TestCase):
             (ROOT / "build.sh", ["esp32-s3", "--platform", "poc"]),
             (FIRMWARE / "deploy.sh", ["--platform", "poc"]),
             (FIRMWARE / "build.sh", ["poc"]),
+            (ROOT / "build.sh", ["--platform", "poc", "--camera", "OV3660"]),
         ]:
             with self.subTest(script=script, args=args):
                 result = self.invoke(script, *args, "--print-env")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("poc", result.stdout.splitlines())
+                expected = "poc_ov3660" if "OV3660" in args else "poc"
+                self.assertIn(expected, result.stdout.splitlines())
                 self.assertFalse(self.log.exists())
 
     def test_failed_build_prevents_upload(self):

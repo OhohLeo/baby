@@ -71,13 +71,14 @@ From the repository root or from `esp32-s3/`:
 ./build.sh --platform dev                 # Freenove, OV2640 by default
 ./build.sh --platform dev --camera OV3660 --deploy
 ./build.sh --platform poc --deploy        # Waveshare OV5640
+./build.sh --platform poc --camera OV3660 --deploy  # Waveshare OV3660
 ./build.sh --platform wokwi               # simulator firmware
 ```
 
 `--deploy` flashes the selected firmware when a board is connected; use
 `--port /dev/ttyACM0` to select it explicitly. With Wokwi it builds only,
 prints that flashing is skipped, and does not start a simulation.
-POC requires OV5640; `--camera` selects OV2640/OV3660/OV5640 on Dev.
+POC supports OV5640 (default) or OV3660; `--camera` selects OV2640/OV3660/OV5640 on Dev.
 The platform and camera are validated before compiling.
 
 At the root, `--platform` targets ESP32 only; the explicit form
