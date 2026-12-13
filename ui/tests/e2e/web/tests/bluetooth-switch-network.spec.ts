@@ -35,7 +35,10 @@ test.describe('Wi-Fi → Bluetooth is disabled on web', () => {
   test.beforeEach(async () => {
     device = await startDeviceHttpServer({ preflight: 'ok' });
   });
-  test.afterEach(async () => {
+  test.afterEach(async ({ page }) => {
+    // Release the browser's event stream and keep-alive connections before
+    // waiting for this test-owned HTTP server to finish closing.
+    await page.close();
     await device.close();
   });
 

@@ -45,6 +45,8 @@ export type ProvisioningStubOptions = {
    * documented sleep failure (e.g. a USB host holding the SD volume).
    */
   failSleep?: boolean;
+  /** Battery-capable device reply; null models silent legacy BLE firmware. */
+  batteryToken?: string | null;
 };
 
 /**
@@ -79,6 +81,7 @@ export async function installProvisioningBluetoothStub(
     failSleep = false,
     httpVia = 'fetch',
     staIp = STUB_STA_IP,
+    batteryToken,
   }: ProvisioningStubOptions = {},
 ) {
   await page.addInitScript(
@@ -89,6 +92,7 @@ export async function installProvisioningBluetoothStub(
       failSleep,
       httpVia,
       STA_IP,
+      batteryToken,
     }: {
       failConnect: boolean;
       failSwitch: boolean;
@@ -96,6 +100,7 @@ export async function installProvisioningBluetoothStub(
       failSleep: boolean;
       httpVia: 'fetch' | 'network';
       STA_IP: string;
+      batteryToken?: string | null;
     }) => {
       const SERVICE = 'a1b2c3d4-1234-5678-9abc-def012345678';
       const DEVICE_INFO = '0000180a-0000-1000-8000-00805f9b34fb';
@@ -119,6 +124,25 @@ export async function installProvisioningBluetoothStub(
       // Shared by the BLE CAPTURE opcode and POST /capture — one id sequence,
       // like the firmware's single durable photo counter.
       let capturedIds = 0;
+      const commands: string[] = [];
+      let batteryReply = batteryToken;
+      const eventSources = new Set<EventTarget>();
+
+      // Enabled only for battery scenarios. Status events use the contract's
+      // real JSON envelope; tests drive the device, never app stores/hooks.
+      if (batteryToken !== undefined) {
+        class DeviceEventSource extends EventTarget {
+          constructor(_url: string) {
+            super();
+            eventSources.add(this);
+            queueMicrotask(() => this.dispatchEvent(new Event('open')));
+          }
+          close() {
+            eventSources.delete(this);
+          }
+        }
+        Object.defineProperty(window, 'EventSource', { value: DeviceEventSource });
+      }
 
       // Camera settings, shared by GET_CAM / SET_CAM: and GET / PUT /camera —
       // one store, like the firmware's single NVS namespace. This is precisely
@@ -226,6 +250,7 @@ export async function installProvisioningBluetoothStub(
             }
             if (uuid === COMMAND) {
               const cmd = decoder.decode(new Uint8Array(ab));
+              commands.push(cmd);
               const emit = (payload: string) => {
                 const statusChar = chars[STATUS];
                 if (statusChar) statusChar.__emit(payload);
@@ -291,6 +316,8 @@ export async function installProvisioningBluetoothStub(
                   // PHOTO:<id> per attempt (gatt-profile Command block).
                   capturedIds += 1;
                   emit('PHOTO:' + capturedIds);
+                } else if (cmd === 'GET_BATTERY') {
+                  if (batteryReply != null) emit(batteryReply);
                 } else if (cmd === 'GET_CAM') {
                   emit('CAM:' + cameraCsv());
                 } else if (cmd.startsWith('SET_CAM:')) {
@@ -386,6 +413,44 @@ export async function installProvisioningBluetoothStub(
         },
         forget: async () => {},
       };
+
+      if (batteryToken !== undefined) {
+        Object.defineProperty(window, '__batteryDevice', {
+          value: {
+            commands,
+            get captures() {
+              return capturedIds;
+            },
+            setReply: (token: string | null) => {
+              batteryReply = token;
+            },
+            emit: (token: string) => {
+              if (state.transport === 'wifi_sta') {
+                for (const source of eventSources) {
+                  source.dispatchEvent(
+                    new MessageEvent('status', {
+                      data: JSON.stringify({
+                        event: token.split(':', 1)[0],
+                        value: token.includes(':') ? token.slice(token.indexOf(':') + 1) : null,
+                        token,
+                        timestamp: Math.floor(performance.now()),
+                      }),
+                    }),
+                  );
+                }
+              } else {
+                chars[STATUS].__emit(token);
+              }
+            },
+            disconnect: () => {
+              server.connected = false;
+              for (const listener of deviceListeners) {
+                listener({ target: btDevice } as unknown as Event);
+              }
+            },
+          },
+        });
+      }
 
       (navigator as unknown as { bluetooth: unknown }).bluetooth = {
         requestDevice: async () => btDevice,
@@ -492,7 +557,7 @@ export async function installProvisioningBluetoothStub(
         return originalFetch(input, init);
       };
     },
-    { failConnect, failSwitch, exclusiveHttp, failSleep, httpVia, STA_IP: staIp },
+    { failConnect, failSwitch, exclusiveHttp, failSleep, httpVia, STA_IP: staIp, batteryToken },
   );
 }
 

@@ -83,7 +83,9 @@ test.describe('Connection mode — transitions reachable on web', () => {
     await offSegment(page).click();
 
     // The sleeping presentation, and the notification the session hook records.
-    await expect(page.getByLabel('Sleeping (deep sleep)').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.getByLabel('Sleeping', { exact: true }).first()).toBeVisible({
+      timeout: 20000,
+    });
     await expect(page.getByLabel('Open notifications')).toBeVisible({ timeout: 20000 });
     await expect(page.getByText('Could not switch connection mode', { exact: false })).toHaveCount(
       0,
@@ -107,7 +109,9 @@ test.describe('Connection mode — transitions reachable on web', () => {
     });
 
     await offSegment(page).click();
-    await expect(page.getByLabel('Sleeping (deep sleep)').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.getByLabel('Sleeping', { exact: true }).first()).toBeVisible({
+      timeout: 20000,
+    });
 
     // Wake it the way a user does — from the devices sheet, not the picker
     // (every segment is disabled while the device is asleep: no radio to ask).
@@ -126,7 +130,7 @@ test.describe('Connection mode — transitions reachable on web', () => {
     // Before the fix the glyph said Bluetooth while the picker still said
     // "No connection" — the exact split the bug report described.
     await expectOnlyGlyph(page, 'Bluetooth Connected');
-    await expect(page.getByLabel('Sleeping (deep sleep)')).toHaveCount(0);
+    await expect(page.getByLabel('Sleeping', { exact: true })).toHaveCount(0);
 
     // The picker's caption names the live mode (the segments are icon-only, and
     // react-native-web drops `aria-checked` for their `role="button"`). This

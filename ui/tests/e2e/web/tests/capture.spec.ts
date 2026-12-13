@@ -233,7 +233,9 @@ test.describe('Two-tier photo preview', () => {
     // un-parameterised URL. The full level keeping NO query string is what
     // makes every pre-existing cache entry and client contract stay valid,
     // which is why its absence is asserted rather than just its count.
-    expect(seen).toContain('/photos/1?size=preview');
+    // The accessible image wrapper mounts before its network request starts.
+    // Wait for the contract request itself before inspecting the request log.
+    await expect.poll(() => seen).toContain('/photos/1?size=preview');
     expect(seen).not.toContain('/photos/1');
   });
 
