@@ -25,7 +25,7 @@ None.
 
 The physical findings in §4.8 invalidated the initial HIGH-to-charging assumption.
 The revised contract permits numeric U and describes C/N as estimates with expiring
-evidence; the orchestrator approved the provisional 39 mV / two 5 s buckets /
+evidence; the orchestrator approved the provisional 39 mV / two 5 s (now 3 s) buckets /
 90 s policy. Other hardware/lifecycle constraints remain applicable.
 No technical content needed moving from `feature.md`.
 
@@ -126,6 +126,23 @@ measurement range remains a valid estimate. Use filtered voltage for percent;
 full state does not fabricate a voltage. Rising or stable voltage is never a USB
 flag. Tune only with bench
 evidence; record changed coefficients here.
+
+Bench revision 2026-12-14 (operator trial + BLE raw-register capture):
+- EXIO input stays `0xA4` (CHG_DET bit7 HIGH) with the board CHG LED lit or
+  dark, USB present or absent; CH32 registers 0x00..0x05 and 0x07..0x09 never
+  change. The CHG LED is not readable without added wiring. Consequently the
+  LOW-gated estimated-full path cannot trigger on this fitted board.
+- Observed plug step about +90..+100 mV, unplug step about -48 mV.
+- Buckets shortened from 5 s to 3 s: replayed bench trace detects unplug in
+  7 s and replug in 6 s (previously 12..30 s) with no plateau false positive.
+- Published percent is smoothed: at most one point per 5 s toward the target.
+- A qualified rise opens a plug context: target is
+  `max(floor, percent(mv - riseStep))`, where floor starts at
+  `max(percent(reference), shown level)` and is monotone, so the level does not
+  jump with the charger offset nor fall while plugged. A qualified fall ends the
+  context; raw percent resumes. Load invalidation (`clearEvidence`) keeps full,
+  plug context and smoothed level. A boot while plugged has no known step: raw
+  percent is shown until the first unplug. RTC layout version BAT2 -> BAT3.
 
 Sampler/model state is single-writer. Pack the externally visible snapshot into
 one `std::atomic<uint32_t>` (voltage, percent and enum including invalid states),
