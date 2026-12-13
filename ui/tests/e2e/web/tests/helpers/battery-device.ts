@@ -10,7 +10,8 @@ export const CHARGING = {
   charge_state: 'charging',
 } as const;
 
-export const chargingLabel = 'Battery ≈ 72% · 3.92 V · Charging';
+export const chargingLabel = 'Battery ≈ 72% · 3.92 V · Likely charging';
+export const undeterminedLabel = 'Battery ≈ 72% · 3.92 V · Charge state undetermined';
 export const fullLabel = 'Battery ≈ 100% · 4.20 V · Estimated full';
 export const unavailableLabel = 'Battery · Reading unavailable';
 export const unsupportedLabel = 'Battery · Unsupported';

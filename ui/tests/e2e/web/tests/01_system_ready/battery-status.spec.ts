@@ -3,6 +3,7 @@ import {
   addWifiDevice,
   batteryCommands,
   chargingLabel,
+  emitBattery,
   refreshBattery,
 } from '../helpers/battery-device';
 import {
@@ -30,8 +31,16 @@ test.describe('Battery initial reading', () => {
 
     await page.getByLabel('Français', { exact: true }).click();
     await expect(
-      page.getByLabel('Batterie ≈ 72 % · 3,92 V · En charge', { exact: true }),
+      page.getByLabel('Batterie ≈ 72 % · 3,92 V · Charge probable', { exact: true }),
     ).toBeVisible();
     await expect(page.getByLabel('Actualiser la batterie', { exact: true })).toBeEnabled();
+    await emitBattery(page, 'BATTERY:3920,72,U');
+    await expect(
+      page.getByLabel('Batterie ≈ 72 % · 3,92 V · État de charge indéterminé', { exact: true }),
+    ).toBeVisible();
+    await emitBattery(page, 'BATTERY:4000,80,N');
+    await expect(
+      page.getByLabel('Batterie ≈ 80 % · 4,00 V · Probablement hors charge', { exact: true }),
+    ).toBeVisible();
   });
 });
