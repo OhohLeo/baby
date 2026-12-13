@@ -1,3 +1,4 @@
+import { useBatteryStore } from '@/stores/battery-store';
 import { useMemo } from 'react';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useNotificationsStore } from '@/stores/notifications-store';
@@ -16,6 +17,7 @@ import type { StatusEffectDeps } from '@/utils/status-effects';
  */
 export function useStatusEffectDeps(): StatusEffectDeps {
   const { t: translate } = useLocale();
+  const acceptBatterySnapshot = useBatteryStore((state) => state.acceptSnapshot);
   const pushNotification = useNotificationsStore((state) => state.push);
   const setLatestPhotoId = usePhotosStore((state) => state.setLatestPhotoId);
   const notePhotoCaptured = usePhotoIndexStore((state) => state.notePhotoCaptured);
@@ -26,6 +28,7 @@ export function useStatusEffectDeps(): StatusEffectDeps {
   return useMemo(
     () => ({
       translate,
+      acceptBatterySnapshot,
       pushNotification,
       setLatestPhotoId,
       notePhotoCaptured,
@@ -34,6 +37,6 @@ export function useStatusEffectDeps(): StatusEffectDeps {
       // that depend on this object.
       requestPhotoPriority: photoSync.requestPriority,
     }),
-    [translate, pushNotification, setLatestPhotoId, notePhotoCaptured],
+    [translate, acceptBatterySnapshot, pushNotification, setLatestPhotoId, notePhotoCaptured],
   );
 }

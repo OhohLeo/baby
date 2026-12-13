@@ -956,3 +956,17 @@ describe('ble service: subscribeDisconnect (native)', () => {
 
 // keep BleManager referenced so the mocked constructor path is covered
 void BleManager;
+
+describe('battery command', () => {
+  it('writes GET_BATTERY without arguments', async () => {
+    await ble.queryBatteryStatus('device-1');
+    expect(decodeSoleCommandWrite()).toBe('GET_BATTERY');
+  });
+  it('forwards battery tokens through the shared native/web allowlist', () => {
+    const onToken = jest.fn();
+    mocks.__mocks.mockMonitor.mockReturnValue({ remove: jest.fn() });
+    ble.subscribeStatusTokens('device-1', onToken);
+    emitStatus(btoa('BATTERY:3920,72,C'));
+    expect(onToken).toHaveBeenCalledWith('BATTERY:3920,72,C');
+  });
+});

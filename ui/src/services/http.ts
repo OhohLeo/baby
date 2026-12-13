@@ -1,3 +1,4 @@
+import { parseBatteryObject, type BatteryStatus } from '@/utils/battery-status';
 import { DeviceStatus, UploadResult } from '@/types/device';
 import type { PhotoIndexPage } from '@/types/photo';
 import {
@@ -544,6 +545,19 @@ export async function releasePhotos(
     }, options);
   } catch (err) {
     console.warn('releasePhotos failed', err);
+    return null;
+  }
+}
+
+/** Optional telemetry: a missing endpoint never makes the device connection fail. */
+export async function fetchBatteryStatus(
+  baseUrl: string = API_BASE,
+): Promise<BatteryStatus | null> {
+  try {
+    const response = await fetchWithTimeout(`${baseUrl}/battery`, { method: 'GET' }, 4000);
+    if (!response.ok) return null;
+    return parseBatteryObject(await response.json());
+  } catch {
     return null;
   }
 }

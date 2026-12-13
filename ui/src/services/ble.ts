@@ -315,7 +315,10 @@ export function subscribeStatusTokens(
     // Camera settings — the reply to GET_CAM and to an accepted SET_CAM:.
     // Forwarded like any other reply; a REJECTED write sends nothing at all,
     // so there is deliberately no failure token to allowlist here.
-    if (payload.startsWith(`${BLE_PAYLOAD_TOKENS.CAM}:`)) {
+    if (
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.CAM}:`) ||
+      payload.startsWith(`${BLE_PAYLOAD_TOKENS.BATTERY}:`)
+    ) {
       onToken(payload);
       return;
     }
@@ -1353,4 +1356,9 @@ export function subscribeLogStreamWeb(
     },
     'Log Stream startNotifications',
   );
+}
+
+/** Optional battery query; older firmware silently ignores this opcode. */
+export async function queryBatteryStatus(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.GET_BATTERY);
 }

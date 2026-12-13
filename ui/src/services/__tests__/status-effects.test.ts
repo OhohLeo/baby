@@ -1,3 +1,4 @@
+import { useBatteryStore } from '@/stores/battery-store';
 import { handleStatusToken, type StatusEffectContext } from '@/utils/status-effects';
 
 // One handler feeds both transports, so these assertions are what stops the
@@ -161,4 +162,16 @@ describe('handleStatusToken — CLOCK:', () => {
       expect.objectContaining({ clock: expect.anything() }),
     );
   });
+});
+
+it('accepts valid battery events without link patches or notifications', () => {
+  const { ctx, updateDevice, pushNotification } = makeCtx({
+    acceptBatterySnapshot: useBatteryStore.getState().acceptSnapshot,
+  });
+  useBatteryStore.getState().beginSession('dev-1');
+  handleStatusToken('BATTERY:3920,72,C', ctx);
+  handleStatusToken('BATTERY:9999,72,C', ctx);
+  expect(useBatteryStore.getState().byDeviceId['dev-1'].snapshot?.voltage_mv).toBe(3920);
+  expect(updateDevice).not.toHaveBeenCalled();
+  expect(pushNotification).not.toHaveBeenCalled();
 });

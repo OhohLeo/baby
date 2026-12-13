@@ -51,6 +51,7 @@ export const BLE_COMMANDS = {
   SWITCH: (kind: 'ble' | 'wifi') => `SWITCH:${kind}`,
   /** Bare read opcode — no argument. Answered by one `CAM:<csv>` notify. */
   GET_CAM: 'GET_CAM',
+  GET_BATTERY: 'GET_BATTERY',
   /**
    * `SET_CAM:<key>=<value>` — change ONE camera setting (gatt-profile.yaml
    * Command block). The device parses on the FIRST `:` then the FIRST `=`, so
@@ -143,6 +144,7 @@ export const BLE_PAYLOAD_TOKENS = {
    * sends `sensor`, `resolution`, `jpeg_quality`) without breaking the app.
    */
   CAM: 'CAM',
+  BATTERY: 'BATTERY',
   /**
    * `CLOCK:<csv>` — the device clock state, mirroring the HTTP `ClockState`
    * key for key: `set=1,utc=<s>,utc_offset=<min>` or `set=0` (time unknown,

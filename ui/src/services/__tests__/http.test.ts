@@ -1,6 +1,7 @@
 import { fetchWithTimeout, HttpTimeoutError, withHttpRetries } from '@/services/http-retry';
 import {
   fetchClock,
+  fetchBatteryStatus,
   fetchPhotoIndex,
   fetchStatus,
   postBluetooth,
@@ -728,5 +729,37 @@ describe('fetchClock', () => {
       json: async () => ({}),
     })) as unknown as typeof fetch;
     await expect(fetchClock('http://device', ONE_SHOT)).resolves.toBeNull();
+  });
+});
+
+describe('optional battery HTTP read', () => {
+  const status = { supported: true, voltage_mv: 3920, level_pct: 72, charge_state: 'charging' };
+  afterEach(() => jest.restoreAllMocks());
+  it('validates the battery response', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => status });
+    await expect(fetchBatteryStatus('http://device')).resolves.toEqual(status);
+    expect(global.fetch).toHaveBeenCalledWith('http://device/battery', expect.any(Object));
+  });
+  it.each([404, 500])('ignores optional HTTP %s without retries', async (code) => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: code });
+    await expect(fetchBatteryStatus('http://device')).resolves.toBeNull();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+  it('ignores a network failure', async () => {
+    global.fetch = jest.fn().mockRejectedValue(new Error('offline'));
+    await expect(fetchBatteryStatus('http://device')).resolves.toBeNull();
+  });
+  it('ignores invalid JSON or incompatible data', async () => {
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue({ ok: true, json: async () => ({ ...status, voltage_mv: 6000 }) });
+    await expect(fetchBatteryStatus('http://device')).resolves.toBeNull();
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => {
+        throw new Error('JSON');
+      },
+    });
+    await expect(fetchBatteryStatus('http://device')).resolves.toBeNull();
   });
 });

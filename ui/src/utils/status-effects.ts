@@ -1,4 +1,5 @@
 import { BLE_PAYLOAD_TOKENS } from '@/constants/ble';
+import { parseBatteryToken, type BatteryStatus } from '@/utils/battery-status';
 import type { Key } from '@/i18n/translations';
 import { parseClockToken } from '@/utils/clock';
 import { parsePhotoToken } from '@/utils/photos';
@@ -19,6 +20,7 @@ import type { NotificationKind } from '@/types/notification';
  */
 export type StatusEffectContext = {
   deviceId: string;
+  acceptBatterySnapshot: (deviceId: string, snapshot: BatteryStatus) => boolean;
   /** Short name for the notification copy; falls back to the id. */
   deviceShort?: string;
   /** Suppresses the transport paint while a bluetooth switch is mid-flight. */
@@ -55,6 +57,11 @@ export type StatusEffectContext = {
  * makes a single handler correct rather than merely convenient.
  */
 export function handleStatusToken(raw: string, ctx: StatusEffectContext): void {
+  const battery = parseBatteryToken(raw);
+  if (battery !== null) {
+    ctx.acceptBatterySnapshot(ctx.deviceId, battery);
+    return;
+  }
   const photoEvent = parsePhotoToken(raw);
   if (photoEvent?.kind === 'photo') {
     ctx.setLatestPhotoId(ctx.deviceId, photoEvent.id);
@@ -103,6 +110,7 @@ export function handleStatusToken(raw: string, ctx: StatusEffectContext): void {
  */
 export type StatusEffectDeps = Pick<
   StatusEffectContext,
+  | 'acceptBatterySnapshot'
   | 'setLatestPhotoId'
   | 'notePhotoCaptured'
   | 'requestPhotoPriority'
