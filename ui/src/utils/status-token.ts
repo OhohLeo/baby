@@ -39,3 +39,22 @@ export function parseStatusToken(raw: string): StatusToken {
   }
   return { token: raw.slice(0, colon), arg: raw.slice(colon + 1) };
 }
+
+/**
+ * Split the csv body of a `CAM:` / `CLOCK:` token into its `key=value` pairs.
+ *
+ * Splits on `,`, then each pair on its FIRST `=` only, matching the device: no
+ * value in either vocabulary contains `=`, but splitting greedily would
+ * silently corrupt one that ever did. A pair with no `=` or an empty key is
+ * skipped; a repeated key keeps its last value. Interpreting the values (and
+ * ignoring keys it does not know) is the caller's job.
+ */
+export function parseCsvPairs(body: string): Map<string, string> {
+  const fields = new Map<string, string>();
+  for (const pair of body.split(',')) {
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    fields.set(pair.slice(0, eq), pair.slice(eq + 1));
+  }
+  return fields;
+}

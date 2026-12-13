@@ -10,6 +10,8 @@
  * Everything here is pure so it can be unit-tested without a device.
  */
 
+import { parseCsvPairs } from '@/utils/status-token';
+
 export const LIGHT_FREQUENCIES = ['hz50', 'hz60', 'auto'] as const;
 export const LOW_LIGHT_MODES = ['on', 'off', 'auto'] as const;
 export const ORIENTATIONS = ['normal', 'flip', 'mirror', 'rotate180'] as const;
@@ -89,15 +91,7 @@ export function parseCameraSettingsToken(payload: string): CameraSettingsReport 
   const body = payload.startsWith('CAM:') ? payload.slice('CAM:'.length) : payload;
   if (body.length === 0) return null;
 
-  const fields = new Map<string, string>();
-  for (const pair of body.split(',')) {
-    // Split on the FIRST '=' only, matching the device. No value in this
-    // vocabulary contains '=', but splitting greedily would silently corrupt
-    // one that ever did.
-    const eq = pair.indexOf('=');
-    if (eq <= 0) continue;
-    fields.set(pair.slice(0, eq), pair.slice(eq + 1));
-  }
+  const fields = parseCsvPairs(body);
 
   const lightFrequency = fields.get('light_frequency');
   const lowLight = fields.get('low_light');
