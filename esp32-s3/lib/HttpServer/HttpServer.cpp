@@ -48,6 +48,7 @@ static httpServer::TransportSwitchHandler s_transportSwitchHandler = nullptr;
 static httpServer::CaptureHandler s_captureHandler = nullptr;
 static httpServer::CaptureResultProbe s_captureResultProbe = nullptr;
 static httpServer::SleepHandler s_sleepHandler = nullptr;
+static httpServer::BatteryProvider s_batteryProvider = nullptr;
 static httpServer::LogStreamControl s_logStreamControl = nullptr;
 
 // --- SSE listener bookkeeping ----------------------------------------------
@@ -147,6 +148,16 @@ static void addTakenAt(AsyncWebServerResponse* response, uint32_t takenAt) {
 static void handleHealth(AsyncWebServerRequest* request) {
     noteActivity();
     request->send(200, "application/json", "{\"status\":\"ok\"}");
+}
+
+static void handleBattery(AsyncWebServerRequest* request) {
+    noteActivity();
+    char response[128];
+    if (!httpServer::renderBattery(response, sizeof(response))) {
+        request->send(500, "application/json", "{}");
+        return;
+    }
+    request->send(200, "application/json", response);
 }
 
 static void handleStatus(AsyncWebServerRequest* request) {
@@ -1037,6 +1048,7 @@ void start() {
 
         s_server.on("/health", HTTP_GET, handleHealth);
         s_server.on("/status", HTTP_GET, handleStatus);
+        s_server.on("/battery", HTTP_GET, handleBattery);
         s_server.on(
             "/upload", HTTP_POST, [](AsyncWebServerRequest* request) { (void)request; },
             handleUploadChunk, handleUploadBody);
@@ -1286,6 +1298,11 @@ void setCaptureHandler(CaptureHandler handler) { s_captureHandler = handler; }
 void setCaptureResultProbe(CaptureResultProbe probe) { s_captureResultProbe = probe; }
 
 void setSleepHandler(SleepHandler handler) { s_sleepHandler = handler; }
+void setBatteryProvider(BatteryProvider provider) { s_batteryProvider = provider; }
+bool renderBattery(char* out, size_t capacity) {
+    return battery::formatJson(s_batteryProvider ? s_batteryProvider() : battery::unsupported(),
+                               out, capacity);
+}
 
 void setLogStreamControl(LogStreamControl control) { s_logStreamControl = control; }
 

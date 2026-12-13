@@ -323,6 +323,19 @@ void testServerStartsWithClockRoutes() {
 void setUp(void) {}
 void tearDown(void) {}
 
+static battery::Snapshot cachedBattery() { return {3920, 72, battery::State::Charging}; }
+void testBatteryCachedJson() {
+    char json[128];
+    httpServer::setBatteryProvider(cachedBattery);
+    TEST_ASSERT_TRUE(httpServer::renderBattery(json, sizeof(json)));
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"supported\":true,\"voltage_mv\":3920,\"level_pct\":72,\"charge_state\":\"charging\"}",
+        json);
+    httpServer::setBatteryProvider(nullptr);
+    TEST_ASSERT_TRUE(httpServer::renderBattery(json, sizeof(json)));
+    TEST_ASSERT_NOT_NULL(strstr(json, "\"supported\":false"));
+}
+
 void setup() {
     Serial.begin(115200);
     delay(2000);
@@ -344,6 +357,7 @@ void setup() {
     delay(500);
 
     UNITY_BEGIN();
+    RUN_TEST(testBatteryCachedJson);
     RUN_TEST(testHttpServerInitialState);
     RUN_TEST(testHttpServerStartStop);
     RUN_TEST(testHttpServerDoubleStart);

@@ -77,7 +77,8 @@ void testBareTokenEncodesNullValue() {
 
 void testArgumentTokenSplitsOnFirstColon() {
     std::array<char, 256> out{};
-    const size_t len = eventBus::renderEvent(out.data(), out.size(), "TRANSPORT:wifi_sta", 0, false);
+    const size_t len =
+        eventBus::renderEvent(out.data(), out.size(), "TRANSPORT:wifi_sta", 0, false);
     TEST_ASSERT_GREATER_THAN(0, len);
     const String json(out.data());
     TEST_ASSERT_TRUE(jsonHas(json, "\"event\":\"TRANSPORT\""));
@@ -134,8 +135,8 @@ void testStorageFreeOnlyWhenRequested() {
 
 void testUndersizedBufferYieldsZero() {
     std::array<char, 8> tiny{};
-    TEST_ASSERT_EQUAL_size_t(0, eventBus::renderEvent(tiny.data(), tiny.size(), "TRANSPORT:ble", 0,
-                                                      false));
+    TEST_ASSERT_EQUAL_size_t(
+        0, eventBus::renderEvent(tiny.data(), tiny.size(), "TRANSPORT:ble", 0, false));
 }
 
 // CLOCK:<csv> rides the same split as CAM:<csv>: event `CLOCK`, the csv
@@ -240,12 +241,20 @@ void testSnapshotOmitsStorageWithoutProvider() {
 void setUp(void) {}
 void tearDown(void) {}
 
+void testBatteryEventPreservesToken() {
+    char json[256];
+    TEST_ASSERT_GREATER_THAN(
+        0, eventBus::renderEvent(json, sizeof(json), "BATTERY:3920,72,C", 0, false));
+    TEST_ASSERT_NOT_NULL(strstr(json, "\"token\":\"BATTERY:3920,72,C\""));
+}
+
 void setup() {
     Serial.begin(115200);
     while (!Serial) delay(10);
     delay(1000);
 
     UNITY_BEGIN();
+    RUN_TEST(testBatteryEventPreservesToken);
     RUN_TEST(testBareTokenEncodesNullValue);
     RUN_TEST(testArgumentTokenSplitsOnFirstColon);
     RUN_TEST(testOnlyTheFirstColonSplits);

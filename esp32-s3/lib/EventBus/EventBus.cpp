@@ -113,8 +113,7 @@ size_t renderFromEscaped(char* out, size_t outSize, const char* esc, uint64_t st
                            esc, esc, static_cast<unsigned long>(millis()));
     } else {
         written = snprintf(
-            out, outSize,
-            "{\"event\":\"%.*s\",\"value\":\"%s\",\"token\":\"%s\",\"timestamp\":%lu",
+            out, outSize, "{\"event\":\"%.*s\",\"value\":\"%s\",\"token\":\"%s\",\"timestamp\":%lu",
             static_cast<int>(colon - esc), esc, colon + 1, esc,
             static_cast<unsigned long>(millis()));
     }
@@ -142,6 +141,10 @@ size_t renderFromEscaped(char* out, size_t outSize, const char* esc, uint64_t st
 }  // namespace
 
 namespace eventBus {
+void publishBattery(battery::Snapshot snapshot) {
+    char token[21];
+    if (battery::formatToken(snapshot, token, sizeof(token))) publish(String(token));
+}
 
 size_t renderEvent(char* out, size_t outSize, const char* token, uint64_t storageFree,
                    bool withStorageFree) {
@@ -188,8 +191,8 @@ void publish(const String& token) {
     // does publish (POST /bluetooth answers TRANSPORT:), but from a request
     // handler, not from inside a send().
     if (escapeJsonInto(s_escapeBuf.data(), s_escapeBuf.size(), token.c_str())) {
-        const size_t len = renderFromEscaped(s_encodeBuf.data(), s_encodeBuf.size(),
-                                             s_escapeBuf.data(), 0, false);
+        const size_t len =
+            renderFromEscaped(s_encodeBuf.data(), s_encodeBuf.size(), s_escapeBuf.data(), 0, false);
         if (len > 0) {
             s_sseSink(s_encodeBuf.data(), len);
         }
@@ -199,9 +202,7 @@ void publish(const String& token) {
 
 void publishConnected(const String& mode) { publish("CONNECTED:" + mode); }
 void publishWifiFailed() { publish(cfg::BLE_PAYLOAD_WIFI_FAILED); }
-void publishWifiReady(const String& ip) {
-    publish(String(cfg::BLE_PAYLOAD_WIFI_READY) + ":" + ip);
-}
+void publishWifiReady(const String& ip) { publish(String(cfg::BLE_PAYLOAD_WIFI_READY) + ":" + ip); }
 void publishNetworks(const String& csv) { publish(String(cfg::BLE_PAYLOAD_NETWORKS) + ":" + csv); }
 void publishTransport(const String& kind) {
     publish(String(cfg::BLE_PAYLOAD_TRANSPORT) + ":" + kind);

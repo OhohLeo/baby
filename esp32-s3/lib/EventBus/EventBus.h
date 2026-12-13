@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "BatteryModel.h"
+
 // One fan-out for every device→app notification, across both transports.
 //
 // THE BLE STATUS TOKEN IS THE CANONICAL FORM. The BLE wire format does not
@@ -30,6 +32,7 @@ namespace eventBus {
 
 // Emit one canonical token on every registered transport.
 void publish(const String& token);
+void publishBattery(battery::Snapshot snapshot);
 
 // Typed wrappers, name-for-name with bleConnectivity's, so migrating a call
 // site is a namespace swap and nothing else.

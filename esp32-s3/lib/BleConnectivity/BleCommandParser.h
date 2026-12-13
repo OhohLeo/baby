@@ -20,6 +20,7 @@ enum class CommandType {
     SWITCH,
     // Read the camera settings → CAM:<csv>. Bare opcode, no argument.
     GET_CAM,
+    GET_BATTERY,
     // Change ONE camera setting → CAM:<csv>, or nothing at all if rejected.
     // `SET_CAM:<key>=<value>` parses on the FIRST ':' like the other prefixed
     // opcodes; the remainder is split on the FIRST '=' into `key` and `value`.

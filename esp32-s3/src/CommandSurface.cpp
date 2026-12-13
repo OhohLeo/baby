@@ -2,6 +2,7 @@
 
 #include <atomic>
 
+#include "BatteryMonitor.h"
 #include "BleCommandParser.h"
 #include "BleConnectivity.h"
 #include "BleLogStreaming.h"
@@ -174,6 +175,10 @@ void handleBleCommand(const String& command) {
                 LOG_INFO(TAG_BLE, "CAPTURE command queued");
                 capture::queue();
             }
+            break;
+
+        case bleCommandParser::CommandType::GET_BATTERY:
+            eventBus::publishBattery(batteryMonitor::snapshot());
             break;
 
         case bleCommandParser::CommandType::GET_CAM:
@@ -487,6 +492,8 @@ void wireHttpHandlers() {
     httpServer::setCaptureResultProbe(probeHttpCaptureResult);
     httpServer::setLogStreamControl(controlSseLogStream);
     httpServer::setSleepHandler(handleHttpSleepRequest);
+    httpServer::setBatteryProvider(batteryMonitor::snapshot);
+    batteryMonitor::setPublisher(eventBus::publishBattery);
 }
 
 }  // namespace commands

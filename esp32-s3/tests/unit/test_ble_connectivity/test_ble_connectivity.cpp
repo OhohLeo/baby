@@ -454,11 +454,21 @@ void testLogStreamTruncateNewlineCap() {
 void setUp(void) {}
 void tearDown(void) {}
 
+void testBatteryCommandIsExact() {
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::GET_BATTERY,
+                      bleCommandParser::parse("GET_BATTERY").type);
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN,
+                      bleCommandParser::parse("GET_BATTERY:1").type);
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN,
+                      bleCommandParser::parse("GET_BATTERY ").type);
+}
+
 void setup() {
     Serial.begin(115200);
     delay(2000);
 
     UNITY_BEGIN();
+    RUN_TEST(testBatteryCommandIsExact);
     RUN_TEST(testParseConnectCommand);
     RUN_TEST(testParseConnectCommandWithSpecialChars);
     RUN_TEST(testParseConnectSplitsOnFirstColon);

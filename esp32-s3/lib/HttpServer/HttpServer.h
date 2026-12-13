@@ -3,6 +3,8 @@
 
 #include <Arduino.h>
 
+#include "BatteryModel.h"
+
 namespace httpServer {
 
 void start();
@@ -108,6 +110,10 @@ enum class SleepOutcome : uint8_t { Accepted, Refused };
 // response would never reach the wire.
 using SleepHandler = SleepOutcome (*)();
 void setSleepHandler(SleepHandler handler);
+using BatteryProvider = battery::Snapshot (*)();
+void setBatteryProvider(BatteryProvider provider);
+// Same cached provider and encoder used by GET /battery; no hardware access.
+bool renderBattery(char* out, size_t capacity);
 
 // True while a `POST /upload` is in flight (set on UPLOAD_FILE_START, cleared
 // on UPLOAD_FILE_END / UPLOAD_FILE_ABORTED, and on stop() so a server torn

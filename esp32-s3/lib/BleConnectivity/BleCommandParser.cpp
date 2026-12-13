@@ -57,6 +57,8 @@ ParsedCommand parse(const String& input) {
         } else {
             result.type = CommandType::UNKNOWN;
         }
+    } else if (input == "GET_BATTERY") {
+        result.type = CommandType::GET_BATTERY;
     } else if (input == "GET_CAM") {
         result.type = CommandType::GET_CAM;
     } else if (input.startsWith("SET_CAM:")) {
