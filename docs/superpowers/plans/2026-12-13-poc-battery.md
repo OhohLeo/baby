@@ -58,11 +58,11 @@ feature documents and this approved design/plan.
 Produces: additive battery snapshot/command/token vocabulary, deterministic
 HTTP example, reviewed domain implementation plans.
 
-- [ ] Validate the HTTP and BLE contracts using
+- [x] Validate the HTTP and BLE contracts using
   `yarn workspace iot-contracts run validate-all`; expect no errors.
-- [ ] Obtain both domain reviews with zero objections, open the implementation
+- [x] Obtain both domain reviews with zero objections, open the implementation
   log and set feature status to validated using the repository gate.
-- [ ] Commit the contract/design milestone with the hooks enabled.
+- [x] Commit the contract/design milestone with the hooks enabled.
 
 ## Task 2: Firmware estimation, transport and power integration
 
@@ -72,12 +72,12 @@ Files, exact interfaces, thresholds, tests and commit boundaries are in
 Consumes: the Task 1 wire contract. Produces: cached HTTP snapshots and canonical
 BLE/SSE events, plus charging and estimated-full LED/power behavior.
 
-- [ ] Follow the ESP32 section 5 items in order; run each named new test before
+- [x] Follow the ESP32 section 5 items in order; run each named new test before
   its implementation to establish RED, then implement and establish GREEN.
-- [ ] Run host tests for estimator, LED and power paths; compile the PoC, Dev
+- [x] Run host tests for estimator, LED and power paths; compile the PoC, Dev
   and simulator targets and the required Unity suites. Run lint/full firmware
   gate. Record exact outcomes and physical-test limitations.
-- [ ] Commit each verified atomic item through the feature commit workflow.
+- [x] Commit each verified atomic item through the feature commit workflow.
 
 ## Task 3: Application reception and presentation
 
@@ -88,23 +88,50 @@ Consumes: Task 1 BatteryStatus and BATTERY tokens. Produces: validated ephemeral
 per-device samples, shared BLE/SSE handling, bounded optional reads and an
 accessible localized active-device battery row.
 
-- [ ] Establish RED for the parser/service/store and implement to GREEN; repeat
+- [x] Establish RED for the parser/service/store and implement to GREEN; repeat
   for request lifecycle, stale/late response behavior and FR/EN presentation.
-- [ ] Run `yarn workspace ui test --runInBand` and
+- [x] Run `yarn workspace ui test --runInBand` and
   `yarn workspace ui run check`; expect all tests and checks to pass.
-- [ ] Commit the two section 5 items with their tests, keeping hooks enabled.
+- [x] Commit the two section 5 items with their tests, keeping hooks enabled.
 
 ## Task 4: End-to-end evidence and final review
 
 Files: `ui/tests/e2e/**`, applicable firmware witnesses and `negotiation.log`.
 
-- [ ] E2E agent implements the journeys named in both specs, using the contract
+- [x] E2E agent implements the available application journeys using the contract
   HTTP example and shared stateful test device for transitions and legacy cases.
-- [ ] Run applicable web/Android/firmware E2E suites. Diagnose environmental
+  Physical firmware journeys remain planned until a bench device is available.
+- [x] Attempt applicable web/Android/firmware E2E suites. Diagnose environmental
   failures; distinguish unavailable runs from passing tests. Save a representative
   screenshot of the real application against the simulated device when possible.
-- [ ] Run the repository feature gate and root lint. Review the whole diff with
+- [x] Run the repository feature gate and root lint. Review the whole diff with
   an independent reviewer, fix material findings and rerun affected checks.
-- [ ] Report what was verified and what remains dependent on the physical board,
+- [x] Report what was verified and what remains dependent on the physical board,
   without claiming that simulated tests establish battery accuracy or charge
   current. Keep the worktree and branch available; no merge or flash is implied.
+
+
+## Final evidence and remaining validation
+
+- Application: 39 Jest suites / 605 tests passed, full application checks passed.
+- Web: 73 E2E tests passed, including 14 battery journeys. Screenshot of the real
+  app against simulated device data: `/tmp/baby-battery-ui.png`.
+- Firmware: eight host tests executed and passed. PoC, Dev and Wokwi firmware
+  builds passed. Static analysis passed with no HIGH defects. Eighteen Unity
+  suites compiled for each of Dev and PoC; no Unity cases ran on target.
+- PoC size: 81,500 B RAM (+80 B), 1,258,177 B flash (+7,768 B) versus baseline.
+- Independent review found a capture-preview lifetime race; the implemented
+  atomic intake/ownership drain and executed shutdown regression address it.
+- Android: no ADB device, zero Maestro cases. Physical battery voltage,
+  charge-signal polarity, charging, LED, current and wake trials remain pending.
+- Firmware simulator wrapper exited before running tests because no serial
+  hardware was found. Direct simulator pytest reached one pass then a failure
+  with no captured serial log. Automatic approval review rejected the next
+  Wokwi diagnostic because it may send private firmware to the external service.
+  No further remote attempt or bypass was made.
+- [ ] Obtain explicit authorization for external Wokwi execution, diagnose the
+  missing simulator serial log and finish its selected regression suite.
+- [ ] Perform the physical battery/LED/power trials with the actual board.
+
+All implementation changes are committed on the feature branch. The worktree is
+preserved. No merge, push or hardware flash was performed.

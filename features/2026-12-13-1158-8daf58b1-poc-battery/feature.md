@@ -85,6 +85,9 @@ through the existing `GET /events` status format.
   still estimated, including during sleep.
 - Capture, storage, transport switching and ordinary user wake actions remain
   usable. Monitoring and blinking do not block these operations.
+- The PoC can continue operating from its connected usable battery after USB
+  power is removed. Measurements and sleep transitions must preserve its power
+  supply rather than accidentally switching the board off.
 - The app shows estimated level, voltage and a text description of the charging
   state near the active device. State remains understandable without colour.
   It does not derive remaining operating hours from the battery's nominal
@@ -108,21 +111,25 @@ through the existing `GET /events` status format.
 
 ## 4. Acceptance Criteria
 
+Checked criteria have software evidence from executed host tests and the real
+application against simulated devices. Physical charging, voltage accuracy, LED
+output and board power/wake trials remain pending.
+
 - [ ] On the PoC with the connected battery, charging and battery information
   work without additional hardware or an app connection.
 - [ ] Detected charging produces one white blinking cycle per second; estimated
   full charge produces steady white; other states restore ordinary indications.
-- [ ] Battery indication follows the stated priority relative to ordinary
+- [x] Battery indication follows the stated priority relative to ordinary
   connection colours, command flashes and critical startup errors.
-- [ ] The LED and app distinguish estimated full charge from confirmed charging,
+- [x] The LED and app distinguish estimated full charge from confirmed charging,
   and neither claims reliable USB presence or certified charge completion.
-- [ ] Equivalent Bluetooth and Wi-Fi snapshots expose matching units, missing
+- [x] Equivalent Bluetooth and Wi-Fi snapshots expose matching units, missing
   values and charging states through the exact shared contract vocabulary.
-- [ ] Connection, on-demand requests, changed readings and periodic awake
+- [x] Connection, on-demand requests, changed readings and periodic awake
   snapshots refresh the app's battery information.
-- [ ] The app displays estimated level, voltage and an accessible state label;
+- [x] The app displays estimated level, voltage and an accessible state label;
   disconnected or previous-device readings are never shown as current.
-- [ ] Unknown readings, unsupported devices and older firmware leave the rest of
+- [x] Unknown readings, unsupported devices and older firmware leave the rest of
   the app and the device connection usable without invented battery values.
 - [ ] Charging indication and estimated-full white remain observable during
   sleep; sleep requests still acknowledge and close communication services.
