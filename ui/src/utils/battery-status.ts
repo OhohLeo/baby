@@ -33,14 +33,16 @@ export function parseBatteryObject(input: unknown): BatteryStatus | null {
     !Object.values(CHARGE_STATES).includes(charge_state as BatteryStatus['charge_state'])
   )
     return null;
-  const unavailable = charge_state === 'unknown' || charge_state === 'unsupported';
   if (supported !== (charge_state !== 'unsupported')) return null;
-  if (
-    unavailable
-      ? voltage_mv !== null || level_pct !== null
-      : !integerIn(voltage_mv, 2500, 4500) || !integerIn(level_pct, 0, 100)
-  )
-    return null;
+  const bothNull = voltage_mv === null && level_pct === null;
+  const bothNumeric = integerIn(voltage_mv, 2500, 4500) && integerIn(level_pct, 0, 100);
+  const validValues =
+    charge_state === 'unsupported'
+      ? bothNull
+      : charge_state === 'unknown'
+        ? bothNull || bothNumeric
+        : bothNumeric;
+  if (!validValues) return null;
   return {
     supported,
     voltage_mv: voltage_mv as number | null,

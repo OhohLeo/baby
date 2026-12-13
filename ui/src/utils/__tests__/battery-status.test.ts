@@ -10,6 +10,9 @@ describe('battery wire validation', () => {
       '4500,100,F',
       { ...numeric, voltage_mv: 4500, level_pct: 100, charge_state: 'full_estimated' },
     ],
+    ['3920,72,U', { ...numeric, charge_state: 'unknown' }],
+    ['2500,0,U', { ...numeric, voltage_mv: 2500, level_pct: 0, charge_state: 'unknown' }],
+    ['4500,100,U', { ...numeric, voltage_mv: 4500, level_pct: 100, charge_state: 'unknown' }],
     ['-1,-1,U', { supported: true, voltage_mv: null, level_pct: null, charge_state: 'unknown' }],
     [
       '-1,-1,X',
@@ -32,7 +35,10 @@ describe('battery wire validation', () => {
     '3920,-1,C',
     '-1,-1,C',
     '-1,72,U',
-    '3920,72,U',
+    '3920,-1,U',
+    '2499,72,U',
+    '4501,72,U',
+    '3920,101,U',
     '-1,-1,N',
     '3920,72,X',
     ' 3920,72,C',
@@ -58,7 +64,8 @@ describe('battery wire validation', () => {
     { ...numeric, voltage_mv: Infinity },
     { ...numeric, level_pct: 2.5 },
     { ...numeric, charge_state: 'full' },
-    { ...numeric, charge_state: 'unknown' },
+    { ...numeric, charge_state: 'unknown', voltage_mv: null },
+    { ...numeric, charge_state: 'unknown', level_pct: null },
     { supported: true, voltage_mv: null, level_pct: null, charge_state: 'unsupported' },
   ])('rejects invalid HTTP data %#', (input) => {
     expect(parseBatteryObject(input)).toBeNull();

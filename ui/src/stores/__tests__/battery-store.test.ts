@@ -37,3 +37,22 @@ it('does not make a newer event stale when an older refresh fails', () => {
   store.finishRefresh('a', session, revision, false);
   expect(isBatteryCurrent(useBatteryStore.getState().byDeviceId.a, 1000)).toBe(true);
 });
+
+it('replaces probable charging with a current numeric unknown reading', () => {
+  const store = useBatteryStore.getState();
+  store.beginSession('a');
+  store.acceptSnapshot('a', reading, 1000);
+  expect(store.acceptSnapshot('a', { ...reading, charge_state: 'unknown' }, 2000)).toBe(true);
+  const current = useBatteryStore.getState().byDeviceId.a;
+  expect(current.snapshot).toEqual({
+    supported: true,
+    voltage_mv: 3920,
+    level_pct: 72,
+    charge_state: 'unknown',
+  });
+  expect(isBatteryCurrent(current, 2001)).toBe(true);
+  expect(
+    store.acceptSnapshot('a', { ...reading, charge_state: 'unknown', level_pct: null }, 3000),
+  ).toBe(false);
+  expect(useBatteryStore.getState().byDeviceId.a).toBe(current);
+});

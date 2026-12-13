@@ -34,7 +34,11 @@ export default function BatteryStatusRow({ device }: { device: Device }): React.
     const formattedVoltage = locale === 'fr' ? voltage.replace('.', ',') : voltage;
     text += ` ≈ ${snapshot.level_pct}${locale === 'fr' ? ' ' : ''}% · ${formattedVoltage} V`;
   }
-  text += ` · ${t(snapshot ? `battery.${snapshot.charge_state}` : 'battery.unknown')}`;
+  const chargeLabel =
+    snapshot === undefined || (snapshot.charge_state === 'unknown' && snapshot.voltage_mv === null)
+      ? t('battery.unavailable')
+      : t(`battery.${snapshot.charge_state}`);
+  text += ` · ${chargeLabel}`;
   if (snapshot && (!usable || !isBatteryCurrent(reading)))
     text = `${t('battery.lastReading')} · ${text}`;
 

@@ -259,10 +259,11 @@ const en = {
   },
   battery: {
     title: 'Battery',
-    charging: 'Charging',
-    not_charging: 'Not charging',
+    charging: 'Likely charging',
+    not_charging: 'Likely not charging',
     full_estimated: 'Estimated full',
-    unknown: 'Reading unavailable',
+    unknown: 'Charge state undetermined',
+    unavailable: 'Reading unavailable',
     unsupported: 'Unsupported',
     lastReading: 'Last reading',
     refresh: 'Refresh battery reading',
@@ -546,6 +547,7 @@ export type TranslationDictionary = {
     not_charging: string;
     full_estimated: string;
     unknown: string;
+    unavailable: string;
     unsupported: string;
     lastReading: string;
     refresh: string;

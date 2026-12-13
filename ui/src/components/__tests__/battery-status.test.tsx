@@ -39,8 +39,8 @@ beforeEach(() => {
 afterEach(() => jest.useRealTimers());
 
 it.each([
-  ['en', 'Battery ≈ 72% · 3.92 V · Charging'],
-  ['fr', 'Batterie ≈ 72 % · 3,92 V · En charge'],
+  ['en', 'Battery ≈ 72% · 3.92 V · Likely charging'],
+  ['fr', 'Batterie ≈ 72 % · 3,92 V · Charge probable'],
 ])('renders accessible estimates in %s', (locale, label) => {
   mockLocale = locale;
   useBatteryStore.getState().acceptSnapshot('device-1', value);
@@ -66,13 +66,17 @@ it('marks a sample old when the periodic updates stop', () => {
   act(() => {
     jest.advanceTimersByTime(20_001);
   });
-  expect(screen.getByLabelText('Last reading · Battery ≈ 72% · 3.92 V · Charging')).toBeTruthy();
+  expect(
+    screen.getByLabelText('Last reading · Battery ≈ 72% · 3.92 V · Likely charging'),
+  ).toBeTruthy();
 });
 
 it('marks offline readings old and disables refresh', () => {
   useBatteryStore.getState().acceptSnapshot('device-1', value);
   render(<BatteryStatusRow device={makeDevice({ btState: 'disconnected' })} />);
-  expect(screen.getByLabelText('Last reading · Battery ≈ 72% · 3.92 V · Charging')).toBeTruthy();
+  expect(
+    screen.getByLabelText('Last reading · Battery ≈ 72% · 3.92 V · Likely charging'),
+  ).toBeTruthy();
   expect(screen.getByLabelText('Refresh battery reading').props.disabled).toBe(true);
 });
 
@@ -90,7 +94,57 @@ it('keeps last data visible while manually refreshing', async () => {
   await act(async () => {
     fireEvent.press(screen.getByLabelText('Refresh battery reading'));
   });
-  expect(screen.getByLabelText('Battery ≈ 72% · 3.92 V · Charging')).toBeTruthy();
+  expect(screen.getByLabelText('Battery ≈ 72% · 3.92 V · Likely charging')).toBeTruthy();
   expect(screen.getByLabelText('Refresh battery reading').props.disabled).toBe(true);
   act(stop);
 });
+
+it.each([
+  ['en', 'Battery ≈ 72% · 3.92 V · Likely not charging'],
+  ['fr', 'Batterie ≈ 72 % · 3,92 V · Probablement hors charge'],
+])('describes non-charging as an estimate in %s', (locale, label) => {
+  mockLocale = locale;
+  useBatteryStore.getState().acceptSnapshot('device-1', { ...value, charge_state: 'not_charging' });
+  render(<BatteryStatusRow device={makeDevice()} />);
+  expect(screen.getByLabelText(label)).toBeTruthy();
+});
+
+it.each([
+  [
+    'en',
+    'Battery ≈ 72% · 3.92 V · Likely charging',
+    'Battery ≈ 72% · 3.92 V · Charge state undetermined',
+    'Battery · Reading unavailable',
+  ],
+  [
+    'fr',
+    'Batterie ≈ 72 % · 3,92 V · Charge probable',
+    'Batterie ≈ 72 % · 3,92 V · État de charge indéterminé',
+    'Batterie · Mesure indisponible',
+  ],
+])(
+  'distinguishes charge uncertainty from unavailable data in %s',
+  (locale, charging, unknown, unavailable) => {
+    mockLocale = locale;
+    const store = useBatteryStore.getState();
+    store.acceptSnapshot('device-1', value);
+    render(<BatteryStatusRow device={makeDevice()} />);
+    expect(screen.getByLabelText(charging)).toBeTruthy();
+    act(() => {
+      store.acceptSnapshot('device-1', { ...value, charge_state: 'unknown' });
+    });
+    expect(screen.getByLabelText(unknown)).toBeTruthy();
+    expect(screen.queryByLabelText(charging)).toBeNull();
+    expect(screen.queryByText(/Last reading|Dernière mesure/)).toBeNull();
+    act(() => {
+      store.acceptSnapshot('device-1', {
+        supported: true,
+        voltage_mv: null,
+        level_pct: null,
+        charge_state: 'unknown',
+      });
+    });
+    expect(screen.getByLabelText(unavailable)).toBeTruthy();
+    expect(screen.queryByText(/72/)).toBeNull();
+  },
+);
