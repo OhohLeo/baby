@@ -81,6 +81,7 @@ This requires **Android 13+ (API 33)**. When running Maestro directly (not via
 | `i18n-locale-switching.yaml` | Language switching en → fr → en |
 | `settings-wifi-provisioning.yaml` | Settings offers no Wi-Fi surface of its own — provisioning lives in the connection modal |
 | `connection-mode-toggle.yaml` | Connection-mode picker renders its segments (state-conditional; drives no switch) |
+| `device-clock.yaml` | **Real ESP32, awake and advertising.** Pairs over Bluetooth; Settings shows the "Device clock" row from the device's `CLOCK:` echo (tags `hardware`, `ble`) |
 
 `bluetooth-permission.yaml` expects the runtime permissions to still be
 ungranted (i.e. a fresh install). Re-running it on a device that already

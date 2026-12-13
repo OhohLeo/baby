@@ -1,0 +1,87 @@
+# Bluetooth connect sets the device clock (rtc-photo-time, ui_spec §6
+# 01_system_ready).
+#
+# Proves: a Bluetooth connection hands the device the phone's time over
+# Bluetooth alone (`SET_CLOCK:<utc>,<utc_offset>`, gatt-profile "WHEN"), and
+# the device's `CLOCK:<csv>` echo reaches the screen as the "Device clock" row
+# in Settings → Connection details.
+#
+# REAL HARDWARE: needs an awake ESP32 advertising as `baby*` within BLE range
+# (long-press the board if it is in deep sleep). Skipped with the rest of the
+# Android suite under SKIP_HARDWARE_E2E=1. Tagged `hardware`/`ble` so a
+# tag-filtered run can leave it out — note that `./tests.sh e2e android` runs
+# the whole flows directory and does not filter tags today.
+#
+# The value is live wall-clock time on real hardware, so only the row's
+# presence is asserted ("Device clock" shown, "Not set" absent) — never its text.
+#
+# Pairs over Bluetooth itself: no other flow does (device-connectivity.yaml is
+# the Wi-Fi manual-entry path). Starts from an empty device list for the same
+# reason device-connectivity.yaml does — the add view, not whatever the bench
+# remembers. No HTTP step anywhere: the session is BLE-only, and Wi-Fi TCP
+# starves while BLE is connected.
+#
+# Selectors are English accessibilityLabels / text from
+# src/i18n/translations/en.ts (tests.sh pins the per-app locale to English).
+# Do NOT use clearState — it wipes that locale pin.
+appId: com.anonymous.ui
+tags:
+  - hardware
+  - ble
+---
+# launchApp grants every declared permission by default (Bluetooth scan /
+# connect + location), which the BLE scan needs.
+- launchApp
+- extendedWaitUntil:
+    visible: 'Settings'
+    timeout: 15000
+- tapOn: 'Devices'
+- waitForAnimationToEnd
+
+# Forget whatever the bench remembers (bounded; see device-connectivity.yaml).
+- repeat:
+    times: 10
+    commands:
+      - runFlow:
+          when:
+            visible: 'Your devices'
+          commands:
+            - tapOn: 'Delete .*'
+            - waitForAnimationToEnd
+
+- extendedWaitUntil:
+    visible: 'Add new devices'
+    timeout: 10000
+- waitForAnimationToEnd
+- tapOn: 'Bluetooth'
+- waitForAnimationToEnd
+
+# The scan lists the board once its advertisement lands.
+- extendedWaitUntil:
+    visible: '[1-9][0-9]* found'
+    timeout: 30000
+- tapOn:
+    text: 'Add'
+    index: 0
+- extendedWaitUntil:
+    visible: 'baby.*'
+    timeout: 20000
+
+# Close the sheet with the hardware back (the Modal's onRequestClose). A
+# centre tap on the "Close devices" scrim can land on the sheet itself.
+- back
+- waitForAnimationToEnd
+- assertNotVisible: 'Add new devices'
+
+# The connected Bluetooth session: SET_CLOCK goes out after STATUS, and the
+# CLOCK: echo patches the device, which renders the row.
+- tapOn: 'Settings'
+- extendedWaitUntil:
+    visible: 'Bluetooth Connected'
+    timeout: 30000
+- scrollUntilVisible:
+    element: 'Device clock'
+    direction: DOWN
+    timeout: 20000
+- assertVisible: 'Device clock'
+- assertNotVisible: 'Not set'
