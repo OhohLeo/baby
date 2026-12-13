@@ -18,6 +18,7 @@
 #include "Storage.h"
 #include "Transport.h"
 #include "USBMscManager.h"
+#include "WallClock.h"
 #include "esp_sleep.h"
 #include "esp_task_wdt.h"
 
@@ -72,6 +73,11 @@ void setup() {
                     static_cast<unsigned>(exioBefore), static_cast<unsigned>(exioAfter));
     }
 #endif
+    // Seed the wall clock HERE: after the POC I2C bus is up (the PCF85063A
+    // shares it with SCCB), before camera::init() takes that bus, and before
+    // the wake-path capture below, which must already see the seeded time.
+    // Single-threaded, so the RTC read cannot contend with anything.
+    wallClock::initAtBoot();
     // SD mutex must exist before the Core-1 capture task can contend for it.
     storage::initSdLock();
     // Same reason: the preview cache is written on Core 1 and read on loopTask,
@@ -299,6 +305,10 @@ void loop() {
     // guard sees this tick's teardown decision.
     transport::processWifiSurfaceLifetime();
     capture::processPending();
+    // The NVS / RTC writes a SET_CLOCK or POST /clock implies, deferred off
+    // the NimBLE host and AsyncTCP tasks. Before the shutdown checks so a set
+    // in this tick is persisted even if the device sleeps right after.
+    wallClock::tick();
 
     // Deferred shutdown first: an explicit request must bypass the Wi-Fi
     // idle-sleep suppression below (handleHttpSleepRequest relies on this

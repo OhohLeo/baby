@@ -16,6 +16,7 @@
 #include "RgbLed.h"
 #include "Transport.h"
 #include "USBMscManager.h"
+#include "WallClock.h"
 #include "WifiManager.h"
 #include "driver/rtc_io.h"
 #include "esp_sleep.h"
@@ -185,6 +186,9 @@ void releaseWatchdogForShutdown() {
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION
 void simulateDeepSleep() {
     rgbLed::fadeToSleep();  // sim shows the magenta fade too (esp32_spec.md §4.5.11)
+    // Symmetry with shutdownRadiosAndDeepSleep(). The sim can never receive a
+    // set (no BLE central, no reachable HTTP), so this is always a no-op here.
+    wallClock::flush();
     LOG_INFO(TAG_SYS, "Entering deep sleep");
 #if LOG_ENABLE_FILE
     logger::shutdown();
@@ -365,6 +369,10 @@ static void shutdownRadiosAndDeepSleep() {
     // USB_MSC=1.
     usbMsc::prepareForSleep();
     capture::waitForIdle();  // never sleep mid SD write (Core-1 capture)
+    // A clock set moments ago may still be waiting for loop(); persist it now,
+    // while I2C and NVS are still up, so it survives the sleep (and, on the
+    // POC, a power-off).
+    wallClock::flush();
     httpServer::stop();
     mdnsManager::stop();
     wifiManager::disconnect();
