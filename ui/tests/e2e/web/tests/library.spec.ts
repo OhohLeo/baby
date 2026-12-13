@@ -4,6 +4,7 @@ import {
   installProvisioningBluetoothStub,
   joinHomeNetwork,
 } from './helpers/provisioning-stub';
+import { TINY_JPEG } from './helpers/photo-bytes';
 
 /**
  * The photo library, against a device that holds an archive.
@@ -30,18 +31,6 @@ import {
  */
 
 const STA_IP = '192.168.4.42';
-
-// Smallest JPEG the decoders accept: 1×1 px, baseline. react-native-web only
-// fires `onLoad` for bytes the decoder accepts, so a placeholder body would
-// leave every tile stuck at its placeholder. Typechecked by the APP's tsconfig
-// (no `@types/node`), hence the minimal local Buffer shape.
-type NodeBufferCtor = { from(data: string, encoding: string): never };
-const TINY_JPEG = (globalThis as unknown as { Buffer: NodeBufferCtor }).Buffer.from(
-  '/9j/4AAQSkZJRgABAQEAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRof' +
-    'Hh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAAB' +
-    'AAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==',
-  'base64',
-);
 
 type ArchiveRoutes = {
   counts: { index: number; preview: number; full: number };
@@ -160,6 +149,13 @@ test.describe('photo library', () => {
     // BLE is up, so a request is not merely wasteful, it is wrong.
     await installProvisioningBluetoothStub(page, { exclusiveHttp: true });
     const archive = await routeArchive(page, 3);
+    // Every request the page puts out, whatever the host: over Bluetooth the
+    // clock goes by `SET_CLOCK`, and the HTTP `/clock` route is NEVER used
+    // (openapi `POST /clock`, "WHEN").
+    const clockRequests: string[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/clock') clockRequests.push(request.url());
+    });
 
     await addBleDeviceAndOpenSettings(page);
     await openLibrary(page);
@@ -169,5 +165,6 @@ test.describe('photo library', () => {
     expect(archive.counts.index).toBe(0);
     expect(archive.counts.preview).toBe(0);
     expect(archive.counts.full).toBe(0);
+    expect(clockRequests).toEqual([]);
   });
 });

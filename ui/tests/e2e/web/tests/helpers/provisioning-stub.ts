@@ -508,7 +508,23 @@ export type DeviceHttpServerOptions = {
 };
 
 /** One request the server saw, in arrival order. */
-export type SeenRequest = { method: string; path: string };
+export type SeenRequest = {
+  method: string;
+  path: string;
+  /** The query string, parsed — what a bodiless route carries its values in. */
+  query: Record<string, string>;
+  /** Raw body as received; `''` for a bodiless request. */
+  body: string;
+  /** The `Content-Type` request header, if the browser sent one. */
+  contentType?: string;
+};
+
+/**
+ * `POST /clock` 200 example from `contracts/http/openapi.yaml`, verbatim
+ * (`paths./clock.post.responses.200.content.application/json.example`).
+ * 1765625400 is 2025-12-13T11:30:00Z — 12:30 in Paris.
+ */
+export const CLOCK_SET_EXAMPLE = { set: true, utc: 1765625400, utc_offset: 60 } as const;
 
 export type DeviceHttpServer = {
   /** `127.0.0.1:<port>` — hand this to the stub as `staIp`. */
@@ -537,7 +553,9 @@ const CORS_HEADERS = {
  * (bodiless → CORS-simple → no preflight), and the one an in-page stub cannot
  * check.
  *
- * Serves `GET /health`, `GET /status`, `POST /bluetooth`. The surface stays
+ * Serves `GET /health`, `GET /status`, `POST /bluetooth`, and `POST /clock`
+ * (answered with the contract's 200 example whatever the query — specs assert
+ * on what the APP sent, recorded in `requests`). The surface stays
  * up after the POST — coexistence: the firmware keeps Wi-Fi until the app
  * has subscribed over BLE, which this server cannot see; the in-page stub
  * models that side.
@@ -555,10 +573,18 @@ export async function startDeviceHttpServer({
     res.end(body === undefined ? undefined : JSON.stringify(body));
   };
 
-  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+  const handle = (req: IncomingMessage, res: ServerResponse, body: string) => {
     const method = req.method ?? 'GET';
-    const path = new URL(req.url ?? '/', 'http://device').pathname;
-    requests.push({ method, path });
+    const url = new URL(req.url ?? '/', 'http://device');
+    const path = url.pathname;
+    const contentType = req.headers['content-type'];
+    requests.push({
+      method,
+      path,
+      query: Object.fromEntries(url.searchParams),
+      body,
+      ...(contentType === undefined ? {} : { contentType }),
+    });
 
     if (method === 'OPTIONS') {
       if (preflight === 'ok') send(res, 204);
@@ -582,7 +608,18 @@ export async function startDeviceHttpServer({
       send(res, 200, { transport: 'ble', state: 'switching' });
       return;
     }
+    if (method === 'POST' && path === '/clock') {
+      send(res, 200, CLOCK_SET_EXAMPLE);
+      return;
+    }
     send(res, 404, { error: 'not found' });
+  };
+
+  // Buffer the body before answering, so `requests` records whether one came.
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => handle(req, res, Buffer.concat(chunks).toString('utf8')));
   });
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
