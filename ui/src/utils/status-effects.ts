@@ -1,5 +1,8 @@
+import { BLE_PAYLOAD_TOKENS } from '@/constants/ble';
 import type { Key } from '@/i18n/translations';
+import { parseClockToken } from '@/utils/clock';
 import { parsePhotoToken } from '@/utils/photos';
+import { parseStatusToken } from '@/utils/status-token';
 import { applyBleV2StatusToken } from '@/utils/wifi-provisioning';
 import type { Device } from '@/types/device';
 import type { NotificationKind } from '@/types/notification';
@@ -69,6 +72,19 @@ export function handleStatusToken(raw: string, ctx: StatusEffectContext): void {
     // bring-up: a repeating failure would bury the panel, and the screen already
     // shows the state.
     console.warn('handleStatusToken: PHOTO_FAILED', { deviceId: ctx.deviceId });
+  }
+
+  // The device clock — the echo of a set, or the reply to a read. Device state,
+  // not an event: no notification, nothing touched beside the device record.
+  // A malformed token is dropped rather than painting half a clock.
+  if (parseStatusToken(raw).token === BLE_PAYLOAD_TOKENS.CLOCK) {
+    const clock = parseClockToken(raw);
+    if (clock) {
+      ctx.updateDevice(ctx.deviceId, { clock });
+    } else {
+      console.warn('handleStatusToken: malformed CLOCK token', { deviceId: ctx.deviceId, raw });
+    }
+    return;
   }
 
   const mapped = applyBleV2StatusToken(raw, {

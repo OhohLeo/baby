@@ -106,3 +106,59 @@ describe('handleStatusToken', () => {
     expect(pushNotification).not.toHaveBeenCalled();
   });
 });
+
+describe('handleStatusToken — CLOCK:', () => {
+  // contracts/ble/gatt-profile.yaml CLOCK:<csv>; the Wi-Fi SSE stream carries
+  // the same token verbatim, so this one branch serves both transports.
+  afterEach(() => jest.restoreAllMocks());
+
+  it('stores a set clock on the device', () => {
+    const { ctx, updateDevice } = makeCtx();
+    handleStatusToken('CLOCK:set=1,utc=1765625400,utc_offset=60', ctx);
+    expect(updateDevice).toHaveBeenCalledTimes(1);
+    expect(updateDevice).toHaveBeenCalledWith('dev-1', {
+      clock: { set: true, utc: 1765625400, utc_offset: 60 },
+    });
+  });
+
+  it('stores an unset clock on the device', () => {
+    const { ctx, updateDevice } = makeCtx();
+    handleStatusToken('CLOCK:set=0', ctx);
+    expect(updateDevice).toHaveBeenCalledWith('dev-1', { clock: { set: false } });
+  });
+
+  it('is device state, not an event: no notification, no photo or store side effect', () => {
+    const { ctx, pushNotification, setLatestPhotoId, notePhotoCaptured, requestPhotoPriority } =
+      makeCtx();
+    handleStatusToken('CLOCK:utc_offset=-300,set=1,utc=1765625400,future=1', ctx);
+    expect(pushNotification).not.toHaveBeenCalled();
+    expect(setLatestPhotoId).not.toHaveBeenCalled();
+    expect(notePhotoCaptured).not.toHaveBeenCalled();
+    expect(requestPhotoPriority).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'CLOCK:set=1',
+    'CLOCK:set=1,utc_offset=60',
+    'CLOCK:set=1,utc=1704067199,utc_offset=60',
+    'CLOCK:set=1,utc=1765625400,utc_offset=61',
+    'CLOCK:',
+    'CLOCK:garbage',
+    'CLOCK:set=yes',
+  ])('drops malformed %s without touching the device', (raw) => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { ctx, updateDevice, pushNotification } = makeCtx();
+    handleStatusToken(raw, ctx);
+    expect(updateDevice).not.toHaveBeenCalled();
+    expect(pushNotification).not.toHaveBeenCalled();
+  });
+
+  it('does not mistake a longer token sharing the prefix for CLOCK:', () => {
+    const { ctx, updateDevice } = makeCtx();
+    handleStatusToken('CLOCKS:set=0', ctx);
+    expect(updateDevice).not.toHaveBeenCalledWith(
+      'dev-1',
+      expect.objectContaining({ clock: expect.anything() }),
+    );
+  });
+});

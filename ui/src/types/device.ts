@@ -1,3 +1,5 @@
+import type { ClockState } from '@/utils/clock';
+
 export type Transport = 'bluetooth' | 'wifi';
 
 /**
@@ -123,6 +125,14 @@ export interface Device {
    * Drives the green loading spinner beside the Wi-Fi glyph.
    */
   httpRetrying?: boolean;
+  /**
+   * What the device last said about its clock: the echo of the set the app
+   * sends on every connection (`CLOCK:<csv>` over BLE, the `POST /clock` body
+   * over Wi-Fi). Per-session and read-only; `undefined` until the device
+   * answers, and stays so against firmware without a clock, which hides the
+   * row rather than claiming anything.
+   */
+  clock?: ClockState;
 }
 
 /**

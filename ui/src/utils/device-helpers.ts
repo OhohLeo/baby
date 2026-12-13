@@ -134,6 +134,9 @@ export function normalizeDevice(
     // connection-details section empties on the first updateDevice.
     ssid: raw.ssid,
     httpRetrying: raw.httpRetrying,
+    // And again: without it the device's CLOCK: / POST /clock answer would be
+    // dropped by the very updateDevice that stores it.
+    clock: raw.clock,
   };
 }
 

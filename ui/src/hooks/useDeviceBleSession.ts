@@ -7,6 +7,7 @@ import { clearedProvisionedState } from '@/utils/wifi-provisioning';
 import { useStatusEffectDeps } from '@/hooks/use-status-effect-deps';
 import { isWifiMode } from '@/utils/device-helpers';
 import { handleStatusToken } from '@/utils/status-effects';
+import { currentClockPayload } from '@/utils/clock';
 
 type UpdateDevice = (deviceId: string, updates: Partial<Device>) => void;
 
@@ -243,11 +244,43 @@ export function useDeviceBleSession(device: Device | null, updateDevice: UpdateD
       endSession('link-lost');
     });
 
-    // Ask the device for its current transport once the session is up
-    // (non-mutating STATUS).
-    void ble.queryStatus(deviceId).catch((err: unknown) => {
-      console.warn('useDeviceBleSession: queryStatus failed', { deviceId, err });
-    });
+    // Once the Status subscribe is in place: ask for the current transport
+    // (non-mutating STATUS), THEN hand the device the phone's clock
+    // (SET_CLOCK:, contract: on every BLE connection, after the subscribe).
+    //
+    // Chained, never side by side: Web Bluetooth has no write queue and Chrome
+    // rejects a second `writeValueWithResponse` on the Command characteristic
+    // while one is pending ("GATT operation already in progress"). Each write
+    // failing is warned and does not stop the next step or the session.
+    //
+    // Fire-and-forget: nothing awaits the `CLOCK:` echo, which arrives through
+    // `handleStatusToken` like any reply, so capture, scan and provisioning
+    // are never delayed. A lost set is not retried; the next connection sets
+    // the time again. Never the HTTP route here: Wi-Fi TCP starves under BLE.
+    const setClock = (): Promise<void> => {
+      // The session may have ended while STATUS was in flight.
+      if (removed || handled) return Promise.resolve();
+      const payload = currentClockPayload();
+      if (payload === null) {
+        console.warn('useDeviceBleSession: phone clock out of range, not setting device clock', {
+          deviceId,
+        });
+        return Promise.resolve();
+      }
+      return ble.setClock(deviceId, payload.utc, payload.utc_offset);
+    };
+    void statusSub.ready
+      .then(() => ble.queryStatus(deviceId))
+      .catch((err: unknown) => {
+        console.warn('useDeviceBleSession: status subscribe or queryStatus failed', {
+          deviceId,
+          err,
+        });
+      })
+      .then(setClock)
+      .catch((err: unknown) => {
+        console.warn('useDeviceBleSession: setClock failed', { deviceId, err });
+      });
 
     return () => {
       removed = true;

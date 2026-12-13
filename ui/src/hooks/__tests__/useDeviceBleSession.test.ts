@@ -25,6 +25,7 @@ jest.mock('@/services/ble', () => {
     stopLogStreaming: jest.fn().mockResolvedValue(undefined),
     disconnect: jest.fn().mockResolvedValue(undefined),
     queryStatus: jest.fn().mockResolvedValue(undefined),
+    setClock: jest.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -67,6 +68,7 @@ type BleMock = {
   stopLogStreaming: jest.Mock;
   disconnect: jest.Mock;
   queryStatus: jest.Mock;
+  setClock: jest.Mock;
 };
 const bleMock = ble as unknown as BleMock;
 
@@ -131,6 +133,28 @@ async function fireAndFlush(cb: () => void): Promise<void> {
   });
 }
 
+/** Let the session's promise chain (ready → STATUS → SET_CLOCK) run. */
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  });
+}
+
+/** A promise plus its resolve/reject, to hold a BLE write in flight. */
+function deferred<T = void>(): {
+  promise: Promise<T>;
+  resolve: (v: T) => void;
+  reject: (e: unknown) => void;
+} {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 // The common shape of every sleep transition: state flip + NotificationCenter
 // entry + local disconnect bookkeeping.
 function expectSleepTransition(updateDevice: jest.Mock): void {
@@ -161,6 +185,7 @@ beforeEach(() => {
   bleMock.stopLogStreaming.mockResolvedValue(undefined);
   bleMock.disconnect.mockResolvedValue(undefined);
   bleMock.queryStatus.mockResolvedValue(undefined);
+  bleMock.setClock.mockResolvedValue(undefined);
   mockSetLatestPhotoId.mockClear();
 });
 
@@ -169,11 +194,13 @@ afterEach(() => {
 });
 
 describe('useDeviceBleSession — heartbeat', () => {
-  it('starts the interval on connected+active and writes PING after the cadence', () => {
+  it('starts the interval on connected+active and writes PING after the cadence', async () => {
     renderSession({ device: makeDevice(), updateDevice: jest.fn() });
 
     expect(bleMock.subscribeDisconnect).toHaveBeenCalledWith('device-1', expect.any(Function));
     expect(bleMock.subscribeStatusTokens).toHaveBeenCalledWith('device-1', expect.any(Function));
+    // STATUS waits for the Status subscribe to be in place (`ready`).
+    await flushMicrotasks();
     expect(bleMock.queryStatus).toHaveBeenCalledWith('device-1');
     expect(bleMock.writePing).not.toHaveBeenCalled();
 
@@ -436,7 +463,7 @@ describe('useDeviceBleSession — sleep transitions', () => {
 
   it('tears down its subscriptions on unmount', () => {
     const disconnectSub = { remove: jest.fn() };
-    const goingToSleepSub = { remove: jest.fn() };
+    const goingToSleepSub = { remove: jest.fn(), ready: Promise.resolve() };
     bleMock.subscribeDisconnect.mockReturnValueOnce(disconnectSub);
     bleMock.subscribeStatusTokens.mockReturnValueOnce(goingToSleepSub);
 
@@ -635,5 +662,183 @@ describe('useDeviceBleSession — photo tokens', () => {
     });
 
     expect(updateDevice).toHaveBeenCalledWith('device-1', SLEEPING_UPDATE);
+  });
+});
+
+describe('useDeviceBleSession — device clock (SET_CLOCK)', () => {
+  // contracts/ble/gatt-profile.yaml: SET_CLOCK:<utc>,<utc_offset> on EVERY BLE
+  // connection, once the Status subscribe is in place, fire-and-forget.
+  const NOW = new Date('2026-12-13T11:37:00Z');
+
+  beforeEach(() => {
+    jest.setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('writes SET_CLOCK with the phone clock after STATUS', async () => {
+    jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-60);
+    renderSession({ device: makeDevice(), updateDevice: jest.fn() });
+    await flushMicrotasks();
+
+    expect(bleMock.setClock).toHaveBeenCalledTimes(1);
+    expect(bleMock.setClock).toHaveBeenCalledWith('device-1', Math.floor(NOW.getTime() / 1000), 60);
+    const statusOrder = bleMock.queryStatus.mock.invocationCallOrder[0]!;
+    const clockOrder = bleMock.setClock.mock.invocationCallOrder[0]!;
+    expect(statusOrder).toBeLessThan(clockOrder);
+  });
+
+  it('sends utc_offset 0, never -0, in UTC', async () => {
+    jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
+    renderSession({ device: makeDevice(), updateDevice: jest.fn() });
+    await flushMicrotasks();
+    expect(Object.is(bleMock.setClock.mock.calls[0]?.[2], 0)).toBe(true);
+  });
+
+  it('never overlaps the STATUS write: SET_CLOCK waits until STATUS settles', async () => {
+    // Web Bluetooth has no write queue — a second write while one is pending
+    // is rejected with "GATT operation already in progress".
+    const status = deferred();
+    bleMock.queryStatus.mockReturnValueOnce(status.promise);
+    renderSession({ device: makeDevice(), updateDevice: jest.fn() });
+    await flushMicrotasks();
+
+    expect(bleMock.queryStatus).toHaveBeenCalledTimes(1);
+    expect(bleMock.setClock).not.toHaveBeenCalled();
+
+    status.resolve();
+    await flushMicrotasks();
+    expect(bleMock.setClock).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes nothing before the Status subscribe is in place', async () => {
+    const ready = deferred();
+    bleMock.subscribeStatusTokens.mockReturnValue({ remove: jest.fn(), ready: ready.promise });
+    renderSession({ device: makeDevice(), updateDevice: jest.fn() });
+    await flushMicrotasks();
+
+    expect(bleMock.queryStatus).not.toHaveBeenCalled();
+    expect(bleMock.setClock).not.toHaveBeenCalled();
+
+    ready.resolve();
+    await flushMicrotasks();
+    expect(bleMock.queryStatus).toHaveBeenCalledTimes(1);
+    expect(bleMock.setClock).toHaveBeenCalledTimes(1);
+  });
+
+  it('still sets the clock when STATUS fails', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    bleMock.queryStatus.mockRejectedValueOnce(new Error('GATT operation failed'));
+    renderSession({ device: makeDevice(), updateDevice: jest.fn() });
+    await flushMicrotasks();
+
+    expect(bleMock.setClock).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('a rejected SET_CLOCK is warned and does not end the session', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    bleMock.setClock.mockRejectedValueOnce(new Error('GATT operation already in progress'));
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+    await flushMicrotasks();
+
+    expect(warn).toHaveBeenCalledWith(
+      'useDeviceBleSession: setClock failed',
+      expect.objectContaining({ deviceId: 'device-1' }),
+    );
+    expect(updateDevice).not.toHaveBeenCalled();
+    expect(bleMock.disconnect).not.toHaveBeenCalled();
+    // The heartbeat keeps going.
+    act(() => {
+      jest.advanceTimersByTime(BLE_HEARTBEAT_INTERVAL_MS);
+    });
+    expect(bleMock.writePing).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait for the CLOCK: echo — a stuck SET_CLOCK blocks nothing', async () => {
+    bleMock.setClock.mockReturnValue(new Promise(() => undefined));
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+    await flushMicrotasks();
+
+    // Tokens still flow and the heartbeat still ticks while the write hangs.
+    act(() => {
+      emitStatusToken('TRANSPORT:idle')();
+    });
+    expect(updateDevice).toHaveBeenCalled();
+    act(() => {
+      jest.advanceTimersByTime(BLE_HEARTBEAT_INTERVAL_MS);
+    });
+    expect(bleMock.writePing).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips SET_CLOCK when the link drops before the clock write', async () => {
+    const status = deferred();
+    bleMock.queryStatus.mockReturnValueOnce(status.promise);
+    renderSession({ device: makeDevice(), updateDevice: jest.fn() });
+    await flushMicrotasks();
+    proveLink();
+
+    const onDisconnect = captureCallback(bleMock.subscribeDisconnect, 'subscribeDisconnect');
+    await fireAndFlush(() => onDisconnect());
+    status.reject(new Error('Device disconnected'));
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await flushMicrotasks();
+
+    expect(bleMock.setClock).not.toHaveBeenCalled();
+  });
+
+  it('skips SET_CLOCK when the session is torn down (unmount) before the clock write', async () => {
+    const status = deferred();
+    bleMock.queryStatus.mockReturnValueOnce(status.promise);
+    const { unmount } = renderSession({ device: makeDevice(), updateDevice: jest.fn() });
+    await flushMicrotasks();
+    unmount();
+    status.resolve();
+    await flushMicrotasks();
+
+    expect(bleMock.setClock).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when the phone clock is outside the contract range', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    jest.setSystemTime(new Date('2023-12-31T23:59:59Z')); // 1704067199
+    renderSession({ device: makeDevice(), updateDevice: jest.fn() });
+    await flushMicrotasks();
+
+    expect(bleMock.queryStatus).toHaveBeenCalledTimes(1);
+    expect(bleMock.setClock).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('sets the clock again on every transition to connected', async () => {
+    const updateDevice = jest.fn();
+    const { rerender } = renderSession({ device: makeDevice(), updateDevice });
+    await flushMicrotasks();
+    expect(bleMock.setClock).toHaveBeenCalledTimes(1);
+
+    rerender({ device: makeDevice({ btState: 'disconnected' }), updateDevice });
+    await flushMicrotasks();
+    expect(bleMock.setClock).toHaveBeenCalledTimes(1);
+
+    rerender({ device: makeDevice({ btState: 'connected' }), updateDevice });
+    await flushMicrotasks();
+    expect(bleMock.setClock).toHaveBeenCalledTimes(2);
+    expect(bleMock.queryStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('a CLOCK: echo lands on the device record', async () => {
+    const updateDevice = jest.fn();
+    renderSession({ device: makeDevice(), updateDevice });
+    await flushMicrotasks();
+    act(() => {
+      emitStatusToken('CLOCK:set=1,utc=1765625400,utc_offset=60')();
+    });
+    expect(updateDevice).toHaveBeenCalledWith('device-1', {
+      clock: { set: true, utc: 1765625400, utc_offset: 60 },
+    });
   });
 });

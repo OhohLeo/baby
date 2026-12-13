@@ -24,6 +24,14 @@ describe('normalizeDevice', () => {
     expect(device.ssid).toBe('home-net');
   });
 
+  it.each([{ set: true as const, utc: 1765625400, utc_offset: 60 }, { set: false as const }])(
+    'preserves the device clock state %o across updates',
+    (clock) => {
+      const device = normalizeDevice({ id: 'd1', name: 'baby', transport: 'bluetooth', clock });
+      expect(device.clock).toEqual(clock);
+    },
+  );
+
   // normalizeDevice rebuilds the Device field by field, so an unlisted field is
   // silently dropped — no type error, no runtime error.
   it.each(['wifi_sta', 'wifi_hotspot'] as const)(

@@ -1,5 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { clientFor } from '@/services/baby-control-client';
+import { postClock } from '@/services/http';
+import { CLOCK_SET_TIMEOUT_MS } from '@/constants/ble';
+import { currentClockPayload } from '@/utils/clock';
 import { handleStatusToken } from '@/utils/status-effects';
 import { useStatusEffectDeps } from '@/hooks/use-status-effect-deps';
 import { connectionModeOf, isWifiMode } from '@/utils/device-helpers';
@@ -55,6 +58,40 @@ export function useDeviceEvents(
         updateDevice: update,
       });
     });
-    return off;
+
+    // Hand the device the phone's clock — once per Wi-Fi connection, which is
+    // exactly when this effect runs (a new IP, a mode switch, an app start on
+    // Wi-Fi). Fire-and-forget: one short attempt, no retry (the next
+    // connection sets it again), no device lane (background work), nothing
+    // awaits it. A failure is a console line only.
+    let cancelled = false;
+    const payload = currentClockPayload();
+    if (payload === null) {
+      console.warn('useDeviceEvents: phone clock out of range, not setting device clock', {
+        deviceId,
+      });
+    } else {
+      postClock(`http://${deviceIp}`, payload.utc, payload.utc_offset, {
+        timeoutsMs: [CLOCK_SET_TIMEOUT_MS],
+        retryDelaysMs: [],
+      })
+        .then((clock) => {
+          // A late answer must not patch a device that has left this link.
+          if (cancelled) return;
+          if (clock === null) {
+            console.warn('useDeviceEvents: device did not take the clock', { deviceId });
+            return;
+          }
+          handlerRef.current.updateDevice(deviceId, { clock });
+        })
+        .catch((err: unknown) => {
+          console.warn('useDeviceEvents: setting the device clock failed', { deviceId, err });
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      off();
+    };
   }, [deviceId, deviceIp, onWifi]);
 }

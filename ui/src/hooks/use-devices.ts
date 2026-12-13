@@ -41,6 +41,10 @@ export function useDevices() {
               // it here is what guarantees "no stuck in-progress state".
               // `connectionMode` itself IS persisted (normalizeDevice defaults it).
               connectionSwitch: undefined,
+              // The clock state is the device's answer during one session.
+              // The whole record is persisted, so a stale one would otherwise
+              // survive a relaunch and claim a time nobody re-checked.
+              clock: undefined,
             }),
           );
           setDevices(normalized);

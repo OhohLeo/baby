@@ -222,6 +222,14 @@ export const HTTP_CAPTURE_TIMEOUT_MS = 8_000;
 export const HTTP_CAPTURE_RETRY_DELAYS_MS = [1_000] as const;
 
 /**
+ * Single-attempt budget for `POST /clock` on each Wi-Fi connection. Setting
+ * the clock is background work with no retry (the next connection sets it
+ * again), so it is kept short: it never holds the device lane, and a capture
+ * queued behind it waits at most one such round trip.
+ */
+export const CLOCK_SET_TIMEOUT_MS = 3_000;
+
+/**
  * Heartbeat target cadence (feature.md §2: 30 s). The app writes `PING` to the
  * Command characteristic on this interval while connected and in the foreground;
  * picked to stay comfortably below the device's 120 s inactivity timeout
