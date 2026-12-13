@@ -40,6 +40,54 @@ int main() {
  assert(s.state==State::Charging);
  for (unsigned t=71000;t<=170000;t+=1000) s=observe(m,{true,4103,true},t);
  assert(s.state==State::Unknown && s.voltageMv==4103);
+ // Bench trace 2026-12-14: plugging steps the raw voltage up ~90 mV
+ // (IR/charge offset), unplugging steps it down. The level must not jump
+ // with the plug: it keeps the pre-plug level as a floor, never decreases
+ // while the charge context lasts, and resumes the raw estimate on unplug.
+ m={};
+ for (unsigned t=0;t<15000;t+=1000) s=observe(m,{true,4016,true},t);
+ const int16_t before=s.levelPct;
+ assert(before==81);
+ bool charging=false; unsigned detected=0;
+ for (unsigned t=15000;t<=40000;t+=1000) {
+   s=observe(m,{true,4103,true},t);
+   assert(s.voltageMv==4103 || t<17000);
+   assert(s.levelPct>=before && s.levelPct<=before+2);
+   if (!charging && s.state==State::Charging) {charging=true; detected=t;}
+ }
+ // Latency: a persistent step is reported within ~7 s, not ~30 s.
+ assert(charging && detected<=22000);
+ // Raw charge voltage settling lower while still plugged never lowers the level.
+ for (unsigned t=41000;t<=200000;t+=1000) {
+   s=observe(m,{true,4065,true},t);
+   assert(s.levelPct>=before);
+ }
+ // C expired to U on the plateau, the plug context still holds the floor.
+ assert(s.state==State::Unknown && s.voltageMv==4065 && s.levelPct>=before);
+ // Clearing trend evidence for a load change keeps the level context.
+ clearEvidence(m);
+ for (unsigned t=201000;t<=220000;t+=1000) s=observe(m,{true,4065,true},t);
+ assert(s.state==State::Unknown && s.levelPct>=before);
+ // Unplug: the downward step ends the context; raw-based level resumes.
+ for (unsigned t=221000;t<=250000;t+=1000) s=observe(m,{true,4016,true},t);
+ assert(s.state==State::NotCharging && s.levelPct==percent(4016));
+ // Without a known plug step (boot already charging) the raw estimate is used.
+ m={};
+ for (unsigned t=0;t<=20000;t+=1000) s=observe(m,{true,4103,true},t);
+ assert(s.state==State::Unknown && s.levelPct==percent(4103));
+ // Bench 2026-12-14 00:39: replug while the smoothed level still lags the
+ // unplug drop. Once charge is detected the shown level never decreases.
+ m={};
+ for (unsigned t=0;t<20000;t+=1000) s=observe(m,{true,4065,true},t);
+ for (unsigned t=20000;t<40000;t+=1000) s=observe(m,{true,4006,true},t);
+ assert(s.state==State::NotCharging && s.levelPct>percent(4006));
+ charging=false; int16_t atCharge=0;
+ for (unsigned t=40000;t<=120000;t+=1000) {
+   s=observe(m,{true,4103,true},t);
+   if (!charging && s.state==State::Charging) {charging=true; atCharge=s.levelPct;}
+   if (charging) assert(s.levelPct>=atCharge);
+ }
+ assert(charging);
  // Ordinary two-count Wi-Fi fluctuation and isolated capture droop aren't proof.
  m={};
  for (unsigned t=0;t<=100000;t+=1000) {
@@ -56,9 +104,9 @@ int main() {
  m={};
  const uint32_t origin=0xffffd000U;
  for (unsigned dt=0;dt<15000;dt+=1000) observe(m,{true,4000,true},origin+dt);
- for (unsigned dt=15000;dt<=114000;dt+=1000) s=observe(m,{true,4065,true},origin+dt);
+ for (unsigned dt=15000;dt<=110000;dt+=1000) s=observe(m,{true,4065,true},origin+dt);
  assert(s.state==State::Charging);
- assert(observe(m,{true,4065,true},origin+115000).state==State::Unknown);
+ assert(observe(m,{true,4065,true},origin+111000).state==State::Unknown);
  // LOW plus high/stable voltage still qualifies estimated full. No HIGH-only F.
  m={};
  for (unsigned t=0;t<=32000;t+=1000) s=observe(m,{true,4190,false},t);

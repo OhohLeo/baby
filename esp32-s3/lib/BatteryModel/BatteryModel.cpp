@@ -27,9 +27,10 @@ uint8_t percent(uint16_t mv) {
 }
 namespace {
 // Provisional inference policy, not VBUS detection or calibrated charge current.
-constexpr uint32_t kBucketMs = 5000;
+constexpr uint32_t kBucketMs = 3000;  // bench 2026-12-14: 5 s gave ~30 s latency
 constexpr uint32_t kReferenceMs = 30000;
 constexpr uint32_t kConfidenceMs = 90000;
+constexpr uint32_t kLevelStepMs = 5000;  // displayed level moves at most 1 point per step
 constexpr int kStepMv = 39;  // four nominal ADC counts; observed Wi-Fi noise ~20 mV
 uint16_t median(const uint16_t* values, uint8_t count) {
     uint16_t sorted[5];
@@ -60,7 +61,19 @@ void finishBucket(Model& model, uint32_t now) {
                                                                    : State::Unknown;
                 model.confident = model.inferred != State::Unknown;
                 model.confidenceSince = now;
-                if (model.inferred == State::Charging) model.full = false;
+                if (model.inferred == State::Charging) {
+                    model.full = false;
+                    // The rise is the charger's IR/charge offset, not stored
+                    // energy: keep the pre-plug level as a monotone floor.
+                    model.plugContext = true;
+                    model.riseStepMv = static_cast<uint16_t>(difference);
+                    // A still-lagging smoothed level must not fall once charging.
+                    model.floorLevel = percent(model.trendReference);
+                    if (model.hasLevel)
+                        model.floorLevel = std::max(model.floorLevel, model.shownLevel);
+                } else if (model.inferred == State::NotCharging) {
+                    model.plugContext = false;
+                }
                 // Re-anchor: a plateau must never refresh confidence in itself.
                 model.previous[0] = model.previous[1] = value;
                 model.referenceSince = now;
@@ -139,10 +152,38 @@ Snapshot observe(Model& model, Reading reading, uint32_t elapsedMs) {
     } else if (mv < 4150 || model.lastCharge) {
         model.candidate = false;
     }
+    uint8_t target = percent(mv);
+    if (model.plugContext) {
+        const uint16_t compensated = mv > model.riseStepMv ? mv - model.riseStepMv : 0;
+        target = std::max(model.floorLevel, percent(compensated));
+        model.floorLevel = target;
+    }
+    if (!model.hasLevel) {
+        model.hasLevel = true;
+        model.shownLevel = target;
+        model.levelSince = elapsedMs;
+    } else if (model.shownLevel == target) {
+        model.levelSince = elapsedMs;
+    } else if (static_cast<uint32_t>(elapsedMs - model.levelSince) >= kLevelStepMs) {
+        model.shownLevel += model.shownLevel < target ? 1 : -1;
+        model.levelSince = elapsedMs;
+    }
     const State state = model.full        ? State::FullEstimated
                         : model.confident ? model.inferred
                                           : State::Unknown;
-    return {static_cast<int16_t>(mv), static_cast<int16_t>(percent(mv)), state};
+    return {static_cast<int16_t>(mv), static_cast<int16_t>(model.shownLevel), state};
+}
+void clearEvidence(Model& model) {
+    // Load changes void trend proof only; estimates and level context persist.
+    Model kept{};
+    kept.full = model.full;
+    kept.plugContext = model.plugContext;
+    kept.riseStepMv = model.riseStepMv;
+    kept.floorLevel = model.floorLevel;
+    kept.hasLevel = model.hasLevel;
+    kept.shownLevel = model.shownLevel;
+    kept.levelSince = model.levelSince;
+    model = kept;
 }
 uint32_t pack(Snapshot snapshot) {
     const uint32_t state = static_cast<uint32_t>(snapshot.state);

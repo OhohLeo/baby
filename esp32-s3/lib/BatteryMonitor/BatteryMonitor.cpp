@@ -17,7 +17,7 @@ struct Retained {
 static_assert(std::is_trivial<Retained>::value, "RTC history must have no global constructor");
 static_assert(sizeof(Retained) <= 128, "RTC history budget exceeded");
 RTC_DATA_ATTR Retained s_history;
-constexpr uint32_t kMagic = 0x42415432;  // v2: bounded step evidence layout
+constexpr uint32_t kMagic = 0x42415433;  // v3: plug context and level smoothing
 std::atomic<uint32_t> s_cache{0};
 std::atomic<bool> s_invalidate{false};
 std::atomic<uint32_t> s_activeLoads{0};
@@ -67,9 +67,7 @@ void tick(uint32_t nowMs, bool publish) {
         if (changed || s_activeLoads.load() != 0) {
             // Context invalidates C/N proof, not already established full.
             // A fresh raw reading revalidates the full-voltage hysteresis below.
-            const bool full = s_history.model.full;
-            s_history.model = {};
-            s_history.model.full = full;
+            battery::clearEvidence(s_history.model);
         }
         battery::Reading reading{};
         if (s_reader == nullptr || !s_reader(reading)) reading.valid = false;
