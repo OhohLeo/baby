@@ -2,6 +2,10 @@
 #include <WiFi.h>
 #include <unity.h>
 
+#include <array>
+#include <cstring>
+
+#include "Config.h"
 #include "HttpServer.h"
 
 void testHttpServerInitialState() {
@@ -205,6 +209,117 @@ void testHttpServerStartsWithoutSleepHandler() {
     TEST_ASSERT_FALSE(httpServer::isRunning());
 }
 
+// --- /clock and X-Photo-Taken-At (contracts/http/openapi.yaml) -------------
+//
+// ClockState: `set` required; `utc` / `utc_offset` present if and only if set
+// is true, never defaulted; additionalProperties false. POST /clock takes both
+// values from the QUERY and answers 400 for a missing, non-numeric or
+// out-of-range one. X-Photo-Taken-At matches ^[0-9]{1,10}$ and is ABSENT —
+// never `0` — when the capture time is unknown.
+
+void testClockStateKnown() {
+    std::array<char, 64> out{};
+    TEST_ASSERT_GREATER_THAN_UINT32(0, static_cast<uint32_t>(httpServer::renderClockState(
+                                           true, 1765625400, 60, out.data(), out.size())));
+    TEST_ASSERT_EQUAL_STRING("{\"set\":true,\"utc\":1765625400,\"utc_offset\":60}", out.data());
+    (void)httpServer::renderClockState(true, cfg::CLOCK_UTC_MAX, -720, out.data(), out.size());
+    TEST_ASSERT_EQUAL_STRING("{\"set\":true,\"utc\":2145916799,\"utc_offset\":-720}", out.data());
+}
+
+void testClockStateUnknownOmitsFields() {
+    std::array<char, 64> out{};
+    (void)httpServer::renderClockState(false, 1765625400, 60, out.data(), out.size());
+    TEST_ASSERT_EQUAL_STRING("{\"set\":false}", out.data());
+    // A "known" state with a value the schema forbids is reported as unknown
+    // rather than serialised out of range.
+    (void)httpServer::renderClockState(true, cfg::CLOCK_UTC_MIN - 1, 60, out.data(), out.size());
+    TEST_ASSERT_EQUAL_STRING("{\"set\":false}", out.data());
+    (void)httpServer::renderClockState(true, 1765625400, 61, out.data(), out.size());
+    TEST_ASSERT_EQUAL_STRING("{\"set\":false}", out.data());
+}
+
+void testClockStateNeverTruncates() {
+    char small[20];
+    TEST_ASSERT_EQUAL_UINT32(0, static_cast<uint32_t>(httpServer::renderClockState(
+                                    true, 1765625400, 60, small, sizeof(small))));
+    TEST_ASSERT_EQUAL_STRING("", small);
+    TEST_ASSERT_EQUAL_UINT32(
+        0, static_cast<uint32_t>(httpServer::renderClockState(false, 0, 0, nullptr, 0)));
+}
+
+void testClockQueryAcceptsContractValues() {
+    uint32_t utc = 0;
+    int16_t off = 0;
+    TEST_ASSERT_TRUE(httpServer::parseClockQuery("1765625400", "60", utc, off));
+    TEST_ASSERT_EQUAL_UINT32(1765625400, utc);
+    TEST_ASSERT_EQUAL_INT16(60, off);
+    TEST_ASSERT_TRUE(httpServer::parseClockQuery("1765625400", "-300", utc, off));
+    TEST_ASSERT_EQUAL_INT16(-300, off);
+    // `%2B60` percent-decodes to "+60", which the contract allows.
+    TEST_ASSERT_TRUE(httpServer::parseClockQuery("1765625400", "+60", utc, off));
+    TEST_ASSERT_EQUAL_INT16(60, off);
+    TEST_ASSERT_TRUE(httpServer::parseClockQuery("1704067200", "-720", utc, off));
+    TEST_ASSERT_TRUE(httpServer::parseClockQuery("2145916799", "840", utc, off));
+}
+
+void testClockQueryRejectsAndLeavesOutputs() {
+    struct Case {
+        const char* utc;
+        const char* off;
+    };
+    const Case bad[] = {
+        {nullptr, "60"},        {"1765625400", nullptr},
+        {nullptr, nullptr},     {"", "60"},
+        {"1765625400", ""},     {"1704067199", "0"},
+        {"2145916800", "0"},    {"1765625400", "61"},
+        {"1765625400", "-735"}, {"1765625400", "855"},
+        {"1765625400", " 60"},  // an unencoded '+' decodes to ' '
+        {"abc", "0"},           {"1765625400", "0x3c"},
+        {"+1765625400", "60"},  {"17656254000", "60"},
+        {"4294967296", "0"},    {"1765625400", "60,0"},
+        {"1765625400.5", "60"}, {"1765625400", "1e2"},
+    };
+    for (const auto& c : bad) {
+        uint32_t utc = 3;
+        int16_t off = 3;
+        TEST_ASSERT_FALSE(httpServer::parseClockQuery(c.utc, c.off, utc, off));
+        TEST_ASSERT_EQUAL_UINT32(3, utc);
+        TEST_ASSERT_EQUAL_INT16(3, off);
+    }
+}
+
+void testTakenAtHeaderValue() {
+    std::array<char, 12> v{};
+    TEST_ASSERT_TRUE(httpServer::formatTakenAtHeader(1765622220, v.data(), v.size()));
+    TEST_ASSERT_EQUAL_STRING("1765622220", v.data());
+    // ^[0-9]{1,10}$
+    const size_t len = strlen(v.data());
+    TEST_ASSERT_TRUE(len >= 1 && len <= 10);
+    for (size_t i = 0; i < len; ++i) {
+        TEST_ASSERT_TRUE(v[i] >= '0' && v[i] <= '9');
+    }
+    // Absent, never "0", never out of the window.
+    TEST_ASSERT_FALSE(httpServer::formatTakenAtHeader(0, v.data(), v.size()));
+    TEST_ASSERT_FALSE(httpServer::formatTakenAtHeader(cfg::CLOCK_UTC_MIN - 1, v.data(), v.size()));
+    TEST_ASSERT_FALSE(httpServer::formatTakenAtHeader(cfg::CLOCK_UTC_MAX + 1, v.data(), v.size()));
+    TEST_ASSERT_TRUE(httpServer::formatTakenAtHeader(cfg::CLOCK_UTC_MAX, v.data(), v.size()));
+    char tiny[10];  // 10 digits + NUL does not fit
+    TEST_ASSERT_FALSE(httpServer::formatTakenAtHeader(1765622220, tiny, sizeof(tiny)));
+    TEST_ASSERT_FALSE(httpServer::formatTakenAtHeader(1765622220, nullptr, 12));
+}
+
+// Route registration for GET/POST /clock must not disturb start()/stop().
+// Request-level behaviour is the bleak E2E's job (test_http_set_clock_round_trip).
+void testServerStartsWithClockRoutes() {
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+    httpServer::stop();
+    httpServer::start();
+    TEST_ASSERT_TRUE(httpServer::isRunning());
+    httpServer::stop();
+    TEST_ASSERT_FALSE(httpServer::isRunning());
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -241,6 +356,13 @@ void setup() {
     RUN_TEST(testHttpServerAcceptsInjectedSleepHandler);
     RUN_TEST(testHttpServerSleepOutcomeCoverage);
     RUN_TEST(testHttpServerStartsWithoutSleepHandler);
+    RUN_TEST(testClockStateKnown);
+    RUN_TEST(testClockStateUnknownOmitsFields);
+    RUN_TEST(testClockStateNeverTruncates);
+    RUN_TEST(testClockQueryAcceptsContractValues);
+    RUN_TEST(testClockQueryRejectsAndLeavesOutputs);
+    RUN_TEST(testTakenAtHeaderValue);
+    RUN_TEST(testServerStartsWithClockRoutes);
     UNITY_END();
 }
 

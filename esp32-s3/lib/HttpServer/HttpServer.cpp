@@ -13,6 +13,7 @@
 
 #include "CameraHandler.h"
 #include "CameraSettingsCodec.h"
+#include "ClockCodec.h"
 #include "Config.h"
 #include "DeepSleep.h"
 #include "EventBus.h"
@@ -20,6 +21,7 @@
 #include "PhotoStore.h"
 #include "PreviewStore.h"
 #include "Storage.h"
+#include "WallClock.h"
 #include "WifiManager.h"
 
 // STATIC, never new/delete. Three reasons, all load-bearing:
@@ -129,6 +131,15 @@ static void sendError(AsyncWebServerRequest* request, int code, const char* erro
     String body;
     serializeJson(doc, body);
     request->send(code, "application/json", body);
+}
+
+// X-Photo-Taken-At, when the capture time is known. Rides the 304 as well as
+// the 200, at both levels of detail, like X-Photo-Size.
+static void addTakenAt(AsyncWebServerResponse* response, uint32_t takenAt) {
+    std::array<char, 12> value{};
+    if (httpServer::formatTakenAtHeader(takenAt, value.data(), value.size())) {
+        response->addHeader(cfg::HTTP_HEADER_PHOTO_TAKEN_AT, value.data());
+    }
 }
 
 // --- Routes -----------------------------------------------------------------
@@ -358,6 +369,7 @@ static void sendPreview(AsyncWebServerRequest* request, uint32_t id,
         // header `preview`?" would otherwise misread every revalidation as a
         // fallback to the full photo.
         notModified->addHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_PREVIEW);
+        addTakenAt(notModified, preview.takenAt);
         request->send(notModified);
         return;
     }
@@ -381,6 +393,7 @@ static void sendPreview(AsyncWebServerRequest* request, uint32_t id,
     response->addHeader("ETag", etag.data());
     response->addHeader("Cache-Control", cfg::HTTP_PREVIEW_CACHE_CONTROL);
     response->addHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_PREVIEW);
+    addTakenAt(response, held->takenAt);
     request->onDisconnect([held]() {
         previewStore::Handle copy = *held;
         previewStore::release(copy);
@@ -419,6 +432,7 @@ static void servePhoto(AsyncWebServerRequest* request, uint32_t id, bool wantPre
 
     auto file = std::make_shared<File>();
     size_t expected = 0;
+    uint32_t takenAt = 0;
     {
         storage::SdLock guard;
         if (!guard.held()) {
@@ -435,6 +449,20 @@ static void servePhoto(AsyncWebServerRequest* request, uint32_t id, bool wantPre
             return;
         }
         expected = file->size();
+        // The capture time is read back from the file's own EXIF, under the
+        // lock already held and on the handle already open — the file is the
+        // single source of truth, so this header, the listing and the EXIF
+        // agree by construction. One sector, 256 B of this task's stack.
+        std::array<uint8_t, cfg::EXIF_SCAN_BYTES> head{};
+        const int n = file->read(head.data(), head.size());
+        if (!file->seek(0)) {
+            file->close();
+            sendError(request, 503, "storage unavailable");
+            return;
+        }
+        if (n <= 0 || !clockCodec::findExifTakenAt(head.data(), static_cast<size_t>(n), takenAt)) {
+            takenAt = 0;
+        }
     }
 
     // A photo id's file is written exactly once per capture, so id+size is a
@@ -452,6 +480,7 @@ static void servePhoto(AsyncWebServerRequest* request, uint32_t id, bool wantPre
         notModified->addHeader("ETag", etag.data());
         notModified->addHeader("Cache-Control", "no-cache");
         notModified->addHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_FULL);
+        addTakenAt(notModified, takenAt);
         request->send(notModified);
         return;
     }
@@ -491,6 +520,7 @@ static void servePhoto(AsyncWebServerRequest* request, uint32_t id, bool wantPre
     response->addHeader("ETag", etag.data());
     response->addHeader("Cache-Control", "no-cache");
     response->addHeader(cfg::HTTP_HEADER_PHOTO_SIZE, cfg::HTTP_PHOTO_SIZE_FULL);
+    addTakenAt(response, takenAt);
     // The File handle now outlives the handler, so it must be closed here as
     // well as on the final chunk — a leak across a client abort is a genuinely
     // new failure mode that the synchronous version could not have.
@@ -822,6 +852,46 @@ static void handlePostSleep(AsyncWebServerRequest* request) {
     request->send(200, "application/json", "{\"status\":\"sleeping\"}");
 }
 
+// GET /clock / POST /clock?utc=&utc_offset= — HTTP parity for GET_CLOCK and
+// SET_CLOCK:. Both answer with the ClockState now in force, built from
+// wallClock::now() rather than echoed from the request.
+static void sendClockState(AsyncWebServerRequest* request) {
+    const wallClock::State st = wallClock::now();
+    std::array<char, 64> body{};
+    if (httpServer::renderClockState(st.known, st.utc, st.offset, body.data(), body.size()) == 0) {
+        sendError(request, 500, "CLOCK_UNAVAILABLE");
+        return;
+    }
+    request->send(200, "application/json", body.data());
+}
+
+static void handleGetClock(AsyncWebServerRequest* request) {
+    noteActivity();
+    sendClockState(request);
+}
+
+// BODILESS ON PURPOSE, like POST /bluetooth: both values ride the query string,
+// so a browser sends it CORS-simple with no OPTIONS preflight. hasParam() with
+// its default `post = false` reads the QUERY only. Runs on the AsyncTCP task:
+// wallClock::set() does no I/O (NVS / RTC writes are deferred to loop()).
+static void handlePostClock(AsyncWebServerRequest* request) {
+    noteActivity();
+    const char* utc =
+        request->hasParam("utc") ? request->getParam("utc")->value().c_str() : nullptr;
+    const char* offset = request->hasParam("utc_offset")
+                             ? request->getParam("utc_offset")->value().c_str()
+                             : nullptr;
+    uint32_t u = 0;
+    int16_t o = 0;
+    if (!httpServer::parseClockQuery(utc, offset, u, o) || !wallClock::set(u, o)) {
+        // The clock is left exactly as it was (wallClock::set validates again
+        // and changes nothing on failure).
+        sendError(request, 400, "INVALID_CLOCK");
+        return;
+    }
+    sendClockState(request);
+}
+
 static void handleNotFound(AsyncWebServerRequest* request) {
     noteActivity();
     // Belt-and-braces beside AsyncCorsMiddleware. Kept because the history is
@@ -961,7 +1031,9 @@ void start() {
         // cannot read a non-simple response header cross-origin without this, so
         // on Expo web X-Photo-Size has been INVISIBLE and the app's preview
         // substitution test ("is this header `preview`?") has always read `full`.
-        DefaultHeaders::Instance().addHeader("Access-Control-Expose-Headers", "X-Photo-Size, ETag");
+        // X-Photo-Taken-At joins it for the same reason (openapi requires it).
+        DefaultHeaders::Instance().addHeader("Access-Control-Expose-Headers",
+                                             "X-Photo-Size, X-Photo-Taken-At, ETag");
 
         s_server.on("/health", HTTP_GET, handleHealth);
         s_server.on("/status", HTTP_GET, handleStatus);
@@ -976,6 +1048,8 @@ void start() {
         cameraPut.setMaxContentLength(512);
         s_server.addHandler(&cameraPut);
         s_server.on("/sleep", HTTP_POST, handlePostSleep);
+        s_server.on("/clock", HTTP_GET, handleGetClock);
+        s_server.on("/clock", HTTP_POST, handlePostClock);
         s_server.on(AsyncURIMatcher::prefix("/photos"), HTTP_GET, handleGetPhoto);
         s_server.on(AsyncURIMatcher::prefix("/photos"), HTTP_DELETE, handleDeletePhotos);
         s_server.on("/perftest", HTTP_GET, handleGetPerftest);
@@ -1082,6 +1156,7 @@ void tick() {
             if (kind == SdJobKind::ListPhotos) {
                 std::array<uint32_t, cfg::PHOTO_INDEX_PAGE_MAX> ids{};
                 std::array<uint32_t, cfg::PHOTO_INDEX_PAGE_MAX> sizes{};
+                std::array<uint32_t, cfg::PHOTO_INDEX_PAGE_MAX> takenAt{};
                 size_t count = 0;
                 // The bounds go INTO the walk, not around it: filtering the
                 // result here would take the newest page and then throw it
@@ -1090,8 +1165,8 @@ void tick() {
                 // clamped to the buffer by handleGetPhotoIndex; min() keeps
                 // that true if the clamp ever changes.
                 const size_t max = std::min(static_cast<size_t>(limit), ids.size());
-                if (!photoStore::listIds(after, before, ids.data(), sizes.data(), nullptr, max,
-                                         count)) {
+                if (!photoStore::listIds(after, before, ids.data(), sizes.data(), takenAt.data(),
+                                         max, count)) {
                     sendError(request.get(), 503, "storage unavailable");
                 } else {
                     JsonDocument out;
@@ -1105,6 +1180,10 @@ void tick() {
                         JsonObject entry = photos.add<JsonObject>();
                         entry["id"] = ids[i];
                         entry["bytes"] = sizes[i];
+                        // ABSENT, not 0, when undated (PhotoIndexEntry.taken_at).
+                        if (clockCodec::validUtc(takenAt[i])) {
+                            entry["taken_at"] = takenAt[i];
+                        }
                     }
                     String body;
                     serializeJson(out, body);
@@ -1144,6 +1223,10 @@ void tick() {
                 if (finished && ok) {
                     JsonDocument out;
                     out["id"] = id;
+                    // Same instant as the photo's EXIF, absent when undated.
+                    if (clockCodec::validUtc(takenAt)) {
+                        out["taken_at"] = takenAt;
+                    }
                     String response;
                     serializeJson(out, response);
                     request->send(200, "application/json", response);
@@ -1207,5 +1290,42 @@ void setSleepHandler(SleepHandler handler) { s_sleepHandler = handler; }
 void setLogStreamControl(LogStreamControl control) { s_logStreamControl = control; }
 
 bool isUploading() { return s_uploadInFlight.load(); }
+
+size_t renderClockState(bool known, uint32_t utc, int16_t utcOffset, char* out, size_t n) {
+    if (out == nullptr || n == 0) {
+        return 0;
+    }
+    int written = 0;
+    if (known && clockCodec::validUtc(utc) && clockCodec::validOffset(utcOffset)) {
+        written = snprintf(out, n, "{\"set\":true,\"utc\":%lu,\"utc_offset\":%d}",
+                           static_cast<unsigned long>(utc), static_cast<int>(utcOffset));
+    } else {
+        written = snprintf(out, n, "{\"set\":false}");
+    }
+    if (written <= 0 || static_cast<size_t>(written) >= n) {
+        out[0] = '\0';
+        return 0;
+    }
+    return static_cast<size_t>(written);
+}
+
+bool parseClockQuery(const char* utc, const char* utcOffset, uint32_t& outUtc, int16_t& outOffset) {
+    uint32_t u = 0;
+    int16_t o = 0;
+    if (!clockCodec::parseUtc(utc, u) || !clockCodec::parseOffset(utcOffset, o)) {
+        return false;
+    }
+    outUtc = u;
+    outOffset = o;
+    return true;
+}
+
+bool formatTakenAtHeader(uint32_t takenAt, char* out, size_t n) {
+    if (out == nullptr || !clockCodec::validUtc(takenAt)) {
+        return false;
+    }
+    const int written = snprintf(out, n, "%lu", static_cast<unsigned long>(takenAt));
+    return written > 0 && static_cast<size_t>(written) < n;
+}
 
 }  // namespace httpServer

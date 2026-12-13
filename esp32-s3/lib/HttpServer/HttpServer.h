@@ -137,6 +137,24 @@ bool sseLogLine(char* line, size_t len);
 // is what lets the event bus call its sinks unconditionally.
 void sendStatusEvent(const char* json, size_t len);
 
+// --- Device clock (contracts/http/openapi.yaml `/clock`, `ClockState`) ------
+//
+// PURE helpers behind GET/POST /clock and X-Photo-Taken-At, exposed so the
+// unit suite can pin them against the contract without a socket.
+
+// `{"set":true,"utc":<u>,"utc_offset":<o>}` when known with valid values, else
+// `{"set":false}` (utc / utc_offset ABSENT, never defaulted). Returns the
+// length, or 0 when it does not fit.
+size_t renderClockState(bool known, uint32_t utc, int16_t utcOffset, char* out, size_t n);
+
+// The two POST /clock query values; nullptr means the parameter is absent.
+// Both required, both strict (clockCodec). Outputs untouched on failure.
+bool parseClockQuery(const char* utc, const char* utcOffset, uint32_t& outUtc, int16_t& outOffset);
+
+// The X-Photo-Taken-At value (`^[0-9]{1,10}$`), or false — header ABSENT — for
+// 0 (undated) or anything outside the contract window. Never `0`.
+bool formatTakenAtHeader(uint32_t takenAt, char* out, size_t n);
+
 }  // namespace httpServer
 
 #endif
