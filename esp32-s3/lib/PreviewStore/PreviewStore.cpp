@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "ClockCodec.h"
 #include "Config.h"
 #include "DeepSleep.h"
 #include "Logger.h"
@@ -29,6 +30,8 @@ struct Slot {
     size_t cap = 0;
     size_t len = 0;
     uint32_t lastUsed = 0;
+    uint32_t takenAt = 0;  // 0 = undated
+    int16_t utcOffset = 0;
     uint8_t pins = 0;
     // Claimed and being written RIGHT NOW, with the metadata mutex released.
     // `len == 0` alone does not protect it: an empty slot and a half-filled one
@@ -249,12 +252,14 @@ class SlotFill {
     int index_;
 };
 
-bool commitSlot(int index, size_t len) {
+bool commitSlot(int index, size_t len, uint32_t takenAt, int16_t utcOffset) {
     MetaLock lock;
     if (!lock.held()) {
         LOG_WARNING(TAG_CAM, "[PREVIEW] cache lock busy at commit — preview dropped");
         return false;
     }
+    s_slots[index].takenAt = takenAt;
+    s_slots[index].utcOffset = utcOffset;
     s_slots[index].len = len;
     s_slots[index].filling = false;
     s_slots[index].lastUsed = millis();
@@ -374,7 +379,8 @@ void previewStore::thumbPath(char* buffer, size_t bufferSize, uint32_t id) {
              static_cast<unsigned long>(id));
 }
 
-bool previewStore::generate(uint32_t id, const uint8_t* jpeg, size_t len) {
+bool previewStore::generate(uint32_t id, const uint8_t* jpeg, size_t len, uint32_t takenAt,
+                            int16_t utcOffset) {
     if (jpeg == nullptr || len == 0) {
         return false;
     }
@@ -435,7 +441,7 @@ bool previewStore::generate(uint32_t id, const uint8_t* jpeg, size_t len) {
         }
         return false;  // ~SlotFill returns the slot to the free pool
     }
-    if (!commitSlot(slotIndex, ctx.len)) {
+    if (!commitSlot(slotIndex, ctx.len, takenAt, utcOffset)) {
         return false;
     }
     fill.keep();
@@ -467,11 +473,32 @@ bool previewStore::persist(uint32_t id) {
         }
     }
 
+    // A dated photo's thumb carries the SAME APP1 (same instant, same offset),
+    // so tier 2 can report the capture time after a reboot or LRU eviction
+    // without opening the full photo. Undated -> no APP1, exactly like the
+    // photo itself.
+    std::array<uint8_t, cfg::EXIF_APP1_MAX> app1{};
+    size_t app1Len = 0;
+    const size_t insertAt =
+        handle.takenAt != 0 ? clockCodec::exifInsertOffset(handle.data, handle.len) : 0;
+    if (insertAt != 0) {
+        app1Len =
+            clockCodec::buildExifApp1(handle.takenAt, handle.utcOffset, app1.data(), app1.size());
+    }
+
     const uint32_t startMs = millis();
-    const bool ok = storage::saveFile(path.data(), handle.data, handle.len);
+    bool ok = false;
+    if (app1Len > 0) {
+        const storage::Part parts[] = {{handle.data, insertAt},
+                                       {app1.data(), app1Len},
+                                       {handle.data + insertAt, handle.len - insertAt}};
+        ok = storage::saveFileParts(path.data(), parts, sizeof(parts) / sizeof(parts[0]));
+    } else {
+        ok = storage::saveFile(path.data(), handle.data, handle.len);
+    }
     if (ok) {
         LOG_INFO(TAG_CAM, "[PREVIEW] %u: thumb %s written (%zu bytes, %lu ms)",
-                 static_cast<unsigned int>(id), path.data(), handle.len,
+                 static_cast<unsigned int>(id), path.data(), handle.len + app1Len,
                  static_cast<unsigned long>(millis() - startMs));
     } else {
         storage::SdLock guard;
@@ -506,6 +533,8 @@ previewStore::Handle previewStore::acquire(uint32_t id) {
         handle.data = s_slots[i].buf;
         handle.len = s_slots[i].len;
         handle.id = id;
+        handle.takenAt = s_slots[i].takenAt;
+        handle.utcOffset = s_slots[i].utcOffset;
         handle.slot = static_cast<int>(i);
         handle.valid = true;
         break;
@@ -570,7 +599,18 @@ previewStore::Handle previewStore::acquireFromStorage(uint32_t id) {
         if (read < 0 || static_cast<size_t>(read) != fileLen) {
             return handle;
         }
-        if (!commitSlot(slotIndex, fileLen)) {
+        // Parsed from the bytes already in the slot: no extra SD read. A thumb
+        // written before this feature, or one whose APP1 is damaged, simply
+        // reads as undated — never an error.
+        uint32_t takenAt = 0;
+        if (!clockCodec::findExifTakenAt(
+                s_slots[slotIndex].buf,
+                fileLen < cfg::EXIF_SCAN_BYTES ? fileLen : cfg::EXIF_SCAN_BYTES, takenAt)) {
+            takenAt = 0;
+        }
+        // The offset is not needed past this point: a tier-2 slot is only ever
+        // served, never persisted again.
+        if (!commitSlot(slotIndex, fileLen, takenAt, 0)) {
             return handle;
         }
         fill.keep();

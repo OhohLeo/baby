@@ -193,6 +193,24 @@ void testGenerateRejectsUndecodableInput() {
     TEST_ASSERT_FALSE(previewStore::isGenerating(8));
 }
 
+// The slot carries the photo's stamp; nothing is invented and nothing leaks
+// from a previous occupant of the slot.
+void testGenerateCarriesTheCaptureStamp() {
+    TEST_ASSERT_TRUE(previewStore::generate(7, kJpeg64x48, sizeof(kJpeg64x48), 1765625400, 60));
+    previewStore::Handle dated = previewStore::acquire(7);
+    TEST_ASSERT_TRUE(dated.valid);
+    TEST_ASSERT_EQUAL_UINT32(1765625400, dated.takenAt);
+    TEST_ASSERT_EQUAL_INT16(60, dated.utcOffset);
+    previewStore::release(dated);
+
+    // Same id regenerated undated (a reissued id): the old stamp must not stick.
+    TEST_ASSERT_TRUE(previewStore::generate(7, kJpeg64x48, sizeof(kJpeg64x48)));
+    previewStore::Handle undated = previewStore::acquire(7);
+    TEST_ASSERT_TRUE(undated.valid);
+    TEST_ASSERT_EQUAL_UINT32(0, undated.takenAt);
+    previewStore::release(undated);
+}
+
 // --- cache semantics ------------------------------------------------------
 
 void testLruEvictsOldest() {
@@ -269,6 +287,7 @@ void setup() {
     RUN_TEST(testThumbPathFormat);
     RUN_TEST(testGenerateProducesSmallerJpeg);
     RUN_TEST(testGenerateRejectsUndecodableInput);
+    RUN_TEST(testGenerateCarriesTheCaptureStamp);
     RUN_TEST(testLruEvictsOldest);
     RUN_TEST(testPinnedSlotIsNeverEvicted);
     RUN_TEST(testAcquireMissesUnknownIdAndReleaseIsSafe);

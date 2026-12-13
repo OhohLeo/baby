@@ -272,6 +272,83 @@ void testSaveFileKeepsItsOwnBound() {
     TEST_ASSERT_FALSE(fileExists(photo.data()));
 }
 
+// --- Capture time through the thumb tier ------------------------------------
+
+namespace {
+
+std::vector<uint8_t> readThumb(uint32_t id) {
+    std::array<char, cfg::FILENAME_BUF_SIZE> thumb{};
+    std::array<char, cfg::FILENAME_BUF_SIZE> photo{};
+    pathsFor(id, thumb, photo);
+    return readBack(thumb.data());
+}
+
+}  // namespace
+
+// A dated preview's thumb carries the photo's APP1, so tier 2 still reports
+// X-Photo-Taken-At after a reboot or an LRU eviction.
+void testDatedThumbCarriesExifThroughTierTwo() {
+    writePhotoPlaceholder(kId);
+    TEST_ASSERT_TRUE(previewStore::generate(kId, kJpeg64x48, sizeof(kJpeg64x48), kTakenAt, -300));
+    previewStore::Handle fromRam = previewStore::acquire(kId);
+    TEST_ASSERT_TRUE(fromRam.valid);
+    const std::vector<uint8_t> ram(fromRam.data, fromRam.data + fromRam.len);
+    previewStore::release(fromRam);
+    TEST_ASSERT_TRUE(previewStore::persist(kId));
+
+    const std::vector<uint8_t> file = readThumb(kId);
+    TEST_ASSERT_EQUAL_UINT32(ram.size() + clockCodec::EXIF_APP1_SIZE,
+                             static_cast<uint32_t>(file.size()));
+    uint32_t fromFile = 0;
+    TEST_ASSERT_TRUE(clockCodec::findExifTakenAt(file.data(), file.size(), fromFile));
+    TEST_ASSERT_EQUAL_UINT32(kTakenAt, fromFile);
+    // Everything but the inserted APP1 is the PSRAM preview, byte for byte.
+    const size_t ins = clockCodec::exifInsertOffset(ram.data(), ram.size());
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(ram.data(), file.data(), ins);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(ram.data() + ins, file.data() + ins + clockCodec::EXIF_APP1_SIZE,
+                                 ram.size() - ins);
+
+    previewStore::clearAll("test");
+    previewStore::Handle fromSd = previewStore::acquireFromStorage(kId);
+    TEST_ASSERT_TRUE(fromSd.valid);
+    TEST_ASSERT_EQUAL_UINT32(kTakenAt, fromSd.takenAt);
+    TEST_ASSERT_EQUAL_UINT32(file.size(), fromSd.len);
+    previewStore::release(fromSd);
+}
+
+void testUndatedThumbHasNoExifAndNoTakenAt() {
+    writePhotoPlaceholder(kId);
+    TEST_ASSERT_TRUE(previewStore::generate(kId, kJpeg64x48, sizeof(kJpeg64x48)));
+    TEST_ASSERT_TRUE(previewStore::persist(kId));
+    const std::vector<uint8_t> file = readThumb(kId);
+    uint32_t t = 0;
+    TEST_ASSERT_FALSE(clockCodec::findExifTakenAt(file.data(), file.size(), t));
+    previewStore::clearAll("test");
+    previewStore::Handle fromSd = previewStore::acquireFromStorage(kId);
+    TEST_ASSERT_TRUE(fromSd.valid);
+    TEST_ASSERT_EQUAL_UINT32(0, fromSd.takenAt);
+    previewStore::release(fromSd);
+}
+
+// A thumb whose APP1 is damaged (written by another tool, or a card a USB host
+// scribbled on) is still served — just undated. Never an error.
+void testCorruptThumbExifIsServedUndated() {
+    writePhotoPlaceholder(kId);
+    std::array<char, cfg::FILENAME_BUF_SIZE> thumb{};
+    std::array<char, cfg::FILENAME_BUF_SIZE> photo{};
+    pathsFor(kId, thumb, photo);
+    uint8_t app1[cfg::EXIF_APP1_MAX];
+    const size_t app1Len = clockCodec::buildExifApp1(kTakenAt, 60, app1, sizeof(app1));
+    app1[10 + 4] = 0xFF;  // IFD0 offset -> far past the segment
+    const storage::Part parts[] = {
+        {kJpeg64x48, 20}, {app1, app1Len}, {kJpeg64x48 + 20, sizeof(kJpeg64x48) - 20}};
+    TEST_ASSERT_TRUE(storage::saveFileParts(thumb.data(), parts, 3));
+    previewStore::Handle fromSd = previewStore::acquireFromStorage(kId);
+    TEST_ASSERT_TRUE(fromSd.valid);
+    TEST_ASSERT_EQUAL_UINT32(0, fromSd.takenAt);
+    previewStore::release(fromSd);
+}
+
 void testTierTwoMissesWhenNoThumbWasEverWritten() {
     writePhotoPlaceholder(kId);
     previewStore::Handle handle = previewStore::acquireFromStorage(kId);
@@ -289,6 +366,9 @@ void setup() {
     RUN_TEST(testSaveFilePartsGathersInOrder);
     RUN_TEST(testSaveFilePartsRejectsHostilePartsBeforeTouchingTheCard);
     RUN_TEST(testSaveFileKeepsItsOwnBound);
+    RUN_TEST(testDatedThumbCarriesExifThroughTierTwo);
+    RUN_TEST(testUndatedThumbHasNoExifAndNoTakenAt);
+    RUN_TEST(testCorruptThumbExifIsServedUndated);
     UNITY_END();
 }
 

@@ -32,6 +32,11 @@ struct Handle {
     const uint8_t* data = nullptr;
     size_t len = 0;
     uint32_t id = 0;
+    // The photo's capture instant (UTC epoch seconds), 0 when undated. Feeds
+    // `X-Photo-Taken-At` on the preview responses; the same value as the full
+    // photo's EXIF because both come from the same Core-1 stamp.
+    uint32_t takenAt = 0;
+    int16_t utcOffset = 0;
     int slot = -1;
     bool valid = false;
 };
@@ -56,8 +61,11 @@ void thumbPath(char* buffer, size_t bufferSize, uint32_t id);
 void init();
 
 // CORE 1 ONLY. Decode -> downscale -> re-encode -> insert into the PSRAM LRU.
-// False (logged) simply means this photo has no cached preview.
-bool generate(uint32_t id, const uint8_t* jpeg, size_t len);
+// False (logged) simply means this photo has no cached preview. `takenAt` /
+// `utcOffset` are the photo's own stamp (0 = undated); they ride in the slot
+// and are written into the thumb's EXIF by persist().
+bool generate(uint32_t id, const uint8_t* jpeg, size_t len, uint32_t takenAt = 0,
+              int16_t utcOffset = 0);
 
 // CORE 1 ONLY. Write the cached preview for `id` to cfg::PREVIEW_DIR. Any
 // pre-existing thumb for the id is removed first, and a failed write leaves
@@ -71,7 +79,8 @@ Handle acquire(uint32_t id);
 
 // CORE 0. Tier 2: load the thumb for `id` from the card into a slot and pin it.
 // Gated on the PHOTO still existing — a derived file must never outlive the
-// photo it came from, so an orphan is reaped here and reported as a miss.
+// photo it came from, so an orphan is reaped here and reported as a miss. The
+// capture instant is recovered from the thumb's EXIF (absent -> takenAt 0).
 Handle acquireFromStorage(uint32_t id);
 
 void release(Handle& handle);

@@ -263,7 +263,8 @@ void producePendingPreview() {
     if (s_captureInFlight.load()) {
         LOG_INFO(TAG_CAM, "[PREVIEW] skipped — capture pending");
     } else if (previewStore::generate(s_pendingPreview.id, s_pendingPreview.data,
-                                      s_pendingPreview.len)) {
+                                      s_pendingPreview.len, s_pendingPreview.takenAt,
+                                      s_pendingPreview.utcOffset)) {
 #if PHOTO_PREVIEW_PERSIST
         (void)previewStore::persist(s_pendingPreview.id);
 #endif
