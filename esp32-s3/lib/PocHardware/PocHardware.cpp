@@ -1,5 +1,66 @@
 #include "PocHardware.h"
 
+// --- Pure register codec, every build ----------------------------------------
+
+namespace pocHardware {
+namespace {
+
+uint8_t fromBcd(uint8_t value) {
+    return static_cast<uint8_t>(((value >> 4U) * 10U) + (value & 0x0FU));
+}
+
+uint8_t toBcd(uint8_t value) { return static_cast<uint8_t>(((value / 10U) << 4U) | (value % 10U)); }
+
+bool validBcd(uint8_t value) { return (value & 0x0FU) <= 9 && ((value >> 4U) & 0x0FU) <= 9; }
+
+}  // namespace
+
+RtcRead decodeRtc(const uint8_t raw[RTC_REGISTER_COUNT], DateTime& out) {
+    if ((raw[0] & 0x80U) != 0) return RtcRead::Stopped;  // OS: integrity not guaranteed
+
+    const uint8_t secondBcd = raw[0] & 0x7FU;
+    const uint8_t minuteBcd = raw[1] & 0x7FU;
+    const uint8_t hourBcd = raw[2] & 0x3FU;
+    const uint8_t dayBcd = raw[3] & 0x3FU;
+    const uint8_t monthBcd = raw[5] & 0x1FU;
+    const uint8_t yearBcd = raw[6];
+    if (!validBcd(secondBcd) || !validBcd(minuteBcd) || !validBcd(hourBcd) || !validBcd(dayBcd) ||
+        !validBcd(monthBcd) || !validBcd(yearBcd)) {
+        return RtcRead::Invalid;
+    }
+    const DateTime v = {static_cast<uint16_t>(2000U + fromBcd(yearBcd)),
+                        fromBcd(monthBcd),
+                        fromBcd(dayBcd),
+                        fromBcd(hourBcd),
+                        fromBcd(minuteBcd),
+                        fromBcd(secondBcd)};
+    if (v.month < 1 || v.month > 12 || v.day < 1 || v.day > 31 || v.hour > 23 || v.minute > 59 ||
+        v.second > 59) {
+        return RtcRead::Invalid;
+    }
+    out = v;
+    return RtcRead::Ok;
+}
+
+bool encodeRtc(const DateTime& v, uint8_t weekday, uint8_t raw[RTC_REGISTER_COUNT]) {
+    if (v.year < 2000 || v.year > 2099 || v.month < 1 || v.month > 12 || v.day < 1 || v.day > 31 ||
+        v.hour > 23 || v.minute > 59 || v.second > 59 || weekday > 6) {
+        return false;
+    }
+    raw[0] = toBcd(v.second);  // bit 7 (OS) = 0
+    raw[1] = toBcd(v.minute);
+    raw[2] = toBcd(v.hour);  // 24-hour mode: bits 5..0
+    raw[3] = toBcd(v.day);
+    raw[4] = weekday;
+    raw[5] = toBcd(v.month);
+    raw[6] = toBcd(static_cast<uint8_t>(v.year - 2000U));
+    return true;
+}
+
+bool readRtc(DateTime& out) { return readRtcStatus(out) == RtcRead::Ok; }
+
+}  // namespace pocHardware
+
 #if defined(BOARD_WAVESHARE_POC)
 
 #include <Arduino.h>
@@ -8,6 +69,7 @@
 
 #include <cstdio>
 
+#include "ClockCodec.h"
 #include "Config.h"
 
 namespace pocHardware {
@@ -46,11 +108,11 @@ bool writeRegister(uint8_t address, uint8_t reg, uint8_t value) {
     return Wire.endTransmission() == 0;
 }
 
-uint8_t fromBcd(uint8_t value) {
-    return static_cast<uint8_t>(((value >> 4U) * 10U) + (value & 0x0FU));
+// Seconds since the epoch for a calendar value, 0 when it is not a real date.
+uint32_t toEpoch(const DateTime& v) {
+    const clockCodec::Civil c = {v.year, v.month, v.day, v.hour, v.minute, v.second, 0};
+    return clockCodec::fromCivil(c);
 }
-
-bool validBcd(uint8_t value) { return (value & 0x0FU) <= 9 && ((value >> 4U) & 0x0FU) <= 9; }
 
 }  // namespace
 
@@ -112,30 +174,34 @@ bool releaseSdD3(uint8_t& levelsBefore, uint8_t& levelsAfter) {
     return false;
 }
 
-bool readRtc(DateTime& out) {
-    if (!s_ready && !init()) return false;
-    uint8_t raw[7] = {};
-    if (!readRegisters(cfg::PCF85063A_ADDRESS, kRtcSeconds, raw, sizeof(raw))) return false;
-    if ((raw[0] & 0x80U) != 0) return false;  // VL: oscillator integrity not guaranteed
-
-    const uint8_t secondBcd = raw[0] & 0x7FU;
-    const uint8_t minuteBcd = raw[1] & 0x7FU;
-    const uint8_t hourBcd = raw[2] & 0x3FU;
-    const uint8_t dayBcd = raw[3] & 0x3FU;
-    const uint8_t monthBcd = raw[5] & 0x1FU;
-    const uint8_t yearBcd = raw[6];
-    if (!validBcd(secondBcd) || !validBcd(minuteBcd) || !validBcd(hourBcd) || !validBcd(dayBcd) ||
-        !validBcd(monthBcd) || !validBcd(yearBcd)) {
-        return false;
+RtcRead readRtcStatus(DateTime& out) {
+    if (!s_ready && !init()) return RtcRead::BusError;
+    uint8_t raw[RTC_REGISTER_COUNT] = {};
+    if (!readRegisters(cfg::PCF85063A_ADDRESS, kRtcSeconds, raw, sizeof(raw))) {
+        return RtcRead::BusError;
     }
-    out = {static_cast<uint16_t>(2000U + fromBcd(yearBcd)),
-           fromBcd(monthBcd),
-           fromBcd(dayBcd),
-           fromBcd(hourBcd),
-           fromBcd(minuteBcd),
-           fromBcd(secondBcd)};
-    return out.month >= 1 && out.month <= 12 && out.day >= 1 && out.day <= 31 && out.hour <= 23 &&
-           out.minute <= 59 && out.second <= 59;
+    return decodeRtc(raw, out);
+}
+
+bool writeRtc(const DateTime& v, uint8_t weekday) {
+    uint8_t raw[RTC_REGISTER_COUNT] = {};
+    if (!encodeRtc(v, weekday, raw)) return false;
+    if (!s_ready && !init()) return false;
+    // ONE transaction: the address auto-increments through Seconds..Years, so
+    // the calendar is never observable half-written, and it is one command
+    // link for the legacy I2C driver to serialise against a concurrent SCCB
+    // write to the camera on the same port.
+    Wire.beginTransmission(cfg::PCF85063A_ADDRESS);
+    Wire.write(kRtcSeconds);
+    Wire.write(raw, sizeof(raw));
+    if (Wire.endTransmission() != 0) return false;
+
+    DateTime check{};
+    if (readRtcStatus(check) != RtcRead::Ok) return false;
+    const uint32_t want = toEpoch(v);
+    const uint32_t got = toEpoch(check);
+    if (want == 0 || got == 0) return false;
+    return (got >= want ? got - want : want - got) <= 1;
 }
 
 bool formatIso8601(const DateTime& value, char* out, size_t outSize) {
@@ -162,7 +228,8 @@ bool releaseSdD3(uint8_t& levelsBefore, uint8_t& levelsAfter) {
     levelsAfter = 0;
     return true;
 }
-bool readRtc(DateTime&) { return false; }
+RtcRead readRtcStatus(DateTime&) { return RtcRead::BusError; }
+bool writeRtc(const DateTime&, uint8_t) { return false; }
 bool formatIso8601(const DateTime&, char*, size_t) { return false; }
 }  // namespace pocHardware
 

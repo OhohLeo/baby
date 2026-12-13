@@ -37,9 +37,41 @@ bool prepareButtonWakeReturn();
 // Call after init(), before the first SD_MMC.begin().
 bool releaseSdD3(uint8_t& levelsBefore, uint8_t& levelsAfter);
 
-// Reads the PCF85063A calendar. Returns false for I2C errors, invalid BCD/ranges
-// or when the oscillator-stop (VL) flag says the time cannot be trusted.
+// Outcome of one PCF85063A calendar read. The distinction matters to the boot
+// clock seeding (lib/WallClock): an oscillator-stopped RTC means "time
+// unknown", whereas a bus error says nothing about the time and lets the
+// retained system time stand.
+enum class RtcRead : uint8_t {
+    Ok,
+    Stopped,   // OS (oscillator-stop, a.k.a. VL) flag set: the time cannot be trusted
+    BusError,  // no answer on I2C (or a non-POC build, which has no RTC)
+    Invalid,   // answered, but a field is not valid BCD or out of range
+};
+
+// Number of calendar registers, Seconds (0x04) .. Years (0x0A).
+constexpr size_t RTC_REGISTER_COUNT = 7;
+
+// PURE, compiled on every build. Decode the seven registers from 0x04. `out`
+// is only written on Ok.
+RtcRead decodeRtc(const uint8_t raw[RTC_REGISTER_COUNT], DateTime& out);
+
+// PURE, compiled on every build. Pack `v` (year 2000..2099, 24-hour) and
+// `weekday` (0 = Sunday .. 6) for the 0x04 burst. Seconds bit 7 — the OS flag
+// — is always written 0, which is what clears an oscillator-stopped condition.
+// False for any out-of-range field.
+bool encodeRtc(const DateTime& v, uint8_t weekday, uint8_t raw[RTC_REGISTER_COUNT]);
+
+// Reads the PCF85063A calendar. Non-POC builds have no RTC and get BusError.
+RtcRead readRtcStatus(DateTime& out);
+// readRtcStatus() == Ok.
 bool readRtc(DateTime& out);
+
+// Writes the calendar in ONE 7-byte I2C transaction from 0x04, then reads it
+// back and returns true only if it reads Ok and within 1 s of `v`. Control_1 /
+// Control_2 (12/24 h, CAP_SEL, CLKOUT) are left exactly as they are. Non-POC
+// builds return false.
+bool writeRtc(const DateTime& v, uint8_t weekday);
+
 bool formatIso8601(const DateTime& value, char* out, size_t outSize);
 
 }  // namespace pocHardware
