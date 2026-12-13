@@ -94,8 +94,12 @@ through the existing `GET /events` status format.
 - The PoC can continue operating from its connected usable battery after USB
   power is removed. Measurements and sleep transitions must preserve its power
   supply rather than accidentally switching the board off.
-- The app shows estimated level, voltage and a text description of the charging
-  state near the active device. State remains understandable without colour.
+- The app shows a compact badge at the end of the active device's name row in
+  Settings: battery icon and estimated level, preceded by a green up arrow for
+  probable charging or a red down arrow for probable discharging (user decision
+  2026-12-14; voltage and the detailed text row are no longer displayed). Its
+  accessible label states level and probable state, so state remains
+  understandable without colour. No badge is shown without a numeric level.
   It does not derive remaining operating hours from the battery's nominal
   capacity or promise percentage accuracy.
 - Invalid or unavailable measurements produce unknown values and an appropriate
@@ -125,11 +129,16 @@ while unplugged; the corrected voltage-step inference was flashed and an operato
 unplug/replug trial (2026-12-14) showed probable not-charging while unplugged,
 probable charging with white blinking after replug, and expiry to undetermined
 after about 90 s. State changes took about 30 s; the voltage-only percentage
-differed by about 10 points between charging and discharging.
+differed by about 10 points between charging and discharging. A revision with
+3 s buckets and a plug-context level floor was flashed: state changes now take
+about 6 s and the level no longer jumps or falls while plugged. The board CHG
+LED is not readable by software, so estimated full cannot be reached on this
+board without added wiring.
 
 - [ ] On the PoC with the connected battery, charging and battery information
   work without additional hardware or an app connection.
-- [ ] Probable charging produces one white blinking cycle per second; estimated
+- [ ] Probable charging produces one white blinking cycle per second (physically
+  observed); estimated
   full charge produces steady white; other states restore ordinary indications.
 - [x] Battery indication follows the stated priority relative to ordinary
   connection colours, command flashes and critical startup errors.
@@ -139,7 +148,7 @@ differed by about 10 points between charging and discharging.
   values and charging states through the exact shared contract vocabulary.
 - [x] Connection, on-demand requests, changed readings and periodic awake
   snapshots refresh the app's battery information.
-- [x] The app displays estimated level, voltage and an accessible state label;
+- [x] The app displays the estimated level badge with an accessible state label;
   disconnected or previous-device readings are never shown as current.
 - [x] Unknown readings, unsupported devices and older firmware leave the rest of
   the app and the device connection usable without invented battery values.
