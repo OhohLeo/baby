@@ -627,10 +627,14 @@ export async function startDeviceHttpServer({
   return {
     address: `127.0.0.1:${port}`,
     requests,
+    // `close()` alone resolves only once every socket has ended, and the app
+    // keeps polling over keep-alive until the page goes — so a teardown could
+    // wait on a connection nobody will ever close. Drop them explicitly.
     close: () =>
-      new Promise<void>((resolve, reject) =>
-        server.close((err) => (err ? reject(err) : resolve())),
-      ),
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+        server.closeAllConnections();
+      }),
   };
 }
 
