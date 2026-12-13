@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Required by WifiManager.createWifiLock() / WifiLock.acquire(). Declared
+      here, next to the only code that needs them, rather than in app.json — a
+      permission that reaches the merged manifest through a dependency
+      disappears silently when that dependency is dropped, and the failure then
+      looks like "transfers got slow again" rather than "a permission is
+      missing". Both are install-time permissions, so nothing is prompted.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+</manifest>
