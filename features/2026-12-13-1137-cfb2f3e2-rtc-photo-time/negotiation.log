@@ -3,3 +3,9 @@
 # Format: [ISO-8601 timestamp] <actor> <action>: <detail>
 #   actor  = esp32 | ui | main | hitl
 #   action = issue | resolved | implemented | tested | resumed
+[2026-12-13T15:10:41Z] main implemented: ui commits 1-7 (8bd3e09..b8284cb) — CLOCK: parser, SET_CLOCK/GET_CLOCK, POST/GET /clock bodiless, clock set on every BLE and Wi-Fi connection without waiting, taken_at in photo index/capture and timeline, Device clock row. Undated photos keep the first-seen fallback, no marker.
+[2026-12-13T15:10:41Z] main implemented: esp32 commits 1-10 (a79702f..184fcea) — clock/EXIF codec, PCF85063A write clearing OS, wall clock seeded at boot and kept across sleep (RTC_NOINIT + magic), BLE clock opcodes, EXIF APP1 on captures and previews, taken_at in listing, /clock routes, X-Photo-Taken-At exposed via CORS, clock E2E scenarios.
+[2026-12-13T15:10:41Z] main implemented: commit c3597c6 `fix(ui): track the wifi-lock native module source` — out of feature scope, repo defect blocking the ui gate in worktrees.
+[2026-12-13T15:10:41Z] main tested: ui — yarn run check + yarn test green on every commit (40 suites, 672 tests at b8284cb).
+[2026-12-13T15:10:41Z] main tested: esp32 — ./test.sh all exit 0 at 184fcea (lint 0 HIGH, unit suites compile); builds dev RAM 24.9% Flash 37.9%, poc RAM 24.9% Flash 19.3%, wokwi RAM 17.7% Flash 23.5%; host ASan/UBSan runs test_clock_codec 34/34, test_poc_rtc 8/8, test_wall_clock 11/11; Pillow reads EXIF DateTimeOriginal/OffsetTimeOriginal back.
+[2026-12-13T15:10:41Z] main tested: e2e wokwi — test_clock_unknown_at_cold_boot PASSED; test_undated_capture_has_no_exif FAILED on simulated SD init 0x108, reproduced on base c12bb41 with existing test_button_wake_capture (bench defect, not this feature). bleak real-hardware clock tests written, not run.
