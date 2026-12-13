@@ -39,6 +39,9 @@ void publishWifiReady(const String& ip);
 void publishNetworks(const String& csv);
 void publishTransport(const String& kind);
 void publishCameraSettings(const String& csv);
+// `CLOCK:<csv>` — gatt-profile.yaml; reply to GET_CLOCK and to an accepted
+// SET_CLOCK:.
+void publishClock(const String& csv);
 void publishSwitching(const String& kind);
 void publishSwitchFailed(const String& kind);
 void publishGoingToSleep();

@@ -138,6 +138,23 @@ void testUndersizedBufferYieldsZero() {
                                                       false));
 }
 
+// CLOCK:<csv> rides the same split as CAM:<csv>: event `CLOCK`, the csv
+// verbatim as `value`, never parsed further (gatt-profile.yaml CLOCK:<csv>).
+void testClockTokenProjection() {
+    wireBoth();
+    eventBus::publishClock("set=1,utc=1765625400,utc_offset=60");
+    TEST_ASSERT_EQUAL_INT(1, g_tokenCalls);
+    TEST_ASSERT_EQUAL_STRING("CLOCK:set=1,utc=1765625400,utc_offset=60", g_lastToken.c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_jsonCalls);
+    TEST_ASSERT_TRUE(jsonHas(g_lastJson, "\"event\":\"CLOCK\""));
+    TEST_ASSERT_TRUE(jsonHas(g_lastJson, "\"value\":\"set=1,utc=1765625400,utc_offset=60\""));
+    TEST_ASSERT_TRUE(jsonHas(g_lastJson, "\"token\":\"CLOCK:set=1,utc=1765625400,utc_offset=60\""));
+
+    eventBus::publishClock("set=0");
+    TEST_ASSERT_EQUAL_STRING("CLOCK:set=0", g_lastToken.c_str());
+    TEST_ASSERT_TRUE(jsonHas(g_lastJson, "\"value\":\"set=0\""));
+}
+
 // --- Fan-out --------------------------------------------------------------
 
 void testPublishReachesBothSinks() {
@@ -243,6 +260,7 @@ void setup() {
     RUN_TEST(testPhotoFailedIsBare);
     RUN_TEST(testSnapshotCarriesTransportAndStorage);
     RUN_TEST(testSnapshotOmitsStorageWithoutProvider);
+    RUN_TEST(testClockTokenProjection);
     UNITY_END();
 }
 

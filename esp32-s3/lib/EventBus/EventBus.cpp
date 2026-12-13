@@ -207,6 +207,7 @@ void publishTransport(const String& kind) {
     publish(String(cfg::BLE_PAYLOAD_TRANSPORT) + ":" + kind);
 }
 void publishCameraSettings(const String& csv) { publish("CAM:" + csv); }
+void publishClock(const String& csv) { publish("CLOCK:" + csv); }
 void publishSwitching(const String& kind) {
     publish(String(cfg::BLE_PAYLOAD_SWITCHING) + ":" + kind);
 }

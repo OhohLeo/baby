@@ -7,6 +7,7 @@
 #include "BleCommandParser.h"
 #include "BleConnectivity.h"
 #include "BleLogStreaming.h"
+#include "ClockCodec.h"
 #include "Config.h"
 
 void testParseConnectCommand() {
@@ -185,6 +186,84 @@ void testParseMalformedConnectCommand() {
 void testParseEmptyString() {
     bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("");
     TEST_ASSERT_EQUAL(bleCommandParser::CommandType::UNKNOWN, cmd.type);
+}
+
+// --- GET_CLOCK / SET_CLOCK (gatt-profile.yaml, rtc-photo-time) -------------
+//
+// The parser enforces the SHAPE only; the handler runs the remainder through
+// clockCodec::parseSetClockArgs and stays silent on rejection. Both layers are
+// asserted here, because "no CLOCK: notify" is the contract's only rejection
+// signal and either layer letting a bad value through would break it.
+
+void testParseGetClock() {
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::GET_CLOCK,
+                      bleCommandParser::parse("GET_CLOCK").type);
+}
+
+void testGetClockIsExactMatch() {
+    const char* bad[] = {"GET_CLOCK:", "GET_CLOCK:1", "GET_CLOCK ", "GET_CLOCK\n",
+                         "get_clock",  "GET_CLOCKS",  " GET_CLOCK"};
+    for (const char* s : bad) {
+        TEST_ASSERT_EQUAL_MESSAGE(bleCommandParser::CommandType::UNKNOWN,
+                                  bleCommandParser::parse(s).type, s);
+    }
+}
+
+void testParseSetClockSplitsOnFirstColon() {
+    bleCommandParser::ParsedCommand cmd = bleCommandParser::parse("SET_CLOCK:1765625400,60");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SET_CLOCK, cmd.type);
+    TEST_ASSERT_EQUAL_STRING("1765625400,60", cmd.value.c_str());
+    uint32_t utc = 0;
+    int16_t off = 0;
+    TEST_ASSERT_TRUE(clockCodec::parseSetClockArgs(cmd.value.c_str(), utc, off));
+    TEST_ASSERT_EQUAL_UINT32(1765625400, utc);
+    TEST_ASSERT_EQUAL_INT16(60, off);
+
+    // A leading '+' on the offset is not required and MUST be accepted.
+    cmd = bleCommandParser::parse("SET_CLOCK:1765625400,+330");
+    TEST_ASSERT_EQUAL(bleCommandParser::CommandType::SET_CLOCK, cmd.type);
+    TEST_ASSERT_TRUE(clockCodec::parseSetClockArgs(cmd.value.c_str(), utc, off));
+    TEST_ASSERT_EQUAL_INT16(330, off);
+}
+
+void testMalformedSetClockShapeIsUnknown() {
+    const char* bad[] = {"SET_CLOCK",
+                         "SET_CLOCK:",
+                         "SET_CLOCK:1765625400",
+                         "set_clock:1765625400,60",
+                         "SET_CLOCK 1765625400,60",
+                         "SET_CLOCK=1765625400,60"};
+    for (const char* s : bad) {
+        TEST_ASSERT_EQUAL_MESSAGE(bleCommandParser::CommandType::UNKNOWN,
+                                  bleCommandParser::parse(s).type, s);
+    }
+}
+
+// Right shape, wrong values: the parser hands them on, the codec refuses them,
+// and the handler therefore emits nothing.
+void testSetClockValuesRejectedByTheHandlerLayer() {
+    const char* bad[] = {"SET_CLOCK:1600000000,60",     // before 2024
+                         "SET_CLOCK:1704067199,0",      // MIN - 1
+                         "SET_CLOCK:2145916800,0",      // MAX + 1
+                         "SET_CLOCK:1765625400,61",     // not a multiple of 15
+                         "SET_CLOCK:1765625400,-735",   // below -720
+                         "SET_CLOCK:1765625400,855",    // above 840
+                         "SET_CLOCK:abc,0",             // non-numeric
+                         "SET_CLOCK:1765625400,",       // empty offset
+                         "SET_CLOCK:,60",               // empty utc
+                         "SET_CLOCK:1765625400,60,0",   // extra field
+                         "SET_CLOCK:+1765625400,60",    // signed utc
+                         "SET_CLOCK:99999999999,60",    // overflow digits
+                         "SET_CLOCK:1765625400,60\n"};  // trailing newline
+    for (const char* s : bad) {
+        bleCommandParser::ParsedCommand cmd = bleCommandParser::parse(s);
+        TEST_ASSERT_EQUAL_MESSAGE(bleCommandParser::CommandType::SET_CLOCK, cmd.type, s);
+        uint32_t utc = 7;
+        int16_t off = 7;
+        TEST_ASSERT_FALSE_MESSAGE(clockCodec::parseSetClockArgs(cmd.value.c_str(), utc, off), s);
+        TEST_ASSERT_EQUAL_UINT32(7, utc);
+        TEST_ASSERT_EQUAL_INT16(7, off);
+    }
 }
 
 void testPingMatchesExactCase() {
@@ -403,6 +482,11 @@ void setup() {
     RUN_TEST(testParseUnknownCommand);
     RUN_TEST(testParseMalformedConnectCommand);
     RUN_TEST(testParseEmptyString);
+    RUN_TEST(testParseGetClock);
+    RUN_TEST(testGetClockIsExactMatch);
+    RUN_TEST(testParseSetClockSplitsOnFirstColon);
+    RUN_TEST(testMalformedSetClockShapeIsUnknown);
+    RUN_TEST(testSetClockValuesRejectedByTheHandlerLayer);
     RUN_TEST(testPingMatchesExactCase);
     RUN_TEST(testPingLowercaseIgnored);
     RUN_TEST(testPingWithNewlineIgnored);

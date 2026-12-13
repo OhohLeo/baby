@@ -26,6 +26,13 @@ enum class CommandType {
     // One key per command keeps the payload inside the smallest negotiated MTU
     // without a continuation protocol.
     SET_CAM,
+    // Read the device clock → CLOCK:<csv>. Bare opcode, no argument.
+    GET_CLOCK,
+    // Set the device clock → CLOCK:<csv>, or nothing at all if rejected.
+    // `SET_CLOCK:<utc>,<utc_offset>` parses on the FIRST ':' like the other
+    // prefixed opcodes; the remainder rides in `value` and is split on its
+    // FIRST ',' by clockCodec::parseSetClockArgs in the handler.
+    SET_CLOCK,
     UNKNOWN
 };
 
@@ -37,6 +44,7 @@ struct ParsedCommand {
     // SET_CAM:<key>=<value> stores the value here, with the key in `ssid`
     // (reusing the existing fields rather than widening the struct — every
     // parsed command already carries at most two strings).
+    // SET_CLOCK:<utc>,<utc_offset> stores `<utc>,<utc_offset>` here.
     String value;
 };
 

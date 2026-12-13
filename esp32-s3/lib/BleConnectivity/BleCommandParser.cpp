@@ -73,6 +73,19 @@ ParsedCommand parse(const String& input) {
             result.ssid = remainder.substring(0, eq);
             result.value = remainder.substring(eq + 1);
         }
+    } else if (input == "GET_CLOCK") {
+        result.type = CommandType::GET_CLOCK;
+    } else if (input.startsWith("SET_CLOCK:")) {
+        // gatt-profile.yaml: parse on the FIRST ':', then the handler splits
+        // the remainder on the FIRST ','. Same split of duties as SET_CAM: the
+        // parser enforces only the SHAPE (a non-empty remainder carrying a
+        // ','), and the handler range-checks through clockCodec and stays
+        // silent on rejection. `SET_CLOCK:` and `SET_CLOCK:<utc>` are UNKNOWN.
+        const String remainder = input.substring(10);
+        if (remainder.length() > 0 && remainder.indexOf(',') >= 0) {
+            result.type = CommandType::SET_CLOCK;
+            result.value = remainder;
+        }
     }
 
     if (result.type == CommandType::UNKNOWN) {

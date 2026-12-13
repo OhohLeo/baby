@@ -8,6 +8,7 @@
 #include "CameraHandler.h"
 #include "CameraSettingsCodec.h"
 #include "CaptureService.h"
+#include "ClockCodec.h"
 #include "Config.h"
 #include "EventBus.h"
 #include "HttpServer.h"
@@ -16,6 +17,7 @@
 #include "RgbLed.h"
 #include "Transport.h"
 #include "USBMscManager.h"
+#include "WallClock.h"
 #include "WifiManager.h"
 
 namespace commands {
@@ -35,6 +37,21 @@ void notifyCameraSettings() {
         return;
     }
     eventBus::publishCameraSettings(String(csv));
+}
+
+// Render and notify the clock state now in force. Used by GET_CLOCK and by an
+// accepted SET_CLOCK: — the echo is built from wallClock::now(), not from the
+// request, so the app sees what the device actually adopted. Runs on the
+// NimBLE host task: a 48-byte stack buffer and no I/O (wallClock defers its
+// NVS / RTC writes to loop()).
+void notifyClock() {
+    const wallClock::State st = wallClock::now();
+    char csv[cfg::CLOCK_CSV_BUF_SIZE];
+    if (clockCodec::formatClockCsv(st.known, st.utc, st.offset, csv, sizeof(csv)) == 0) {
+        LOG_ERROR(TAG_BLE, "clock csv would not fit — no CLOCK: notify");
+        return;
+    }
+    eventBus::publishClock(String(csv));
 }
 
 }  // namespace
@@ -181,6 +198,28 @@ void handleBleCommand(const String& command) {
             }
             LOG_INFO(TAG_CAM, "SET_CAM %s=%s applied", cmd.ssid.c_str(), cmd.value.c_str());
             notifyCameraSettings();
+            break;
+        }
+
+        case bleCommandParser::CommandType::GET_CLOCK:
+            notifyClock();
+            break;
+
+        case bleCommandParser::CommandType::SET_CLOCK: {
+            // Rejection is SILENT by contract (gatt-profile.yaml SET_CLOCK:): no
+            // CLOCK: notify and the clock unchanged — wallClock::set() validates
+            // again and changes nothing on failure. The app never awaits the
+            // echo (fire-and-forget on every connection), so nothing here may
+            // block, and nothing depends on HTTP (coexistence starves Wi-Fi TCP
+            // while BLE is connected).
+            uint32_t utc = 0;
+            int16_t offset = 0;
+            if (!clockCodec::parseSetClockArgs(cmd.value.c_str(), utc, offset) ||
+                !wallClock::set(utc, offset)) {
+                LOG_WARNING(TAG_BLE, "SET_CLOCK rejected: %s", cmd.value.c_str());
+                break;
+            }
+            notifyClock();
             break;
         }
 
