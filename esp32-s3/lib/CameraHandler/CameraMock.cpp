@@ -39,6 +39,7 @@ static const uint8_t MOCK_JPEG[] = {
 };
 
 namespace camera_mock {
+auto shutdown() -> bool { return true; }
 
 // cppcheck-suppress unusedFunction
 auto init() -> bool {

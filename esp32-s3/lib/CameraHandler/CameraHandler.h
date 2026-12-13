@@ -56,6 +56,8 @@ struct Settings {
 };
 
 bool init();
+// Call only after capture worker is drained; frees driver/frame buffers.
+bool shutdown();
 CaptureResult capture();
 void release();
 const char* profileName();

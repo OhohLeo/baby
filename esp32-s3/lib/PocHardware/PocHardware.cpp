@@ -66,9 +66,12 @@ bool readRtc(DateTime& out) { return readRtcStatus(out) == RtcRead::Ok; }
 #include <Arduino.h>
 #include <Wire.h>
 #include <driver/rtc_io.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 #include <cstdio>
 
+#include "BatteryModel.h"
 #include "ClockCodec.h"
 #include "Config.h"
 
@@ -84,6 +87,7 @@ constexpr uint8_t kExioChargeDetect = 1U << 7U;
 constexpr uint32_t kExioSettleMs = 10;
 constexpr int kExioWriteAttempts = 3;
 
+SemaphoreHandle_t s_busMutex = nullptr;
 bool s_initialized = false;
 bool s_ready = false;
 bool s_gpioReady = false;
@@ -119,6 +123,8 @@ uint32_t toEpoch(const DateTime& v) {
 bool init() {
     if (s_initialized) return s_ready;
     s_initialized = true;
+    s_busMutex = xSemaphoreCreateRecursiveMutex();
+    if (s_busMutex == nullptr) return false;
     const gpio_num_t returnPin = static_cast<gpio_num_t>(cfg::ButtonPins::BUTTON_RETURN);
     (void)rtc_gpio_hold_dis(returnPin);
     (void)rtc_gpio_deinit(returnPin);
@@ -129,11 +135,94 @@ bool init() {
     if (!Wire.begin(cfg::I2cPins::I2C_SDA, cfg::I2cPins::I2C_SCL, cfg::I2C_FREQUENCY_HZ)) {
         return false;
     }
+    Wire.setTimeOut(50);
     s_ready = true;
     return true;
 }
 
 bool ready() { return s_ready; }
+BusGuard::BusGuard(uint32_t timeoutMs)
+    : held_(s_busMutex != nullptr &&
+            xSemaphoreTakeRecursive(s_busMutex, pdMS_TO_TICKS(timeoutMs)) == pdTRUE) {}
+BusGuard::~BusGuard() {
+    if (held_) xSemaphoreGiveRecursive(s_busMutex);
+}
+
+bool ensureBatteryPower() {
+    if (!s_ready && !init()) return false;
+    BusGuard guard;
+    if (!guard.held()) return false;
+    constexpr uint8_t bit = 1U << 5U;
+    uint8_t direction = 0, outputs = 0;
+    if (!readRegister(cfg::IO_EXPANDER_ADDRESS, kExioDirection, direction) ||
+        !readRegister(cfg::IO_EXPANDER_ADDRESS, kExioOutput, outputs))
+        return false;
+    if ((direction & bit) == 0) {
+        if (!writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioDirection, direction | bit)) return false;
+        delay(kExioSettleMs);
+    }
+    if ((outputs & bit) != 0) return true;
+    for (int attempt = 0; attempt < kExioWriteAttempts; ++attempt) {
+        uint8_t actual = 0;
+        if (writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioOutput, outputs | bit)) {
+            delay(kExioSettleMs);
+            if (readRegister(cfg::IO_EXPANDER_ADDRESS, kExioInput, actual) && (actual & bit) != 0)
+                return true;
+        }
+        delay(kExioSettleMs);
+    }
+    return false;
+}
+
+bool readBattery(uint16_t& millivolts, bool& charging) {
+    if (!s_ready && !init()) return false;
+    BusGuard guard(20);
+    if (!guard.held()) return false;
+    uint8_t direction = 0;
+    if (!readRegister(cfg::IO_EXPANDER_ADDRESS, kExioDirection, direction)) return false;
+    if ((direction & kExioChargeDetect) != 0) {
+        if (!writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioDirection,
+                           static_cast<uint8_t>(direction & ~kExioChargeDetect)))
+            return false;
+        delay(kExioSettleMs);
+    }
+    uint8_t raw[2] = {}, input = 0;
+    if (!readRegisters(cfg::IO_EXPANDER_ADDRESS, 0x06, raw, sizeof(raw)) ||
+        !readRegister(cfg::IO_EXPANDER_ADDRESS, kExioInput, input))
+        return false;
+    if (!battery::adcToMillivolts(static_cast<uint16_t>(raw[0] | (raw[1] << 8U)), millivolts))
+        return false;
+    // ETA6098 STAT is inverted by Q1: CHG_DET is HIGH during charging.
+    charging = (input & kExioChargeDetect) != 0;
+    return true;
+}
+
+bool setCameraPower(bool on) {
+    if (!s_ready && !init()) return false;
+    BusGuard guard;
+    if (!guard.held()) return false;
+    constexpr uint8_t bit = 1U << 3U;
+    uint8_t direction = 0, outputs = 0;
+    if (!readRegister(cfg::IO_EXPANDER_ADDRESS, kExioDirection, direction) ||
+        !readRegister(cfg::IO_EXPANDER_ADDRESS, kExioOutput, outputs))
+        return false;
+    if (!writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioDirection,
+                       static_cast<uint8_t>((direction | bit) & ~kExioChargeDetect)))
+        return false;
+    delay(kExioSettleMs);
+    outputs = on ? static_cast<uint8_t>(outputs & ~bit) : static_cast<uint8_t>(outputs | bit);
+    for (int attempt = 0; attempt < kExioWriteAttempts; ++attempt) {
+        uint8_t actual = 0;
+        if (writeRegister(cfg::IO_EXPANDER_ADDRESS, kExioOutput, outputs)) {
+            delay(kExioSettleMs);
+            if (readRegister(cfg::IO_EXPANDER_ADDRESS, kExioInput, actual) &&
+                ((actual & bit) == (outputs & bit)))
+                return true;
+        }
+        delay(kExioSettleMs);
+    }
+    return false;
+}
 
 bool buttonHeld() {
     if (!s_gpioReady) (void)init();
@@ -150,6 +239,8 @@ bool prepareButtonWakeReturn() {
 
 bool releaseSdD3(uint8_t& levelsBefore, uint8_t& levelsAfter) {
     if (!s_ready && !init()) return false;
+    BusGuard guard;
+    if (!guard.held()) return false;
     if (!readRegister(cfg::IO_EXPANDER_ADDRESS, kExioInput, levelsBefore)) return false;
     // The CH32V003 serves I2C in firmware and, on bench, silently dropped the
     // second of two back-to-back register writes: only the first one ever took
@@ -176,6 +267,8 @@ bool releaseSdD3(uint8_t& levelsBefore, uint8_t& levelsAfter) {
 
 RtcRead readRtcStatus(DateTime& out) {
     if (!s_ready && !init()) return RtcRead::BusError;
+    BusGuard guard;
+    if (!guard.held()) return RtcRead::BusError;
     uint8_t raw[RTC_REGISTER_COUNT] = {};
     if (!readRegisters(cfg::PCF85063A_ADDRESS, kRtcSeconds, raw, sizeof(raw))) {
         return RtcRead::BusError;
@@ -187,6 +280,9 @@ bool writeRtc(const DateTime& v, uint8_t weekday) {
     uint8_t raw[RTC_REGISTER_COUNT] = {};
     if (!encodeRtc(v, weekday, raw)) return false;
     if (!s_ready && !init()) return false;
+    // Recursive guard: held across the write and its readRtcStatus check.
+    BusGuard guard;
+    if (!guard.held()) return false;
     // ONE transaction: the address auto-increments through Seconds..Years, so
     // the calendar is never observable half-written, and it is one command
     // link for the legacy I2C driver to serialise against a concurrent SCCB
@@ -221,6 +317,11 @@ bool formatIso8601(const DateTime& value, char* out, size_t outSize) {
 namespace pocHardware {
 bool init() { return true; }
 bool ready() { return true; }
+BusGuard::BusGuard(uint32_t) : held_(true) {}
+BusGuard::~BusGuard() = default;
+bool ensureBatteryPower() { return true; }
+bool readBattery(uint16_t&, bool&) { return false; }
+bool setCameraPower(bool) { return true; }
 bool buttonHeld() { return false; }
 bool prepareButtonWakeReturn() { return true; }
 bool releaseSdD3(uint8_t& levelsBefore, uint8_t& levelsAfter) {

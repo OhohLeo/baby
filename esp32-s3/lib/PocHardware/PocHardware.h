@@ -20,6 +20,22 @@ struct DateTime {
 // Safe to call repeatedly. Non-POC builds get harmless stubs.
 bool init();
 bool ready();
+// Shared SCCB/RTC/CH32 exclusion; recursive for adapter calls from camera init.
+class BusGuard {
+   public:
+    explicit BusGuard(uint32_t timeoutMs = 100);
+    ~BusGuard();
+    BusGuard(const BusGuard&) = delete;
+    BusGuard& operator=(const BusGuard&) = delete;
+    bool held() const { return held_; }
+
+   private:
+    bool held_;
+};
+// Genuine boot only: keep battery PWR latched when USB is removed.
+bool ensureBatteryPower();
+bool readBattery(uint16_t& millivolts, bool& charging);
+bool setCameraPower(bool on);
 
 bool buttonHeld();
 

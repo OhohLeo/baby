@@ -6,6 +6,7 @@
 #include "CameraHandler.h"
 #include "Config.h"
 #include "Logger.h"
+#include "PocHardware.h"
 #include "esp_camera.h"
 
 namespace {
@@ -308,6 +309,10 @@ auto applyExposureBias(sensor_t* s, int8_t bias) -> void {
 // slider wired straight to aec2 would be lying to the user on one of the two
 // families, so the mapping lives here.
 auto applyLowLight(sensor_t* s, bool enable) -> void {
+#if defined(BOARD_WAVESHARE_POC)
+    pocHardware::BusGuard bus;
+    if (!bus.held()) return;
+#endif
     if (s == nullptr) {
         return;
     }
@@ -387,6 +392,10 @@ struct SceneStats {
 };
 
 auto readSceneStats(sensor_t* s) -> SceneStats {
+#if defined(BOARD_WAVESHARE_POC)
+    pocHardware::BusGuard bus;
+    if (!bus.held()) return {};
+#endif
     if (s == nullptr || s->get_reg == nullptr) {
         return {0, false};
     }
@@ -626,8 +635,13 @@ auto warmUp() -> void {
 }  // namespace
 
 namespace camera_real {
+static bool s_initialized = false;
 
 auto init() -> bool {
+#if defined(BOARD_WAVESHARE_POC)
+    pocHardware::BusGuard bus;
+    if (!bus.held() || !pocHardware::setCameraPower(true)) return false;
+#endif
     camera_config_t config = {};  // zero-init so unset fields (grab_mode, etc.) are defined
     config.ledc_channel = LEDC_CHANNEL_0;
     config.ledc_timer = LEDC_TIMER_0;
@@ -683,6 +697,7 @@ auto init() -> bool {
     LOG_INFO(TAG_CAM, "[CAM] warmup armed (%lu ms budget)",
              static_cast<unsigned long>(cfg::CAMERA_WARMUP_BUDGET_MS));
 
+    s_initialized = true;
     LOG_INFO(TAG_CAM, "Camera initialized successfully");
     return true;
 }
@@ -716,6 +731,19 @@ auto release() -> void {
     }
 }
 
+auto shutdown() -> bool {
+#if defined(BOARD_WAVESHARE_POC)
+    pocHardware::BusGuard bus;
+    if (!bus.held()) return false;
+#endif
+    if (!s_initialized) return true;
+    release();
+    const esp_err_t result = esp_camera_deinit();
+    if (result != ESP_OK) return false;
+    s_initialized = false;
+    return true;
+}
+
 auto profileName() -> const char* {
 #if CAMERA_SENSOR == OV5640
     return "OV5640";
@@ -735,6 +763,10 @@ auto jpegQuality() -> uint8_t { return PHOTO_JPEG_QUALITY; }
 auto settings() -> camera::Settings { return current_settings; }
 
 auto applySettings(const camera::Settings& next) -> bool {
+#if defined(BOARD_WAVESHARE_POC)
+    pocHardware::BusGuard bus;
+    if (!bus.held()) return false;
+#endif
     if (!validate(next)) {
         LOG_WARNING(TAG_CAM, "[CAM] settings rejected — out of range");
         return false;  // nothing applied, nothing persisted

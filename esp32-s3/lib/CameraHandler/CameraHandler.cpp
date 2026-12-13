@@ -5,6 +5,7 @@
 #if defined(CAMERA_SENSOR) && CAMERA_SENSOR != WOKWI_SIMULATION
 namespace camera_real {
 auto init() -> bool;
+auto shutdown() -> bool;
 auto capture() -> camera::CaptureResult;
 auto release() -> void;
 auto profileName() -> const char*;
@@ -18,6 +19,7 @@ namespace impl = camera_real;
 #else
 namespace camera_mock {
 auto init() -> bool;
+auto shutdown() -> bool;
 auto capture() -> camera::CaptureResult;
 auto release() -> void;
 auto profileName() -> const char*;
@@ -33,6 +35,7 @@ namespace impl = camera_mock;
 namespace camera {
 
 auto init() -> bool { return impl::init(); }
+auto shutdown() -> bool { return impl::shutdown(); }
 
 auto capture() -> CaptureResult { return impl::capture(); }
 
