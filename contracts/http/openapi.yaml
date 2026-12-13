@@ -22,7 +22,7 @@ tags:
   - name: Control
     description: >-
       Transport-parity control endpoints (Wi-Fi provisioning, sleep, capture,
-      transport switch, log streaming). Each mirrors a BLE Command opcode /
+      transport switch, clock, log streaming). Each mirrors a BLE Command opcode /
       Status token of the Baby Control GATT service (see feature.md §2).
 servers:
   - url: http://baby.local
@@ -203,8 +203,10 @@ paths:
                 photos:
                   - id: 447
                     bytes: 412300
+                    taken_at: 1765622220
                   - id: 446
                     bytes: 398112
+                    taken_at: 1765621987
                   - id: 445
                     bytes: 421904
         '503':
@@ -390,6 +392,24 @@ paths:
                 type: string
                 enum: [full, preview]
                 example: preview
+            X-Photo-Taken-At:
+              description: >-
+                Capture instant of this photo, in UTC, as decimal whole seconds
+                since the Unix epoch — the same value as
+                `PhotoIndexEntry.taken_at`, and the same instant the JPEG's own
+                EXIF `DateTimeOriginal` + `OffsetTimeOriginal` record (see
+                `PhotoIndexEntry.taken_at`). Identical at both levels of
+                detail, because both derive from the same frame. ABSENT when
+                the capture time is unknown (taken while the device clock was
+                unset, or by firmware predating this header) — never `0`,
+                never invented. Because it is a non-safelisted response
+                header, the device MUST name it in
+                `Access-Control-Expose-Headers` so a browser client can read
+                it.
+              schema:
+                type: string
+                pattern: '^[0-9]{1,10}$'
+                example: '1765622220'
           content:
             image/jpeg:
               schema:
@@ -415,6 +435,14 @@ paths:
                 type: string
                 enum: [full, preview]
                 example: preview
+            X-Photo-Taken-At:
+              description: >-
+                Same capture instant as the 200 response would have carried,
+                absent under the same conditions.
+              schema:
+                type: string
+                pattern: '^[0-9]{1,10}$'
+                example: '1765622220'
         '400':
           description: Malformed identifier (non-numeric, empty, or more than 6 digits)
           content:
@@ -579,7 +607,8 @@ paths:
         the device camera and stores it under `/photos/photo_<NNNNNN>.jpg`
         using the same durable per-photo counter as the BLE path. On success
         returns `CaptureResult` with the photo id (parity with the BLE
-        `PHOTO:<id>` Status token — `<id>` is the same unpadded decimal). On
+        `PHOTO:<id>` Status token — `<id>` is the same unpadded decimal), plus
+        the capture instant in `taken_at` when the device clock is set. On
         failure returns 503 (parity with the BLE `PHOTO_FAILED` token). A
         capture arriving while another capture is in flight is rejected with
         409 (the in-flight attempt's response is the only reply).
@@ -775,6 +804,122 @@ paths:
           description: >-
             Switch failed; the device reverted to the prior active transport
             (parity with BLE SWITCH_FAILED:ble).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /clock:
+    get:
+      operationId: getClock
+      summary: Read the device clock
+      description: >-
+        HTTP parity for the BLE `GET_CLOCK` opcode (answered there by the
+        `CLOCK:<csv>` Status token). Reports whether the device knows the
+        wall-clock time and, when it does, the current UTC instant and the UTC
+        offset it was last given. Non-mutating.
+      tags:
+        - Control
+      responses:
+        '200':
+          description: The clock state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClockState'
+              examples:
+                set:
+                  value:
+                    set: true
+                    utc: 1765625400
+                    utc_offset: 60
+                unset:
+                  value:
+                    set: false
+    post:
+      operationId: setClock
+      summary: Set the device clock from the client's clock
+      description: >-
+        HTTP parity for the BLE `SET_CLOCK:<utc>,<utc_offset>` opcode. The
+        client hands over its current UTC instant and its current UTC offset;
+        the device adopts both unconditionally (the phone is the authority —
+        there is no "only if unset" rule) and answers with the resulting
+        `ClockState`, so the client confirms it took without a second request.
+
+
+        WHEN (NORMATIVE). The app sends this on EVERY Wi-Fi connection to the
+        device, without awaiting the answer before doing anything else. A lost
+        or failed set is not retried in a loop; the next connection sets the
+        time again. Over BLE the app uses `SET_CLOCK` instead and NEVER this
+        route — the BLE-connected path must not depend on an HTTP round trip
+        (Wi-Fi/BLE coexistence).
+
+
+        BODILESS ON PURPOSE (NORMATIVE). Both values travel as query
+        parameters and the request carries NO body, so it has no
+        `Content-Type` and a browser sends it as a CORS-simple request with no
+        `OPTIONS` preflight — the same reasoning as `POST /bluetooth`. (A
+        bodiless `PUT` would not qualify: only GET, HEAD and POST are
+        CORS-simple methods.)
+
+
+        WHAT THE DEVICE DOES WITH IT. `utc` sets the device clock (and, on
+        hardware with a battery-backed RTC, the RTC, clearing any
+        oscillator-stopped condition). `utc_offset` is kept alongside the
+        clock for as long as the clock itself is kept, and is used ONLY to
+        write the local time into the EXIF of later captures (see
+        `PhotoIndexEntry.taken_at`); every instant the device reports stays
+        UTC.
+
+
+        A value outside the allowed range, or a missing parameter, is rejected
+        with 400 and the clock is left exactly as it was.
+      tags:
+        - Control
+      parameters:
+        - name: utc
+          in: query
+          required: true
+          description: >-
+            The client's current instant, UTC, in whole seconds since the Unix
+            epoch. Values before 2024-01-01T00:00:00Z or from
+            2038-01-01T00:00:00Z on are implausible and rejected (the device keeps a
+            32-bit time).
+          schema:
+            type: integer
+            minimum: 1704067200
+            maximum: 2145916799
+            example: 1765625400
+        - name: utc_offset
+          in: query
+          required: true
+          description: >-
+            The client's current UTC offset, in minutes EAST of UTC (e.g. `60`
+            for CET, `-300` for EST, `330` for IST). Must be a multiple of 15
+            within the range real time zones use. Send positive values without a
+            leading `+` (an unencoded `+` in a query string decodes as a space);
+            if one is sent it must be percent-encoded as `%2B`.
+          schema:
+            type: integer
+            minimum: -720
+            maximum: 840
+            multipleOf: 15
+            example: 60
+      responses:
+        '200':
+          description: Clock set; the resulting state is returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClockState'
+              example:
+                set: true
+                utc: 1765625400
+                utc_offset: 60
+        '400':
+          description: >-
+            A parameter is missing, non-numeric or out of range; the clock is
+            unchanged
           content:
             application/json:
               schema:
@@ -1022,10 +1167,11 @@ components:
         never carries pixels, which stay on `GET /photos/{id}`.
 
 
-        No capture time is reported, and none can be: the device has no wall
-        clock (the only temporal quantity it can produce is uptime, see
-        `LogStreamEvent.time`). A client that wants to date a photo must do so
-        from its own clock, at the moment it first learns the photo exists.
+        Each entry carries its capture instant in `taken_at` when the device
+        knew the time at capture (see `/clock`). An entry without `taken_at` is
+        undated — taken while the clock was unset, or before the device could
+        date photos at all — and a client dates it from its own clock, at the
+        moment it first learns the photo exists (the pre-clock behaviour).
       properties:
         latest:
           type: integer
@@ -1091,6 +1237,27 @@ components:
             representation is smaller and its size is not reported here.
           minimum: 0
           example: 412300
+        taken_at:
+          type: integer
+          description: >-
+            Capture instant, UTC, in whole seconds since the Unix epoch, read
+            from the device clock at the moment of capture. OPTIONAL and
+            backward compatible: ABSENT when the capture time is unknown (the
+            clock was unset at capture, or the photo predates this field) —
+            never `0`, never invented, and never filled in later when the
+            clock becomes known.
+
+
+            The same instant is written INSIDE the JPEG as EXIF
+            `DateTimeOriginal` (local time = `taken_at` shifted by the
+            `utc_offset` last handed over via `/clock` / `SET_CLOCK`, format
+            `YYYY:MM:DD HH:MM:SS`) together with `OffsetTimeOriginal` (that
+            offset as `±HH:MM`), so a gallery reading only the file recovers
+            the exact instant. An undated photo carries neither tag. The value
+            reported here, `X-Photo-Taken-At` and the EXIF tags always agree.
+          minimum: 1704067200
+          maximum: 2145916799
+          example: 1765622220
       required: [id, bytes]
       additionalProperties: false
 
@@ -1282,7 +1449,51 @@ components:
           minimum: 0
           maximum: 999999
           example: 42
+        taken_at:
+          type: integer
+          description: >-
+            Capture instant, UTC, in whole seconds since the Unix epoch — same
+            meaning, range and absence rule as `PhotoIndexEntry.taken_at`.
+          minimum: 1704067200
+          maximum: 2145916799
+          example: 1765622220
       required: [id]
+      additionalProperties: false
+
+    ClockState:
+      type: object
+      description: >-
+        What the device knows about wall-clock time (parity for the BLE
+        `CLOCK:<csv>` Status token, which carries the same three keys).
+        `set: false` means the time is UNKNOWN — never set since power-on on a
+        board without a battery-backed RTC, an RTC that reports its
+        oscillator stopped, or a battery-backed RTC that no app has ever set
+        (no offset known) — and then `utc` / `utc_offset` are absent rather
+        than carrying a default. The device never reports, nor dates a photo
+        with, a time it does not know.
+      properties:
+        set:
+          type: boolean
+          description: Whether the device knows the current time.
+          example: true
+        utc:
+          type: integer
+          description: >-
+            The device's current instant, UTC, in whole seconds since the Unix
+            epoch. Present if and only if `set` is true.
+          minimum: 1704067200
+          maximum: 2145916799
+          example: 1765625400
+        utc_offset:
+          type: integer
+          description: >-
+            The UTC offset last handed over, in minutes east of UTC. Present if
+            and only if `set` is true.
+          minimum: -720
+          maximum: 840
+          multipleOf: 15
+          example: 60
+      required: [set]
       additionalProperties: false
 
     TransportSwitchResult:
@@ -1350,7 +1561,9 @@ components:
           minimum: 0
           description: >-
             Device uptime in milliseconds at emission — the same clock as
-            `LogStreamEvent.time`, not wall clock. The device has no RTC.
+            `LogStreamEvent.time`, not wall clock. It stays uptime even when
+            the device knows the wall-clock time (see `/clock`); wall-clock
+            time is reported only by `/clock` and photo `taken_at`.
           example: 812345
         storage_free:
           type: integer

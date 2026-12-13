@@ -30,7 +30,8 @@ services:
       # Command — app→device well-known opcodes (UTF-8 strings):
       # SCAN_WIFI, CONNECT:<ssid>:<password>,
       # HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP,
-      # STATUS, CAPTURE, and
+      # STATUS, CAPTURE, GET_CAM, SET_CAM:<key>=<value>, GET_CLOCK,
+      # SET_CLOCK:<utc>,<utc_offset>, and
       # SWITCH:<kind> (NEW — switchable-transport feature; see below).
       #
       # Vocabulary vs. the prior feature:
@@ -52,6 +53,8 @@ services:
       #  - NEW (switchable-transport): SWITCH:<kind> (request active-transport
       #              switch → SWITCHING:<kind>, then TRANSPORT:<kind> on
       #              success or SWITCH_FAILED:<kind> on failure; see below).
+      #  - NEW (rtc-photo-time): GET_CLOCK / SET_CLOCK:<utc>,<utc_offset>
+      #              (read and set the device clock → CLOCK:<csv> notify).
       #  - UNCHANGED: HOTSPOT:<ssid>,<password>, TRANSFER_COMPLETE, PING, SLEEP.
       # `HOTSPOT:` keeps its comma separator even though it has the same
       # <ssid>/<password> shape as `CONNECT:` — unifying them is tracked as
@@ -146,6 +149,41 @@ services:
       # the sensor's settling period. Both opcodes are valid commands and
       # reset the inactivity timer like every other opcode.
       #
+      # GET_CLOCK / SET_CLOCK:<utc>,<utc_offset> (NORMATIVE, rtc-photo-time):
+      # read and set the device's wall clock. HTTP parity is GET /clock and
+      # POST /clock?utc=<utc>&utc_offset=<utc_offset>
+      # (contracts/http/openapi.yaml, schema ClockState).
+      #
+      # GET_CLOCK is a bare UTF-8 string with no argument and is non-mutating.
+      #
+      # SET_CLOCK:<utc>,<utc_offset> parses on the FIRST ':' like every other
+      # prefixed opcode, then splits the remainder on the FIRST ','.
+      #   <utc>         decimal whole seconds since the Unix epoch, UTC, in
+      #                 1704067200..2145916799 (2024-01-01Z .. 2037-12-31Z)
+      #   <utc_offset>  signed decimal minutes EAST of UTC, in -720..840, a
+      #                 multiple of 15 (e.g. 60, -300, 330); a leading '+' is
+      #                 not required and MUST be accepted
+      #   e.g. SET_CLOCK:1765625400,60
+      # The device adopts both values unconditionally (the phone is the
+      # authority; no "only if unset" rule). <utc> sets the clock (and the
+      # battery-backed RTC where fitted, clearing any oscillator-stopped
+      # condition); <utc_offset> is kept for as long as the clock is kept and
+      # is used ONLY to write the local time into the EXIF of later captures.
+      # A missing field, a non-numeric value or a value out of range is
+      # REJECTED SILENTLY: no CLOCK: notify, clock unchanged (same rejection
+      # shape as SET_CAM:, and HTTP 400 on POST /clock).
+      #
+      # Both opcodes answer with exactly one CLOCK:<csv> Status notify (an
+      # accepted SET_CLOCK: echoes the state now in force). Both are valid
+      # commands and reset the inactivity timer like every other opcode.
+      #
+      # WHEN (NORMATIVE). The app writes SET_CLOCK: on EVERY BLE connection,
+      # once the Status subscribe is in place, fire-and-forget: it MUST NOT
+      # await the CLOCK: echo before carrying on (capture, scan, provisioning),
+      # and MUST NOT fall back to the HTTP route while BLE is connected (Wi-Fi
+      # TCP starves under BLE coexistence). A lost set is not retried in a
+      # loop; the next connection sets the time again.
+      #
       # PING is the link-level heartbeat: the device resets its inactivity
       # timer on it (as on any valid command) and acks it with a PONG Status
       # notification.
@@ -211,7 +249,7 @@ services:
       # `:`-separated argument: LINK_READY, PONG, NETWORKS:<csv>,
       # CONNECTED:<mode>, WIFI_READY:<ip>, WIFI_FAILED,
       # LOG_REFUSED_MTU:<negotiated_mtu>, GOING_TO_SLEEP,
-      # TRANSPORT:<kind>, PHOTO:<id>, PHOTO_FAILED,
+      # TRANSPORT:<kind>, PHOTO:<id>, PHOTO_FAILED, CAM:<csv>, CLOCK:<csv>,
       # and (switchable-transport) SWITCHING:<kind>, SWITCH_FAILED:<kind>.
       #
       # Vocabulary vs. the prior feature:
@@ -227,6 +265,8 @@ services:
       #              in-progress), SWITCH_FAILED:<kind> (switch failed;
       #              device reverts to the prior active transport). See the
       #              SWITCH:<kind> Command block above and feature.md §2.3.
+      #  - NEW (rtc-photo-time): CLOCK:<csv> (reply to GET_CLOCK and to an
+      #              accepted SET_CLOCK:).
       #  - UNCHANGED: LINK_READY, PONG, CONNECTED:<mode>, LOG_REFUSED_MTU:<mtu>,
       #               GOING_TO_SLEEP.
       # The app MUST ignore tokens it does not recognise.
@@ -290,6 +330,23 @@ services:
       # The whole payload fits the smallest negotiated MTU comfortably; unlike
       # NETWORKS:<csv> it is bounded by a fixed vocabulary, so there is no
       # truncation rule.
+      #
+      # CLOCK:<csv> (NORMATIVE, rtc-photo-time): the device clock state,
+      # mirroring the HTTP ClockState schema key for key. Same csv grammar as
+      # CAM:<csv> (split on the FIRST ':', then ',', then each pair on its
+      # FIRST '=').
+      #   CLOCK:set=1,utc=1765625400,utc_offset=60   time known
+      #   CLOCK:set=0                                time UNKNOWN
+      # set=0 means never set since power-on on a board without a
+      # battery-backed RTC, or an RTC reporting its oscillator stopped; utc and
+      # utc_offset are then OMITTED, never defaulted. utc / utc_offset have
+      # the same units and ranges as in SET_CLOCK:. Order is not guaranteed
+      # and the app MUST ignore keys it does not recognise.
+      #
+      # PHOTO:<id> is UNCHANGED by rtc-photo-time: it carries no capture time
+      # (extending it would break its existing integer parsers). A photo's
+      # capture instant is reported over HTTP (PhotoIndexEntry.taken_at,
+      # X-Photo-Taken-At) and inside the JPEG's EXIF.
       #
       # TRANSPORT:<kind> (NORMATIVE, v2): reply to STATUS. <kind> ∈ wifi_sta,
       # wifi_hotspot, ble, idle. `ble` is reported when the BLE Baby

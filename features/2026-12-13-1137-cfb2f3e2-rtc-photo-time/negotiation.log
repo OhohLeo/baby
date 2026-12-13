@@ -1,0 +1,5 @@
+# Negotiation Log — 2026-12-13-1137-cfb2f3e2-rtc-photo-time
+# Append-only. One line per action. Never edit or delete prior lines.
+# Format: [ISO-8601 timestamp] <actor> <action>: <detail>
+#   actor  = esp32 | ui | main | hitl
+#   action = issue | resolved | implemented | tested | resumed
