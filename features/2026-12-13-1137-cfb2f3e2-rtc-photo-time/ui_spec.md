@@ -267,7 +267,151 @@ None.
 7. `feat(ui): show device clock in connection details`: the `InfoRow` plus en/fr strings.
 
 ## 6. E2E Test Plan
-> Filled by the `ui` agent once §2 objections are resolved (coordinated with `e2e`).
+
+These are POC scope: a handful of scenarios that each prove one thing the user can see. The
+EXIF/`taken_at` agreement and the RTC behaviour are proven on the device by the firmware E2E
+(`esp32-s3/tests/e2e`) and are not repeated here. Parsing, the offset sign and the range guards
+are covered by jest (§4).
+
+**Layout.** The web suite is flat today (`ui/tests/e2e/web/tests/*.spec.ts`), so the journeys
+below are `test.describe` blocks in ONE new spec, `ui/tests/e2e/web/tests/photo-time.spec.ts`,
+plus one assertion added to `library.spec.ts`. Android adds one flow,
+`ui/tests/e2e/android/flows/device-clock.yaml`.
+
+**How the device is simulated on web.** As in `library.spec.ts` / `settings-transport-switch.spec.ts`:
+- `installProvisioningBluetoothStub` + `joinHomeNetwork` bring the device onto Wi-Fi at
+  `192.168.4.42`.
+- Device HTTP calls that the in-page stub does not handle fall through to the network. There
+  they are fulfilled with `page.route`, using the **verbatim example bodies from
+  `contracts/http/openapi.yaml`** (Prism's examples, so the assertions stay tied to the
+  contract).
+- The preflight scenario needs the real-socket `startDeviceHttpServer`, because a fulfilled
+  route never triggers CORS (see that helper's header).
+- Every web test pins `test.use({ timezoneId: 'Europe/Paris' })` so the formatted times below
+  are deterministic. The app's locale is English.
+
+Values from the examples, used below:
+- `POST /clock` 200 is `{ set: true, utc: 1765625400, utc_offset: 60 }`. That is
+  2025-12-13 11:30 UTC, or **Dec 13, 12:30 PM** in Paris.
+- `GET /photos` 200 has `latest: 447`:
+  - id 447 has `taken_at: 1765622220`, which is 10:37 UTC, or **11:37 AM** Paris;
+  - id 446 has `taken_at: 1765621987`, which is 11:33 AM Paris;
+  - id 445 has **no `taken_at`**.
+
+### 01_system_ready
+
+**web: `photo-time.spec.ts`, "sets the device clock on Wi-Fi connect without a preflight"**
+- **Proves:** every Wi-Fi connection hands over the phone's time with a bodiless `POST`. The
+  browser sends it straight away, with no `OPTIONS`, so the set works from the web app. It is
+  sent exactly once per connection.
+- **Contract:** `POST /clock` (query `utc`, `utc_offset`; "BODILESS ON PURPOSE"; "WHEN" = every
+  Wi-Fi connection).
+- **Simulated state:** `startDeviceHttpServer({ preflight: 'not-found' })`, extended by `e2e` to
+  serve `POST /clock` with the openapi 200 example. The in-page stub is set to
+  `httpVia: 'network'`.
+- **Assertions:**
+  - `server.requests` holds exactly one `POST /clock` and no `OPTIONS` to `/clock`.
+  - Its `utc` is within ±60 s of the test's `Date.now()/1000`.
+  - Its `utc_offset` equals `-new Date().getTimezoneOffset()` evaluated in the page (60 or 120
+    for Paris, depending on the run date).
+  - It carries no body.
+- **Deterministic:** yes. The only server-side input is the `POST /clock` example; the request
+  values are checked against the run's clock, not against an example.
+
+**web: `photo-time.spec.ts`, "shows the device clock in Settings"**
+- **Proves:** the app can tell what time the device holds, read from the set's echo, with no
+  extra request.
+- **Contract:** `ClockState` (`POST /clock` 200 example `set`).
+- **Simulated state:** `page.route` on `POST http://192.168.4.42/clock` answers 200 with the
+  example body.
+- **Assertions:** Settings shows the "Device clock" row with `/Dec 13.*12:30/`, and "Not set"
+  is not visible.
+- **Deterministic:** yes, with `timezoneId` pinned.
+
+**android: `flows/device-clock.yaml`, "Bluetooth connect sets the clock"** (real ESP32;
+skipped under `SKIP_HARDWARE_E2E=1`)
+- **Proves:** a Bluetooth connection sets the time over Bluetooth alone, and the device's
+  `CLOCK:` echo reaches the screen.
+- **Contract:** `SET_CLOCK:<utc>,<utc_offset>` → `CLOCK:<csv>` (gatt-profile, "WHEN").
+- **Simulated state:** a real device, connected over Bluetooth through the existing
+  `device-connectivity.yaml` steps (`runFlow`).
+- **Assertions:** on Settings, "Device clock" is visible and "Not set" is not visible. The
+  value itself is live wall-clock time, so the flow asserts the row and does not compare text.
+- **Deterministic:** row presence yes; the time value no (real hardware), so it is not asserted.
+
+### 02_nominal_capture
+
+**web: `photo-time.spec.ts`, "groups and labels photos by their capture date"**
+- **Proves:** the library shows and orders photos by when they were taken, not by when the
+  phone learned of them.
+- **Contract:** `PhotoIndexEntry.taken_at`.
+- **Simulated state:** `page.route` serves `GET /photos` with the openapi 200 example verbatim
+  (whatever the query), and `GET /photos/<id>` with the tiny JPEG used in `library.spec.ts`.
+  `POST /clock` is routed as above.
+- **Assertions:**
+  - The tile for id 447 matches `^Photo #447, Dec 13, 2025 11:37`. The year is shown because
+    it differs from the run year; the day text follows `formatDayLabel` in `en`, so the e2e
+    agent should match the day loosely (`Dec 13.*2025`) and the time exactly.
+  - The tile for id 446 matches `11:33`.
+  - A "Dec 13, 2025" day header is visible, and both photos sit under it.
+- **Deterministic:** yes, as long as the run date is not 2025-12-13 (any later run is fine).
+
+**android:** no separate flow. The hotspot journey (`./tests.sh e2e android hotspot`) already
+captures a photo on real hardware. It gets one extra assertion: the new tile's label contains
+"Today". That is a smoke check only, because on a live capture the device date and the
+first-seen date are seconds apart and look identical.
+
+### 03_robustness_and_limits
+
+**web: `photo-time.spec.ts`, "an undated photo falls back silently"**
+- **Proves:** a photo without a capture date still appears, dated by the app's existing
+  fallback (when it first learned of it), with no marker (§3 O1).
+- **Contract:** `taken_at` is OPTIONAL ("ABSENT when the capture time is unknown").
+- **Simulated state:** the same `GET /photos` example as above; its entry 445 has no
+  `taken_at`.
+- **Assertions:**
+  - Tile 445 matches `^Photo #445, Today `.
+  - A "Today" header is visible beside the "Dec 13, 2025" one.
+  - No tile label contains "approx", "undated" or "unknown".
+- **Deterministic:** yes.
+
+**web: `photo-time.spec.ts`, "a failed or unsupported clock set is silent"**
+- **Proves:** with older firmware or a lost set, nothing fails and nothing is shown. The
+  library and capture keep working.
+- **Contract:** backward compatibility (`feature.md` §2 Behavior) and the "not retried in a
+  loop" rule of `POST /clock`.
+- **Simulated state:** `POST /clock` is routed to 404 in one test and to `route.abort()` in
+  another. `GET /photos` is served with the example.
+- **Assertions:**
+  - No "Device clock" row appears.
+  - No error banner and no Notification Center entry.
+  - The library renders tiles 447–445.
+  - Exactly one `POST /clock` was attempted (counted in the route).
+- **Deterministic:** yes. No contract example is needed, because the failure is injected
+  rather than taken from a response.
+
+**web: `library.spec.ts`, "issues no photo request at all in Bluetooth mode", extended**
+- **Proves:** while connected over Bluetooth the app never reaches for the HTTP clock route
+  (Bluetooth never waits on Wi-Fi).
+- **Contract:** `POST /clock` "Over BLE the app uses `SET_CLOCK` instead and NEVER this route".
+- **Assertions:** the existing request listener also sees no URL ending in `/clock`.
+- **Deterministic:** yes.
+
+**Contract examples, checked against what the scenarios need:**
+- Present and sufficient:
+  - `POST /clock` 200 (`set: true` example);
+  - `GET /clock` named examples `set` / `unset` (no app scenario uses them, since the app
+    never calls `GET /clock`);
+  - `GET /photos` 200, with two dated entries and one undated, which covers 02 and 03 at once.
+- **Missing:** `POST /capture` 200 has no response-level `example:`. Prism would have to
+  synthesise the body from the `CaptureResult` property examples (`id: 42`,
+  `taken_at: 1765622220`), and whether it includes the optional `taken_at` depends on Prism.
+  No scenario above needs it: the web capture path is served by the in-page stub, and the
+  capture-time label is covered by 02 through the index. If a capture-response scenario is ever
+  wanted, it needs a 200 example carrying `taken_at`.
+- **Not testable with HTTP examples:** the "Not set" row. `POST /clock` cannot answer
+  `set: false` after an accepted set, and the app never calls `GET /clock`. It is covered by
+  jest (`CLOCK:set=0` → row "Not set").
 
 ## Examples
 
