@@ -317,6 +317,12 @@ export function subscribeStatusTokens(
     // so there is deliberately no failure token to allowlist here.
     if (payload.startsWith(`${BLE_PAYLOAD_TOKENS.CAM}:`)) {
       onToken(payload);
+      return;
+    }
+    // Device clock — the reply to GET_CLOCK and to an accepted SET_CLOCK:.
+    // Same shape as CAM: above: a rejected set sends nothing.
+    if (payload.startsWith(`${BLE_PAYLOAD_TOKENS.CLOCK}:`)) {
+      onToken(payload);
     }
   });
 }
@@ -341,6 +347,20 @@ export async function writeCameraSetting(
   value: string | number,
 ): Promise<void> {
   await sendCommand(deviceId, BLE_COMMANDS.SET_CAM(key, value));
+}
+
+/**
+ * Hand the device the phone's clock. Like `writeCameraSetting`, resolving means
+ * only that the write reached the device: an accepted set is echoed by one
+ * `CLOCK:<csv>` notify, a rejected one by silence. Callers fire and forget.
+ */
+export async function setClock(deviceId: string, utc: number, utcOffset: number): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.SET_CLOCK(utc, utcOffset));
+}
+
+/** Non-mutating clock read; the device replies with one `CLOCK:<csv>` notify. */
+export async function queryClock(deviceId: string): Promise<void> {
+  await sendCommand(deviceId, BLE_COMMANDS.GET_CLOCK);
 }
 
 /** Non-mutating STATUS query; device replies with `TRANSPORT:<kind>`. */

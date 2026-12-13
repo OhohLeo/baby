@@ -65,6 +65,21 @@ export const BLE_COMMANDS = {
    * `GET_CAM` rather than waiting for an error that never comes.
    */
   SET_CAM: (key: string, value: string | number) => `SET_CAM:${key}=${value}`,
+  /** Bare, non-mutating read opcode — no argument. Answered by one `CLOCK:<csv>` notify. */
+  GET_CLOCK: 'GET_CLOCK',
+  /**
+   * `SET_CLOCK:<utc>,<utc_offset>` — hand the device the phone's clock
+   * (gatt-profile.yaml Command block): UTC whole seconds since the epoch, then
+   * minutes EAST of UTC. The device parses on the FIRST `:` then the FIRST `,`
+   * and adopts both unconditionally. Values come from `currentClockPayload()`
+   * (`@/utils/clock`), which already holds them to the contract's ranges.
+   *
+   * Accepted → one `CLOCK:<csv>` notify with the state now in force. REJECTED
+   * (missing, non-numeric or out-of-range field) → silence, clock unchanged,
+   * exactly like `SET_CAM:`. Written on every BLE connection, fire-and-forget:
+   * nothing waits for the echo.
+   */
+  SET_CLOCK: (utc: number, utcOffset: number) => `SET_CLOCK:${utc},${utcOffset}`,
 };
 
 export const BLE_PAYLOAD_TOKENS = {
@@ -128,6 +143,13 @@ export const BLE_PAYLOAD_TOKENS = {
    * sends `sensor`, `resolution`, `jpeg_quality`) without breaking the app.
    */
   CAM: 'CAM',
+  /**
+   * `CLOCK:<csv>` — the device clock state, mirroring the HTTP `ClockState`
+   * key for key: `set=1,utc=<s>,utc_offset=<min>` or `set=0` (time unknown,
+   * the numbers omitted). Reply to `GET_CLOCK` and to an ACCEPTED
+   * `SET_CLOCK:`. Same csv grammar as `CAM:`; parsed by `@/utils/clock`.
+   */
+  CLOCK: 'CLOCK',
   /**
    * `SWITCHING:<kind>` — switch request accepted, new link being established
    * (exclusive-energy-modes). Maps to `connectionSwitch: {target, 'switching'}`

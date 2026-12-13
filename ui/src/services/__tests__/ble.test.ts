@@ -154,6 +154,34 @@ describe('ble service: writeSleep', () => {
   });
 });
 
+describe('ble service: clock opcodes', () => {
+  beforeEach(() => {
+    mocks.__mocks.mockWrite.mockResolvedValue({});
+  });
+
+  it('writes SET_CLOCK:<utc>,<utc_offset> verbatim (gatt-profile.yaml example)', async () => {
+    await ble.setClock('device-1', 1765625400, 60);
+    expect(decodeSoleCommandWrite()).toBe('SET_CLOCK:1765625400,60');
+  });
+
+  it('writes a negative offset with its sign and no "+" for a positive one', async () => {
+    expect(BLE_COMMANDS.SET_CLOCK(1765625400, -300)).toBe('SET_CLOCK:1765625400,-300');
+    expect(BLE_COMMANDS.SET_CLOCK(1765625400, 330)).toBe('SET_CLOCK:1765625400,330');
+    expect(BLE_COMMANDS.SET_CLOCK(1765625400, 0)).toBe('SET_CLOCK:1765625400,0');
+  });
+
+  it('writes the bare GET_CLOCK opcode', async () => {
+    await ble.queryClock('device-1');
+    expect(decodeSoleCommandWrite()).toBe('GET_CLOCK');
+  });
+
+  it('propagates a write failure to the caller (who decides to swallow it)', async () => {
+    const gone = new Error('Device disconnected');
+    mocks.__mocks.mockWrite.mockRejectedValue(gone);
+    await expect(ble.setClock('device-1', 1765625400, 60)).rejects.toBe(gone);
+  });
+});
+
 describe('ble service: wifi provisioning writers', () => {
   beforeEach(() => {
     mocks.__mocks.mockWrite.mockResolvedValue({});
@@ -311,9 +339,19 @@ describe('ble service: subscribeStatusTokens', () => {
       'SWITCH_FAILED:ble',
       'PHOTO:42',
       'PHOTO_FAILED',
+      'CAM:light_frequency=hz50',
+      'CLOCK:set=1,utc=1765625400,utc_offset=60',
+      'CLOCK:set=0',
+      // Forwarded verbatim even when malformed: interpreting it is
+      // `parseClockToken`'s job, which rejects it there.
+      'CLOCK:garbage',
     ];
     forwarded.forEach((token) => emitStatus(btoa(token)));
     emitStatus(btoa('LOG_REFUSED_MTU:200'));
+    // Not the CLOCK: token: no colon, or a longer head sharing the prefix.
+    emitStatus(btoa('CLOCK'));
+    emitStatus(btoa('CLOCKS:set=0'));
+    emitStatus(btoa('SET_CLOCK:1765625400,60'));
 
     expect(onToken).toHaveBeenCalledTimes(forwarded.length);
     forwarded.forEach((token, i) => expect(onToken).toHaveBeenNthCalledWith(i + 1, token));
