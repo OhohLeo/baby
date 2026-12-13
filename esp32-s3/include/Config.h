@@ -169,6 +169,33 @@ constexpr char NVS_CAMERA_KEY_ORIENT[] = "orient";
 constexpr int8_t CAMERA_EXPOSURE_BIAS_MIN = -2;
 constexpr int8_t CAMERA_EXPOSURE_BIAS_MAX = 2;
 
+// --- Device clock (features/2026-12-13-1137-cfb2f3e2-rtc-photo-time) ---------
+//
+// The plausible-instant window, contracts/http/openapi.yaml `ClockState.utc`
+// and gatt-profile.yaml `SET_CLOCK:`. The upper bound is NOT arbitrary: the
+// toolchain's time_t is 32-bit signed (newlib _WANT_USE_LONG_TIME_T), so
+// anything past 2038-01-19 would wrap inside libc.
+constexpr uint32_t CLOCK_UTC_MIN = 1704067200;  // 2024-01-01T00:00:00Z
+constexpr uint32_t CLOCK_UTC_MAX = 2145916799;  // 2037-12-31T23:59:59Z
+// UTC offset in minutes EAST of UTC, a multiple of 15.
+constexpr int16_t CLOCK_OFFSET_MIN = -720;
+constexpr int16_t CLOCK_OFFSET_MAX = 840;
+constexpr int16_t CLOCK_OFFSET_STEP = 15;
+// Its own namespace, for the same reason as "camera": "photos" guards the id
+// counter and nothing else may share it. The key's PRESENCE is the "an app set
+// this clock" marker on the battery-backed RTC board (esp32_spec.md §1.1).
+constexpr char CLOCK_NVS_NAMESPACE[] = "clock";
+constexpr char CLOCK_NVS_KEY_OFFSET[] = "off";
+// Longest CLOCK: csv is "set=1,utc=2145916799,utc_offset=-720" (36 chars).
+constexpr size_t CLOCK_CSV_BUF_SIZE = 48;
+// The APP1 the capture path inserts is exactly 106 bytes; this is the build
+// buffer and the slack saveFileParts() allows over MAX_JPEG_SIZE.
+constexpr size_t EXIF_APP1_MAX = 128;
+// How much of a stored JPEG is read back to recover taken_at. The APP1 sits at
+// offset 2, or 20 behind the Wokwi mock's APP0, so it ends well inside this.
+constexpr size_t EXIF_SCAN_BYTES = 256;
+constexpr char HTTP_HEADER_PHOTO_TAKEN_AT[] = "X-Photo-Taken-At";
+
 constexpr size_t FILENAME_BUF_SIZE = 32;
 
 // Directory on the SD card where captured photos are stored. Created on demand
