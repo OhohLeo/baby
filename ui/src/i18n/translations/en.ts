@@ -327,6 +327,12 @@ const en = {
     previewLabel: 'Latest photo from {{name}}',
     notification: 'New photo on {{name}} (#{{id}})',
   },
+  device: {
+    // Settings → connection details: what the device last reported about its
+    // own clock, which the app sets from the phone on every connection.
+    clock: 'Device clock',
+    clockUnset: 'Not set',
+  },
 };
 
 export default en;
@@ -567,5 +573,9 @@ export type TranslationDictionary = {
     needsBle: string;
     previewLabel: string;
     notification: string;
+  };
+  device: {
+    clock: string;
+    clockUnset: string;
   };
 };

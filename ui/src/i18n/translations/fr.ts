@@ -252,6 +252,10 @@ const fr: TranslationDictionary = {
     previewLabel: 'Dernière photo de {{name}}',
     notification: 'Nouvelle photo sur {{name}} (#{{id}})',
   },
+  device: {
+    clock: "Horloge de l'appareil",
+    clockUnset: 'Non réglée',
+  },
 };
 
 export default fr;
