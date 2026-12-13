@@ -1205,7 +1205,11 @@ components:
         supported is false only for unsupported hardware, with charge_state
         unsupported and both numeric values null. A supported board with an
         unavailable or invalid reading reports unknown and both values null.
-        Other states require both numeric values. full_estimated means a
+        unknown also permits both numeric values when voltage is valid but charge
+        evidence is ambiguous. Mixed null/numeric pairs are invalid. Other states
+        require both numeric values. charging and not_charging are estimates,
+        not confirmed USB presence or absence; an unchanged voltage may leave
+        charge_state unknown. full_estimated means a
         sustained high voltage with no detected charge, not confirmed USB
         presence or certified charge termination. A full unplugged battery can
         have this state. Charging alone never proves that the battery is full.
@@ -1256,7 +1260,7 @@ components:
             supported:
               const: true
             charge_state:
-              enum: [charging, not_charging, full_estimated]
+              enum: [charging, not_charging, full_estimated, unknown]
             voltage_mv:
               type: integer
             level_pct:

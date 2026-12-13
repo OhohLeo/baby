@@ -288,9 +288,13 @@ services:
       # BatteryStatus.charge_state: C=charging, N=not_charging,
       # F=full_estimated, U=unknown, X=unsupported. <mv> is decimal battery
       # voltage in millivolts (2500..4500); <pct> is decimal estimated percent
-      # (0..100). U and X require -1 for BOTH numeric values; other states
-      # require both valid numbers. X means supported=false; all others true.
-      # Examples: BATTERY:3920,72,C; BATTERY:-1,-1,U; BATTERY:-1,-1,X.
+      # (0..100). X requires -1 for BOTH numeric values. U permits either
+      # two valid numbers (charge undetermined) or two -1 values (unavailable);
+      # mixed pairs are invalid. C/N/F require both valid numbers.
+      # X means supported=false; all others true.
+      # Examples: BATTERY:3920,72,C; BATTERY:3920,72,U; BATTERY:-1,-1,U;
+      # BATTERY:-1,-1,X. C/N are estimates, never confirmed USB detection.
+      # Flat voltage with ambiguous charger indication can remain U.
       # Whitespace, unknown codes, extra fields and out-of-range values are
       # invalid and must not overwrite the last valid client snapshot.
       # Supported boards sample at least once per second while awake. Publish
