@@ -111,7 +111,7 @@ Files: `ui/tests/e2e/**`, applicable firmware witnesses and `negotiation.log`.
   current. Keep the worktree and branch available; no merge or flash is implied.
 
 
-## Final evidence and remaining validation
+## Initial software evidence before the bench trials
 
 - Application: 39 Jest suites / 605 tests passed, full application checks passed.
 - Web: 73 E2E tests passed, including 14 battery journeys. Screenshot of the real
@@ -133,5 +133,41 @@ Files: `ui/tests/e2e/**`, applicable firmware witnesses and `negotiation.log`.
   missing simulator serial log and finish its selected regression suite.
 - [ ] Perform the physical battery/LED/power trials with the actual board.
 
-All implementation changes are committed on the feature branch. The worktree is
-preserved. No merge, push or hardware flash was performed.
+At the end of the initial software phase, implementation was committed on the
+feature branch and the worktree preserved, without merge, push or hardware flash.
+The later authorized hardware phase is recorded below.
+
+
+## Real hardware phase and charge-inference correction
+
+- [x] Flash the release PoC OV5640 firmware using the unique Espressif USB port;
+  successful write/checksum/reset recorded in `/tmp/baby-battery-real-flash-retry.log`.
+- [x] Execute real BLE GET_BATTERY/STATUS/GET_CAM, capture PHOTO:51, HTTP JPEG,
+  HTTP battery and SSE witnesses. Two hardware pytest cases passed in 30.83 s;
+  the JPEG contained 82,911 valid bytes. These establish transport operation,
+  not charging accuracy.
+- [x] Operator confirms white blink once per second and continued operation
+  on battery alone. Wi-Fi trace confirms continuity with USB absent.
+- [x] Reproduce the hardware defect: HIGH charge indication persists unplugged;
+  voltage falls roughly 4.07→4.03 V, then rises to 4.10 V on replug, while
+  the old model falsely reports charging throughout. Preserve the trace at
+  `/tmp/baby-battery-real-watch.jsonl`.
+- [x] Reopen domain negotiation. Revise unknown to allow a coupled valid
+  voltage/level pair independently of uncertain charging evidence. Use probable
+  labels for C/N; remove the universal 15-second detection promise.
+- [x] UI regression RED then GREEN: 617 tests / 39 suites and application check
+  pass. Fourteen updated web battery journeys pass, with no skips; these use
+  simulated transport data, not the physical board.
+- [ ] Replace HIGH→charging with bounded voltage-step evidence; expire unsupported
+  inferences and invalidate evidence across known changes in device consumption.
+- [ ] Review the correction and run affected host/static/Unity-build/PoC gates.
+- [ ] Flash the corrected release and rerun real BLE/HTTP/SSE plus timed
+  unplug/replug observations.
+- [ ] Test physical full-white and sleep/wake behavior; calibrate voltage against
+  a reference measurement before claiming absolute accuracy.
+
+Without additional hardware, stable voltage and the ambiguous charge signal can
+leave charging undetermined, including when USB is actually connected. The white
+blink follows only a current probable-charge estimate and may expire on a plateau.
+The original continuous, universally accurate charge indication is therefore not
+established by this hardware-only first version. No merge or push is implied.

@@ -10,7 +10,7 @@ objection_count: 0
 
 ## 1. Verdict
 
-No objections. The additive HTTP snapshot and compact canonical BLE/SSE token
+The additive HTTP snapshot and compact canonical BLE/SSE token
 fit the existing exclusive-transport sessions without a new dependency or route.
 The app must preserve the difference between an estimate, unavailable data and
 unsupported hardware. Battery capability failures must remain local to the
@@ -19,13 +19,38 @@ battery surface and must not trigger transport fallback or connection errors.
 Reviewed against `feature.md`, the approved battery design, and the battery
 definitions in `contracts/http/openapi.yaml` and `contracts/ble/gatt-profile.yaml`.
 
+Physical testing subsequently found `CHG_DET` high with USB disconnected. The
+app must therefore describe charging/not-charging as estimated and retain valid
+voltage/level while direction is unknown. That change is feasible in the shared
+validator and localized row. The coordinated contract revision is reviewed
+below. Earlier software gates do not establish this revised behaviour; the
+correction requires its own parser and presentation regressions.
+
 ## 2. Active Objections
 
 None.
 
 ## 3. Resolved Objections
 
-None.
+- Field: `BatteryStatus.charge_state: unknown` / `BATTERY:...,U`
+  Issue: current normative HTTP/BLE rules require both numeric fields null for
+  `unknown`. A supported board with valid voltage/level but ambiguous charging
+  indication cannot send the intended `BATTERY:3920,72,U`; the current app must
+  reject it. Existing C/N labels also imply a certainty no longer supported by
+  the physical observations.
+  Proposal: allow U/`unknown` with either both valid numbers or both nulls,
+  retaining all current numeric ranges and rejecting mixed null/numeric pairs.
+  `supported` remains true for U; X/`unsupported` alone is false and always has
+  two nulls. Keep C/N/F numeric. Document C/N as charge-state estimates rather than
+  proof of USB presence; use the localized labels in §4.3. Apply the same rules
+  to HTTP schema validation, BLE comments, feature requirements and app tests.
+  Location: `feature.md` §2 Data Schema / Behavior;
+  `contracts/http/openapi.yaml` `BatteryStatus.description` and `oneOf`;
+  `contracts/ble/gatt-profile.yaml` normative BATTERY block.
+  Resolved by: revised HTTP `BatteryStatus.oneOf`, normative BLE BATTERY rules
+  and feature Data Schema now permit numeric U or null/null U, preserving the
+  paired-value invariant and defining C/N as estimates. The UI correction in
+  §5 item 3 is authorized against that revision.
 
 ## 4. Implementation Plan
 
@@ -39,12 +64,16 @@ None.
 - Require a boolean `supported`, both numeric keys, and a known `charge_state`.
   Numeric readings are integers: `voltage_mv` 2500..4500 and `level_pct` 0..100.
   `charging`, `not_charging` and `full_estimated` require `supported: true` and
-  both numbers. `unknown` requires `supported: true` and two nulls.
-  `unsupported` requires `supported: false` and two nulls. Reject missing fields,
+  both numbers. `unknown` requires `supported: true` and either both valid
+  numbers or both nulls. Valid values with `unknown` mean charging direction is
+  indeterminate, not that voltage/level is unavailable. `unsupported` requires
+  `supported: false` and two nulls. Reject mixed numeric/null pairs, missing fields,
   inconsistent combinations, nonfinite/fractional values, strings as JSON
   numbers and invalid ranges. Match the HTTP schema's closed battery object.
 - Token format is exactly `BATTERY:<mv>,<pct>,<C|N|F|U|X>`. Unknown numeric
-  values are exactly `-1,-1`, only for `U` or `X`. Reject whitespace, extra or
+  values are exactly `-1,-1`, only for `U` or `X`; U also accepts two valid
+  numbers, while X never does. Thus `BATTERY:3920,72,U` and `BATTERY:-1,-1,U`
+  are distinct valid reports. Reject whitespace, extra or
   missing fields, unknown codes, numeric suffixes, decimals and mixed nulls.
   A malformed payload returns no result; it never becomes a valid unknown
   measurement and never replaces an accepted reading.
@@ -116,16 +145,26 @@ None.
   connection icons. No additional screen, navigation route or animation is
   required. A plain Paper `Text` label plus Paper refresh control fit the current
   card. Allow labels to wrap on narrow phones and with larger text.
-- Render, for example, `Batterie ≈ 72 % · 3,92 V · En charge` and
-  `Battery ≈ 72% · 3.92 V · Charging`. Convert millivolts only for display and
+- Render, for example, `Batterie ≈ 72 % · 3,92 V · Charge probable` and
+  `Battery ≈ 72% · 3.92 V · Likely charging`. Convert millivolts only for display and
   format voltage for the active FR/EN locale. Every percentage remains visibly
   estimated. Render `full_estimated` as `Pleine estimée` / `Estimated full`,
   never as confirmed charging completion or confirmed USB presence.
-- Map all five states to localized text. Explicit unsupported hardware says
-  `Non prise en charge` / `Unsupported`; supported unknown, absent legacy
-  capability and unavailable readings say `Mesure indisponible` /
-  `Reading unavailable`. No fake 0%, 100%, hours remaining or physical
-  battery-presence assertion.
+- Map C/`charging` to `Charge probable` / `Likely charging`, and N/
+  `not_charging` to `Probablement hors charge` / `Likely not charging`. These names
+  describe a firmware estimate of charge state, never detected USB attachment.
+  N includes a low charge signal or stable voltage and must not imply that
+  voltage is necessarily falling.
+- U/`unknown` with numeric values renders, for example,
+  `Batterie ≈ 72 % · 3,92 V · État de charge indéterminé` /
+  `Battery ≈ 72% · 3.92 V · Charge state undetermined`. Both values remain
+  visible. It is a new valid current sample and replaces a previous C/N report;
+  do not keep an old charging label or mark it stale solely for being U.
+- U with null values, absent legacy capability and no sample render
+  `Batterie · Mesure indisponible` / `Battery · Reading unavailable`.
+  Separate the localized unavailable label from the U direction label.
+  Explicit unsupported hardware stays `Non prise en charge` / `Unsupported`.
+  No fake 0%, 100%, hours remaining or physical battery-presence assertion.
 - Prefix/suffix a retained offline, old or previous-session sample with
   `Dernière mesure` / `Last reading` and an old-data label. Retain the same
   semantics for screen readers. A loading indicator affects only the refresh
@@ -153,14 +192,18 @@ None.
   status-effects and DeviceSession tests rather than duplicating harnesses.
 - Parser tests cover all five codes and HTTP parity, range boundaries, null
   consistency, whitespace, extra fields, fractional/nonfinite values and unknown
-  codes. Assert invalid input never overwrites a previous accepted reading.
+  codes. Specifically accept numeric U and null U over both transports; reject
+  mixed U, numeric X and null C/N/F. Assert invalid input never overwrites a
+  previous accepted reading, while valid numeric U replaces C/N and remains
+  current with its level/voltage intact.
 - Store/session tests cover per-device separation, initial read after link
   readiness, event-based periodic updates, reconnect freshness, stale expiry,
   foreground refresh, unmount/timer cleanup, one in-flight request, legacy BLE
   silence and HTTP404, optional failure without connection/notification changes,
   and late-response ordering across both event updates and session changes.
-- Component tests cover FR/EN labels, voltage formatting, estimated full,
-  unknown/unsupported, current versus last-known readings, offline refresh
+- Component tests cover FR/EN estimated C/N labels, voltage formatting,
+  estimated full, numeric U versus unavailable/null U and unsupported,
+  C → numeric U → null U transitions, current versus last-known readings, offline refresh
   disabling and loading without clearing a last-known value. Reuse shared
   factories in `ui/src/__tests__/test-support.ts`; do not copy mock boilerplate
   past the duplication gate.
@@ -188,6 +231,10 @@ library API needed during implementation against these package versions.
    freshness and late-response guards, active device battery row, accessible
    manual refresh, FR/EN copy and neutral sleep notification; include session
    and presentation tests in the same commit.
+3. `fix(ui): preserve ambiguous battery readings` — after the revised shared
+   contract is agreed, accept numeric U in the common validator, distinguish
+   indeterminate direction from unavailable readings, and use probable-state
+   FR/EN labels; include parser/store/presentation regressions for both U forms.
 
 Each new production file is wired into an existing consumer in its own commit so
 the unused-file gate passes. The orchestrator owns commits and integration.
@@ -207,7 +254,7 @@ device fixture); Prism alone cannot model streaming transitions.
 - Story: select a usable device and see its battery near its identity.
 - Simulated state: HTTP `GET /battery` is the canonical 3920 mV / 72% charging
   example; BLE `GET_BATTERY` replies `BATTERY:3920,72,C`.
-- Assertions: estimated percentage, localized 3.92/3,92 V and charging label are
+- Assertions: estimated percentage, localized 3.92/3,92 V and probable-charging label are
   visible; the Bluetooth and Wi-Fi forms show equivalent values. No additional
   connection, error or battery notification appears.
 
@@ -217,9 +264,11 @@ device fixture); Prism alone cannot model streaming transitions.
   and `ui/tests/e2e/android/flows/02_nominal_capture/battery-transitions.yaml`.
 - Story: keep using the camera while battery telemetry changes.
 - Simulated state: valid charging → `BATTERY:4200,100,F` →
-  `BATTERY:4000,80,N` on both active transport event sources, with a normal
-  capture reply. Deliver an unchanged periodic battery event as well.
-- Assertions: labels progress through charging, estimated full and not charging;
+  `BATTERY:4000,80,N` → `BATTERY:4000,80,U` on both active transport event
+  sources, with a normal capture reply. Deliver an unchanged periodic battery
+  event as well. Numeric U must preserve 80% / 4.00 V and replace the old N
+  label with indeterminate direction; the sample remains current.
+- Assertions: labels progress through probable charging, estimated full and probably not charging;
   no claim of USB attachment or certified completion; capture remains usable;
   periodic snapshots refresh freshness without user action. A manual refresh
   invokes only the selected transport's read and settles its loading state.
@@ -230,10 +279,13 @@ device fixture); Prism alone cannot model streaming transitions.
   and `ui/tests/e2e/android/flows/03_robustness_and_limits/battery-compatibility.yaml`.
 - Story: legacy, unsupported and disconnected devices remain usable and honest
   about readings.
-- Simulated states: HTTP404 / ignored `GET_BATTERY`; canonical `U` and `X`
-  snapshots; valid sample followed by malformed/out-of-range input; disconnect;
+- Simulated states: HTTP404 / ignored `GET_BATTERY`; numeric U, null U and X
+  snapshots; valid sample followed by mixed-null U or malformed/out-of-range
+  input; disconnect;
   choose another device; delayed HTTP sample after a newer SSE event.
-- Assertions: no invented numeric values; unsupported differs from unavailable;
+- Assertions: no invented numeric values; valid numeric U keeps voltage/level
+  while reporting indeterminate direction, null U has unavailable values,
+  unsupported differs from unavailable;
   malformed data preserves the last accepted sample; disconnect displays old
   data; another device never inherits it; newer event wins over late HTTP;
   refresh is disabled offline; capture/connection controls remain usable after
@@ -269,8 +321,9 @@ journeys do not prove them.
 
 ## Suggestions
 
-- E2E agent: extend the existing stateful device fixture with battery snapshots,
-  legacy command silence and controlled BLE/SSE updates for the journeys above.
+- E2E agent: update existing stateful fixture assertions for probable C/N labels
+  and add numeric-U versus null-U journeys, using both BLE and Wi-Fi, after the
+  shared contract revision is agreed.
 - Firmware/physical validation: record voltage against a meter and the fitted
   board's charge signal during near-full unplugging; app tests cannot establish
   estimation accuracy or reliably infer USB presence.

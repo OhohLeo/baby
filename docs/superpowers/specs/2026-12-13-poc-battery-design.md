@@ -27,7 +27,7 @@ l'application ni d'une connexion radio.
 
 ## Comportement proposé
 
-- Pendant une charge détectée : un cycle blanc par seconde, avec 500 ms allumé
+- Pendant une charge probable : un cycle blanc par seconde, avec 500 ms allumé
   et 500 ms éteint. La mesure et le clignotement ne bloquent pas les photos ni
   les communications.
 - Lorsque la charge n'est plus détectée et que la tension est durablement dans
@@ -56,7 +56,9 @@ Le voyant doit fonctionner aussi quand aucune application n'est connectée.
 - Hors charge, la veille profonde reste utilisée. Sur le PoC, des réveils
   périodiques légers recherchent une nouvelle charge, sans démarrer la caméra,
   monter la carte mémoire, prendre de photo ou annoncer une connexion radio.
-  L'objectif proposé est une détection d'un branchement en moins de 15 secondes.
+  Le signal observé lors des essais réels est ambigu sur batterie seule :
+  aucun délai universel de détection de branchement ne peut être garanti.
+  Une charge probable est indiquée seulement lorsque les mesures la soutiennent.
 - Le blanc fixe d'une pleine estimée est conservé pendant la veille, tant que
   les mesures périodiques confirment cet état. Cette LED consommera donc aussi
   sur une batterie pleine débranchée : c'est une limite assumée de cette
@@ -153,3 +155,23 @@ pourcentage ni le courant réel de recharge.
 Le choix matériel, les règles de priorité du voyant, la gestion de veille et
 l'affichage ci-dessus constituent la conception approuvée. Les plans techniques
 et les décisions de construction vivent dans les spécifications de la feature.
+
+
+## Révision après essais réels du 13 décembre
+
+Le débranchement USB a laissé la carte et le Wi-Fi actifs, avec une baisse
+de tension d'environ 4,07 V à 4,03 V. Le firmware continuait pourtant à annoncer
+la charge et à clignoter en blanc. Au rebranchement, la tension est remontée
+vers 4,10 V sans que le signal de charge ne change. Ce signal seul ne permet
+donc pas d'affirmer une charge sur cette carte. La cause électrique précise
+reste à confirmer ; une inversion logicielle arbitraire ne résout pas l'ambiguïté.
+
+La correction conserve les mesures valides même lorsque l'état de charge est
+indéterminé : `unknown` peut accompagner une tension et un niveau connus.
+Les libellés de charge et hors charge sont explicites sur leur caractère
+probable. Une interprétation fondée sur une variation de tension doit expirer
+si aucune observation ne la soutient plus ; une tension stable ne prouve ni
+la charge ni son absence. Le clignotement blanc suit uniquement la charge
+probable. Cette limite est compatible avec le choix sans ajout matériel, mais
+ne permet pas de promettre un voyant continuellement exact sur tous les états
+d'alimentation.

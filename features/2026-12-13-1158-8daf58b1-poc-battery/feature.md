@@ -1,7 +1,7 @@
 ---
 id: 2026-12-13-1158-8daf58b1-poc-battery
 title: PoC battery monitoring and charging indication
-status: validated
+status: under_review
 created: 2026-12-13
 ---
 
@@ -60,17 +60,22 @@ The shared Bluetooth/SSE token is `BATTERY:<mv>,<pct>,<state-code>`.
 for an unknown value. State codes are `C` for `charging`, `N` for `not_charging`,
 `F` for `full_estimated`, `U` for `unknown` and `X` for `unsupported`.
 `X` means `supported: false`; all other codes mean `supported: true`.
-Both `unknown` and `unsupported` require unknown voltage and level; other states
-require both numeric values. The Wi-Fi status stream preserves the token verbatim
+`unsupported` requires unknown voltage and level. `unknown` permits either both
+valid numeric values (charge state undetermined) or both absent values (measurement
+unavailable); mixed pairs are invalid. Other states require both numeric values. The Wi-Fi status stream preserves the token verbatim
 through the existing `GET /events` status format.
 
 ### Behavior
 
-- Detected charging produces one white blinking cycle per second. Estimated full
+- Probable charging produces one white blinking cycle per second. Estimated full
   charge produces steady white. These indications take precedence over ordinary
   connection colours and command flashes; critical startup errors retain their
   red indication. Other battery states restore normal LED behaviour.
-- A high voltage alone during detected charging does not mean full charge.
+- Charging and non-charging labels explicitly describe estimates. An ambiguous
+  charge indication must not be presented as confirmed charging; valid voltage
+  and level remain available while the charge state is undetermined. Estimates
+  expire when observations no longer support them.
+- A high voltage alone during probable charging does not mean full charge.
   Available charging information, voltage and its evolution inform the estimate.
   Voltage changes are evidence for the estimate, never proof of a USB connection.
 - Estimated full charge is explicitly labelled as estimated. After unplugging a
@@ -80,8 +85,9 @@ through the existing `GET /events` status format.
 - Monitoring and indication remain available with no app connected and during
   sleep. Sleep requests still acknowledge and close communication services.
   Battery observation must not itself trigger a photo, activate the camera or
-  storage, or establish a radio connection. A new charge is detected through
-  continued observation during sleep. Steady white remains while full charge is
+  storage, or establish a radio connection. A new probable charge can be inferred through
+  continued observation during sleep when measurements provide sufficient evidence;
+  an unchanged voltage cannot guarantee detection or a fixed detection delay. Steady white remains while full charge is
   still estimated, including during sleep.
 - Capture, storage, transport switching and ordinary user wake actions remain
   usable. Monitoring and blinking do not block these operations.
@@ -112,16 +118,22 @@ through the existing `GET /events` status format.
 ## 4. Acceptance Criteria
 
 Checked criteria have software evidence from executed host tests and the real
-application against simulated devices. Physical charging, voltage accuracy, LED
-output and board power/wake trials remain pending.
+application against simulated devices. Physical voltage accuracy, full-charge LED output and sleep/wake trials remain
+pending. Real PoC trials confirmed BLE/HTTP/SSE battery telemetry, capture and
+battery-powered Wi-Fi continuity. They also exposed a false charging indication
+while unplugged; the corrected voltage-step inference was flashed and an operator
+unplug/replug trial (2026-12-14) showed probable not-charging while unplugged,
+probable charging with white blinking after replug, and expiry to undetermined
+after about 90 s. State changes took about 30 s; the voltage-only percentage
+differed by about 10 points between charging and discharging.
 
 - [ ] On the PoC with the connected battery, charging and battery information
   work without additional hardware or an app connection.
-- [ ] Detected charging produces one white blinking cycle per second; estimated
+- [ ] Probable charging produces one white blinking cycle per second; estimated
   full charge produces steady white; other states restore ordinary indications.
 - [x] Battery indication follows the stated priority relative to ordinary
   connection colours, command flashes and critical startup errors.
-- [x] The LED and app distinguish estimated full charge from confirmed charging,
+- [ ] The LED and app distinguish estimated full charge from probable charging,
   and neither claims reliable USB presence or certified charge completion.
 - [x] Equivalent Bluetooth and Wi-Fi snapshots expose matching units, missing
   values and charging states through the exact shared contract vocabulary.
@@ -133,7 +145,8 @@ output and board power/wake trials remain pending.
   the app and the device connection usable without invented battery values.
 - [ ] Charging indication and estimated-full white remain observable during
   sleep; sleep requests still acknowledge and close communication services.
-- [ ] Continued battery observation during sleep detects new charging without
+- [ ] Continued battery observation during sleep can infer probable charging when
+  evidence is sufficient, without
   causing captures or opening camera, storage or radio services.
 - [ ] Existing capture, storage, wake and transport-switching behaviour continues
   to work while the battery is monitored and the white indicator is active.
