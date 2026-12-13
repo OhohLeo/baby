@@ -85,7 +85,17 @@ async def test_switch_busy_during_capture(real_ble_device, status_collector):
         # verdict still arrives. PHOTO_FAILED is accepted — a bench camera/SD
         # hiccup is a capture-path concern, not a switch-abort — but SILENCE
         # here means the switch killed the capture, which is the regression.
-        photo_verdict = await await_token(
+        # The contract orders nothing between the two verdicts: a fast capture
+        # can deliver PHOTO:<id> BEFORE the busy rejection, and the collector's
+        # cursor has already walked past it while waiting for SWITCH_FAILED.
+        photo_verdict = next(
+            (
+                t
+                for t in status_collector.notifications
+                if t.startswith(("PHOTO:", "PHOTO_FAILED"))
+            ),
+            None,
+        ) or await await_token(
             status_collector, ("PHOTO:", "PHOTO_FAILED"), _PHOTO_VERDICT_TIMEOUT_S
         )
         assert photo_verdict is not None, (
