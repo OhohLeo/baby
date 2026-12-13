@@ -114,9 +114,12 @@ static httpServer::CaptureOutcome fakeCaptureHandler() { return httpServer::Capt
 // handler now only kicks the Core-1 worker, and tick() polls this probe from
 // loop() to resolve the paused request. A test that only injected the handler
 // would leave POST /capture without the half that answers it.
-static bool fakeCaptureResultProbe(bool& ok, uint32_t& id) {
+// The probe also hands back the capture instant (0 = undated), the same value
+// as the photo's EXIF, for CaptureResult.taken_at.
+static bool fakeCaptureResultProbe(bool& ok, uint32_t& id, uint32_t& takenAt) {
     ok = true;
     id = 42;
+    takenAt = 1765622220;
     return true;
 }
 

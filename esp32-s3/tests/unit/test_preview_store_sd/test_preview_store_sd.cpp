@@ -3,7 +3,10 @@
 #include <unity.h>
 
 #include <array>
+#include <cstdint>
+#include <vector>
 
+#include "ClockCodec.h"
 #include "Config.h"
 #include "DeepSleep.h"
 #include "PreviewStore.h"
@@ -182,6 +185,93 @@ void testOrphanThumbIsRefusedAndReaped() {
     TEST_ASSERT_FALSE(thumbExists(kId));
 }
 
+// --- Gather write (storage::saveFileParts) ---------------------------------
+//
+// The capture path's EXIF insertion: SOI/APP0, then the APP1, then the rest of
+// the frame, in ONE file, without touching the frame buffer.
+
+namespace {
+
+constexpr uint32_t kTakenAt = 1765625400;  // contract example, 2025-12-13T11:30:00Z
+
+std::vector<uint8_t> readBack(const char* path) {
+    std::vector<uint8_t> out;
+    storage::SdLock guard;
+    if (!guard.held()) return out;
+    File f = SD_MMC.open(path, FILE_READ);
+    if (!f) return out;
+    out.resize(f.size());
+    const int n = f.read(out.data(), out.size());
+    f.close();
+    out.resize(n > 0 ? static_cast<size_t>(n) : 0);
+    return out;
+}
+
+bool fileExists(const char* path) {
+    storage::SdLock guard;
+    return guard.held() && SD_MMC.exists(path);
+}
+
+}  // namespace
+
+void testSaveFilePartsGathersInOrder() {
+    std::array<char, cfg::FILENAME_BUF_SIZE> thumb{};
+    std::array<char, cfg::FILENAME_BUF_SIZE> photo{};
+    pathsFor(kId, thumb, photo);
+    uint8_t app1[cfg::EXIF_APP1_MAX];
+    const size_t app1Len = clockCodec::buildExifApp1(kTakenAt, 60, app1, sizeof(app1));
+    const size_t ins = clockCodec::exifInsertOffset(kJpeg64x48, sizeof(kJpeg64x48));
+    TEST_ASSERT_EQUAL_UINT32(20, static_cast<uint32_t>(ins));
+    const storage::Part parts[] = {{kJpeg64x48, ins},
+                                   {nullptr, 0},  // zero-length parts are skipped
+                                   {app1, app1Len},
+                                   {kJpeg64x48 + ins, sizeof(kJpeg64x48) - ins}};
+    TEST_ASSERT_TRUE(storage::saveFileParts(photo.data(), parts, 4));
+
+    const std::vector<uint8_t> back = readBack(photo.data());
+    TEST_ASSERT_EQUAL_UINT32(sizeof(kJpeg64x48) + app1Len, static_cast<uint32_t>(back.size()));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(kJpeg64x48, back.data(), ins);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(app1, back.data() + ins, app1Len);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(kJpeg64x48 + ins, back.data() + ins + app1Len,
+                                 sizeof(kJpeg64x48) - ins);
+    uint32_t takenAt = 0;
+    TEST_ASSERT_TRUE(clockCodec::findExifTakenAt(
+        back.data(), back.size() < cfg::EXIF_SCAN_BYTES ? back.size() : cfg::EXIF_SCAN_BYTES,
+        takenAt));
+    TEST_ASSERT_EQUAL_UINT32(kTakenAt, takenAt);
+}
+
+void testSaveFilePartsRejectsHostilePartsBeforeTouchingTheCard() {
+    std::array<char, cfg::FILENAME_BUF_SIZE> thumb{};
+    std::array<char, cfg::FILENAME_BUF_SIZE> photo{};
+    pathsFor(kId, thumb, photo);
+    const storage::Part nullData[] = {{kJpeg64x48, 4}, {nullptr, 10}};
+    const storage::Part allEmpty[] = {{kJpeg64x48, 0}, {nullptr, 0}};
+    const storage::Part oversize[] = {{kJpeg64x48, cfg::MAX_JPEG_SIZE},
+                                      {kJpeg64x48, cfg::EXIF_APP1_MAX + 1}};
+    const storage::Part overflow[] = {{kJpeg64x48, 16}, {kJpeg64x48, SIZE_MAX}};
+    TEST_ASSERT_FALSE(storage::saveFileParts(photo.data(), nullptr, 1));
+    TEST_ASSERT_FALSE(storage::saveFileParts(photo.data(), nullData, 0));
+    TEST_ASSERT_FALSE(storage::saveFileParts(nullptr, nullData, 2));
+    TEST_ASSERT_FALSE(storage::saveFileParts(photo.data(), nullData, 2));
+    TEST_ASSERT_FALSE(storage::saveFileParts(photo.data(), allEmpty, 2));
+    TEST_ASSERT_FALSE(storage::saveFileParts(photo.data(), oversize, 2));
+    TEST_ASSERT_FALSE(storage::saveFileParts(photo.data(), overflow, 2));
+    TEST_ASSERT_FALSE(fileExists(photo.data()));
+}
+
+// saveFile() is now a one-part wrapper and keeps its own, tighter bound: a
+// frame may not exceed MAX_JPEG_SIZE on its own; only the stamp rides above it.
+void testSaveFileKeepsItsOwnBound() {
+    std::array<char, cfg::FILENAME_BUF_SIZE> thumb{};
+    std::array<char, cfg::FILENAME_BUF_SIZE> photo{};
+    pathsFor(kId, thumb, photo);
+    TEST_ASSERT_FALSE(storage::saveFile(photo.data(), kJpeg64x48, cfg::MAX_JPEG_SIZE + 1));
+    TEST_ASSERT_FALSE(storage::saveFile(photo.data(), nullptr, 10));
+    TEST_ASSERT_FALSE(storage::saveFile(photo.data(), kJpeg64x48, 0));
+    TEST_ASSERT_FALSE(fileExists(photo.data()));
+}
+
 void testTierTwoMissesWhenNoThumbWasEverWritten() {
     writePhotoPlaceholder(kId);
     previewStore::Handle handle = previewStore::acquireFromStorage(kId);
@@ -196,6 +286,9 @@ void setup() {
     RUN_TEST(testStaleThumbIsReplacedNotInherited);
     RUN_TEST(testOrphanThumbIsRefusedAndReaped);
     RUN_TEST(testTierTwoMissesWhenNoThumbWasEverWritten);
+    RUN_TEST(testSaveFilePartsGathersInOrder);
+    RUN_TEST(testSaveFilePartsRejectsHostilePartsBeforeTouchingTheCard);
+    RUN_TEST(testSaveFileKeepsItsOwnBound);
     UNITY_END();
 }
 

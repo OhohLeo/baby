@@ -1133,7 +1133,9 @@ void tick() {
     if (s_pendingCapture.active.load()) {
         bool ok = false;
         uint32_t id = 0;
-        const bool finished = (s_captureResultProbe != nullptr) && s_captureResultProbe(ok, id);
+        uint32_t takenAt = 0;
+        const bool finished =
+            (s_captureResultProbe != nullptr) && s_captureResultProbe(ok, id, takenAt);
         const bool expired = static_cast<int32_t>(millis() - s_pendingCapture.deadlineMs) >= 0;
         if (finished || expired) {
             s_pendingCapture.active.store(false);

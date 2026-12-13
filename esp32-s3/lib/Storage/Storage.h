@@ -13,6 +13,19 @@ bool initStorage();
 bool mountAtBoot();
 bool saveFile(const char* path, const uint8_t* buf, size_t len);
 
+// One slice of a gather write. A zero-length part is skipped.
+struct Part {
+    const uint8_t* data;
+    size_t len;
+};
+
+// Gather write: the parts land back to back in ONE file, opened once, under
+// one SD lock. This is how the capture path inserts the EXIF APP1 between SOI
+// and the rest of the frame WITHOUT modifying or copying the camera's frame
+// buffer. Same suspended / lock / open-truncate / short-write rules as
+// saveFile(). The total is bounded by cfg::MAX_JPEG_SIZE + cfg::EXIF_APP1_MAX.
+bool saveFileParts(const char* path, const Part* parts, size_t count);
+
 // Ensure a single-level directory exists (creates it if missing). Returns true
 // if the directory exists or was created.
 bool ensureDir(const char* dir);

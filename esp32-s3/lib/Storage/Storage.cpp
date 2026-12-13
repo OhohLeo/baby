@@ -208,6 +208,32 @@ auto storage::saveFile(const char* path, const uint8_t* buf, size_t len) -> bool
                   cfg::MAX_JPEG_SIZE);
         return false;
     }
+    const Part part = {buf, len};
+    return saveFileParts(path, &part, 1);
+}
+
+auto storage::saveFileParts(const char* path, const Part* parts, size_t count) -> bool {
+    if (path == nullptr || parts == nullptr || count == 0) {
+        LOG_ERROR(TAG_STRG, "saveFile: invalid parts (parts=%p, count=%zu)", parts, count);
+        return false;
+    }
+    size_t total = 0;
+    constexpr size_t kMaxTotal = cfg::MAX_JPEG_SIZE + cfg::EXIF_APP1_MAX;
+    for (size_t i = 0; i < count; ++i) {
+        if (parts[i].len > 0 && parts[i].data == nullptr) {
+            LOG_ERROR(TAG_STRG, "saveFile: part %zu has no buffer", i);
+            return false;
+        }
+        if (parts[i].len > kMaxTotal - total) {
+            LOG_ERROR(TAG_STRG, "saveFile: parts exceed %zu bytes", kMaxTotal);
+            return false;
+        }
+        total += parts[i].len;
+    }
+    if (total == 0) {
+        LOG_ERROR(TAG_STRG, "saveFile: nothing to write to '%s'", path);
+        return false;
+    }
     // Refuse rather than write behind the back of whoever holds the card now
     // (USB MSC drives it at the raw-sector level while suspended).
     if (s_suspended) {
@@ -233,11 +259,22 @@ auto storage::saveFile(const char* path, const uint8_t* buf, size_t len) -> bool
         return false;
     }
 
-    size_t written = file.write(buf, len);
+    size_t written = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (parts[i].len == 0) {
+            continue;
+        }
+        const size_t n = file.write(parts[i].data, parts[i].len);
+        written += n;
+        if (n != parts[i].len) {
+            break;  // short write: the card is full or gone
+        }
+    }
     file.close();
 
-    if (written != len) {
-        LOG_ERROR(TAG_STRG, "saveFile: partial write on '%s' (%zu/%zu bytes)", path, written, len);
+    if (written != total) {
+        LOG_ERROR(TAG_STRG, "saveFile: partial write on '%s' (%zu/%zu bytes)", path, written,
+                  total);
         return false;
     }
 

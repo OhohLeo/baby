@@ -88,7 +88,7 @@ void setCaptureHandler(CaptureHandler handler);
 // Poll the started attempt. Returns false while it is still running; on true,
 // `ok` and `id` carry the outcome, with `id` meaningful only when `ok`. Called
 // from tick() on loopTask.
-using CaptureResultProbe = bool (*)(bool& ok, uint32_t& id);
+using CaptureResultProbe = bool (*)(bool& ok, uint32_t& id, uint32_t& takenAt);
 void setCaptureResultProbe(CaptureResultProbe probe);
 
 // Outcome of a `POST /sleep` request: 200 `{"status":"sleeping"}` or 500.

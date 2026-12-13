@@ -11,13 +11,14 @@
 
 #include "BleConnectivity.h"
 #include "CameraHandler.h"
+#include "ClockCodec.h"
 #include "DeepSleep.h"
 #include "EventBus.h"
 #include "Logger.h"
 #include "PhotoStore.h"
-#include "PocHardware.h"
 #include "PreviewStore.h"
 #include "Storage.h"
+#include "WallClock.h"
 #include "esp_task_wdt.h"
 
 namespace capture {
@@ -42,6 +43,8 @@ std::atomic<bool> s_captureBlocked{false};
 // notifyPhotoResult instead).
 std::atomic<bool> s_lastCaptureOk{false};
 std::atomic<uint32_t> s_lastCaptureId{0};
+// The same attempt's capture instant (0 = undated). Published with the id.
+std::atomic<uint32_t> s_lastCaptureTakenAt{0};
 // Monotonic, incremented once per finished attempt — see completedAttempts().
 std::atomic<uint32_t> s_completedAttempts{0};
 TaskHandle_t s_captureTaskHandle = nullptr;
@@ -57,28 +60,27 @@ struct PendingPreview {
     uint32_t id = 0;
     const uint8_t* data = nullptr;
     size_t len = 0;
+    // The photo's stamp, carried so the preview's thumb gets byte-identical
+    // EXIF fields (same instant, same offset) rather than re-reading the clock.
+    uint32_t takenAt = 0;
+    int16_t utcOffset = 0;
     bool valid = false;
 };
 PendingPreview s_pendingPreview;
 
-// Reserve -> capture -> store -> commit. Returns true and sets `outId` only
-// when the JPEG is durably on the card. Runs on the Core-1 photo_capture task.
+// Reserve -> capture -> stamp -> store -> commit. Returns true and sets `outId`
+// only when the JPEG is durably on the card; `outTakenAt` is its capture
+// instant, or 0 when it went to the card undated. Runs on the Core-1
+// photo_capture task.
 // The SD mutex is taken only around actual SD_MMC work (each storage:: helper
 // locks internally; the exists/reconcile block below locks here) — holding it
 // across camera::capture() or the NVS commit would stall Core-0 HTTP/logger
 // for the whole frame-grab duration for no reason.
-bool capturePhotoToStorage(uint32_t& outId) {
-#if defined(BOARD_WAVESHARE_POC)
-    pocHardware::DateTime capturedAt{};
-    char capturedAtIso[20] = {};
-    const bool rtcOk = pocHardware::readRtc(capturedAt) &&
-                       pocHardware::formatIso8601(capturedAt, capturedAtIso, sizeof(capturedAtIso));
-    if (rtcOk) {
-        LOG_INFO(TAG_CAM, "[RTC] capture time %s", capturedAtIso);
-    } else {
-        LOG_WARNING(TAG_CAM, "[RTC] unavailable or time invalid (VL set)");
-    }
-#endif
+bool capturePhotoToStorage(uint32_t& outId, uint32_t& outTakenAt) {
+    // No RTC read here any more: the libc system time, seeded at boot from the
+    // POC's PCF85063A and set by the app on every connection, is the only
+    // clock read at runtime — so capture never touches the I2C bus it shares
+    // with the camera's SCCB.
     if (!storage::ensureMounted()) {
         LOG_ERROR(TAG_STRG, "SD init failed");
         return false;
@@ -133,8 +135,34 @@ bool capturePhotoToStorage(uint32_t& outId) {
         LOG_ERROR(TAG_CAM, "Capture failed");
         return false;
     }
+    // Read the clock the moment the frame is in hand: this single value feeds
+    // the EXIF, the POST /capture result and the preview, so all three agree.
+    const wallClock::State clock = wallClock::now();
 
-    const bool success = storage::saveFile(filename.data(), result.data, result.length);
+    // The APP1 goes between SOI (or the APP0/JFIF that follows it) and the rest
+    // of the frame, by gather write: the frame buffer is neither modified nor
+    // copied, so the preview below still decodes the exact bytes the sensor
+    // produced. ~106 B of this task's 12 KB stack, 0 B PSRAM.
+    std::array<uint8_t, cfg::EXIF_APP1_MAX> app1{};
+    size_t app1Len = 0;
+    const size_t insertAt =
+        clock.known ? clockCodec::exifInsertOffset(result.data, result.length) : 0;
+    if (insertAt != 0) {
+        app1Len = clockCodec::buildExifApp1(clock.utc, clock.offset, app1.data(), app1.size());
+    }
+    // Dated ONLY if the stamp is actually in the file: taken_at, the header and
+    // the EXIF must always agree (openapi PhotoIndexEntry.taken_at).
+    const uint32_t takenAt = app1Len > 0 ? clock.utc : 0;
+
+    bool success = false;
+    if (app1Len > 0) {
+        const storage::Part parts[] = {{result.data, insertAt},
+                                       {app1.data(), app1Len},
+                                       {result.data + insertAt, result.length - insertAt}};
+        success = storage::saveFileParts(filename.data(), parts, sizeof(parts) / sizeof(parts[0]));
+    } else {
+        success = storage::saveFile(filename.data(), result.data, result.length);
+    }
     if (!success) {
         camera::release();
         LOG_ERROR(TAG_CAM, "Photo save failed");
@@ -162,10 +190,26 @@ bool capturePhotoToStorage(uint32_t& outId) {
     s_pendingPreview.id = id;
     s_pendingPreview.data = result.data;
     s_pendingPreview.len = result.length;
+    s_pendingPreview.takenAt = takenAt;
+    s_pendingPreview.utcOffset = clock.offset;
     s_pendingPreview.valid = true;
 
     outId = id;
-    LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes)", filename.data(), result.length);
+    outTakenAt = takenAt;
+    if (takenAt != 0) {
+        LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes, taken_at %lu)", filename.data(),
+                 result.length + app1Len, static_cast<unsigned long>(takenAt));
+        char local[clockCodec::EXIF_DATETIME_LEN] = {};
+        char offset[clockCodec::EXIF_OFFSET_LEN] = {};
+        const auto localEpoch =
+            static_cast<uint32_t>(static_cast<int64_t>(takenAt) + clock.offset * 60);
+        if (clockCodec::formatExifDateTime(localEpoch, local, sizeof(local)) &&
+            clockCodec::formatExifOffset(clock.offset, offset, sizeof(offset))) {
+            LOG_INFO(TAG_CAM, "[EXIF] DateTimeOriginal %s %s", local, offset);
+        }
+    } else {
+        LOG_INFO(TAG_CAM, "[SAVED] %s (%zu bytes, undated)", filename.data(), result.length);
+    }
     return true;
 }
 
@@ -180,12 +224,14 @@ bool capturePhotoToStorage(uint32_t& outId) {
 // the use — a cross-core use-after-free on the GATT server.
 void runCaptureAttempt() {
     uint32_t id = 0;
-    const bool ok = capturePhotoToStorage(id);
+    uint32_t takenAt = 0;
+    const bool ok = capturePhotoToStorage(id, takenAt);
     // Published for the `POST /capture` waiter (handleHttpCaptureRequest) BEFORE
     // photoCaptureTask gives the done semaphore, so the waiter that the give
     // releases is guaranteed to read THIS attempt's result. Written on Core 1,
     // read on Core 0 — hence volatile.
     s_lastCaptureId.store(ok ? id : 0);
+    s_lastCaptureTakenAt.store(ok ? takenAt : 0);
     s_lastCaptureOk.store(ok);
     // After the result fields, so a reader that sees the bump sees the result.
     s_completedAttempts.fetch_add(1);
@@ -226,6 +272,8 @@ void producePendingPreview() {
     s_pendingPreview.data = nullptr;
     s_pendingPreview.len = 0;
     s_pendingPreview.id = 0;
+    s_pendingPreview.takenAt = 0;
+    s_pendingPreview.utcOffset = 0;
     camera::release();
 }
 
@@ -360,11 +408,14 @@ bool lastOk() { return s_lastCaptureOk.load(); }
 
 uint32_t lastId() { return s_lastCaptureId.load(); }
 
+uint32_t lastTakenAt() { return s_lastCaptureTakenAt.load(); }
+
 uint32_t completedAttempts() { return s_completedAttempts.load(); }
 
 void resetLastResult() {
     s_lastCaptureOk.store(false);
     s_lastCaptureId.store(0);
+    s_lastCaptureTakenAt.store(0);
 }
 
 void processPending() {

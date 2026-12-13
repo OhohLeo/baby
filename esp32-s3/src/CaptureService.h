@@ -42,6 +42,10 @@ bool isQueued();
 // from inside the worker.
 bool lastOk();
 uint32_t lastId();
+// Capture instant of that attempt, UTC epoch seconds — the SAME value written
+// into the JPEG's EXIF — or 0 when the photo is undated (clock unknown at
+// capture). Never set without the EXIF, so it always agrees with the file.
+uint32_t lastTakenAt();
 void resetLastResult();
 
 // Number of capture attempts that have RUN TO COMPLETION since boot.

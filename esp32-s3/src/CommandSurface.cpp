@@ -442,7 +442,7 @@ static httpServer::CaptureOutcome handleHttpCaptureStart() {
 // button press landing between this attempt finishing and loop() polling would
 // otherwise keep the latch set through a SECOND capture, and lastId() would then
 // hand the HTTP client the button's photo id.
-static bool probeHttpCaptureResult(bool& ok, uint32_t& id) {
+static bool probeHttpCaptureResult(bool& ok, uint32_t& id, uint32_t& takenAt) {
     const uint32_t completed = capture::completedAttempts();
     const uint32_t baseline = s_httpCaptureBaseline.load();
     if (completed == baseline) {
@@ -453,10 +453,12 @@ static bool probeHttpCaptureResult(bool& ok, uint32_t& id) {
         // unrecoverable. Report failure rather than another photo's id.
         ok = false;
         id = 0;
+        takenAt = 0;
         return true;
     }
     ok = capture::lastOk();
     id = capture::lastId();
+    takenAt = capture::lastTakenAt();
     return true;
 }
 
