@@ -5,6 +5,14 @@ import {
   type CameraSettingsReport,
   parseCameraSettingsObject,
 } from '@/utils/camera-settings';
+import {
+  CLOCK_OFFSET_MAX,
+  CLOCK_OFFSET_MIN,
+  CLOCK_OFFSET_STEP,
+  CLOCK_UTC_MAX,
+  CLOCK_UTC_MIN,
+  type ClockState,
+} from '@/utils/clock';
 import { z } from 'zod';
 import { fetchWithTimeout, withHttpRetries, type HttpRequestOptions } from '@/services/http-retry';
 
@@ -48,17 +56,28 @@ const UploadResultSchema = z.object({
   size: z.number(),
 });
 
-const CaptureSuccessSchema = z.object({ id: z.number() });
+const ClockUtcSchema = z.number().int().min(CLOCK_UTC_MIN).max(CLOCK_UTC_MAX);
+
+// `PhotoIndexEntry.taken_at` / `CaptureResult.taken_at`: the capture instant,
+// UTC seconds, ABSENT when the device did not know the time. `.catch` sits
+// OUTSIDE `.optional()` on purpose: an absent key reads as `undefined`, and an
+// out-of-contract value (negative, fractional, a string, out of range) is
+// discarded the same way instead of failing the whole object — one bad entry
+// must not throw away every other entry on its page. Checked against zod 4.4.
+const TakenAtSchema = ClockUtcSchema.optional().catch(undefined);
+
+const CaptureSuccessSchema = z.object({ id: z.number(), taken_at: TakenAtSchema });
 
 // Runtime gate on `GET /photos`. One entry per photo the device holds; `bytes`
 // is the FULL photo's size, which is the only size the contract reports.
 //
-// No timestamp, and there cannot be one: the device has no wall clock (the
-// contract's only temporal quantity is `LogStreamEvent.time`, device uptime).
-// Dating a photo is the phone's job — see `photo-index-store`.
+// `taken_at` is the device's capture instant when its clock was set. When it
+// is absent the photo is undated, and dating it falls back to the phone — see
+// `firstSeenTs` in `photo-index-store`.
 const PhotoIndexEntrySchema = z.object({
   id: z.number().int().min(0),
   bytes: z.number().int().min(0),
+  taken_at: TakenAtSchema,
 });
 
 const PhotoReleaseResultSchema = z.object({
@@ -80,6 +99,31 @@ const HttpErrorSchema = z.object({ error: z.string() });
 
 /** `POST /sleep` 200 body — parity for the BLE `GOING_TO_SLEEP` Status token. */
 const SleepResultSchema = z.object({ status: z.literal('sleeping') });
+
+/**
+ * `GET` / `POST /clock` 200 body — parity for the BLE `CLOCK:<csv>` token.
+ * `utc` / `utc_offset` are present if and only if `set` is true; a `set: true`
+ * missing either is out of contract and fails, a `set: false` is read as
+ * unset whatever else it carries (the numbers are dropped, never trusted).
+ */
+const ClockStateSchema = z
+  .object({
+    set: z.boolean(),
+    utc: ClockUtcSchema.optional(),
+    utc_offset: z
+      .number()
+      .int()
+      .min(CLOCK_OFFSET_MIN)
+      .max(CLOCK_OFFSET_MAX)
+      .multipleOf(CLOCK_OFFSET_STEP)
+      .optional(),
+  })
+  .refine((o) => !o.set || (o.utc !== undefined && o.utc_offset !== undefined))
+  .transform((o): ClockState =>
+    o.set && o.utc !== undefined && o.utc_offset !== undefined
+      ? { set: true, utc: o.utc, utc_offset: o.utc_offset || 0 }
+      : { set: false },
+  );
 
 /**
  * Outcome of `POST /bluetooth` (exclusive-energy-modes). Like `postCapture`,
@@ -104,10 +148,11 @@ export type TransportSwitchOutcome =
 /**
  * Outcome of `POST /capture` over the Wi-Fi HTTP path. `'captured'` carries
  * the id straight from the response — there is no `PHOTO:<id>` BLE token on
- * this path, since BLE is fully torn down while Wi-Fi is up.
+ * this path, since BLE is fully torn down while Wi-Fi is up — and `takenAt`,
+ * the device's capture instant in UTC seconds, when its clock was set.
  */
 export type CaptureOutcome =
-  { kind: 'captured'; id: number } | { kind: 'in_progress' } | { kind: 'failed' };
+  { kind: 'captured'; id: number; takenAt?: number } | { kind: 'in_progress' } | { kind: 'failed' };
 
 // Bracket access avoids Expo babel rewriting `process.env.EXPO_*` into
 // `expo/virtual/env` (which Jest cannot parse).
@@ -184,8 +229,8 @@ export async function postCapture(
       throw new Error(`Unexpected /capture response: ${response.status}`);
     }
     const data = await response.json();
-    const { id } = CaptureSuccessSchema.parse(data);
-    return { kind: 'captured', id };
+    const { id, taken_at: takenAt } = CaptureSuccessSchema.parse(data);
+    return takenAt === undefined ? { kind: 'captured', id } : { kind: 'captured', id, takenAt };
   }, options);
 }
 
@@ -324,6 +369,61 @@ export async function postSleep(
     }
     const data = await response.json().catch(() => null);
     return SleepResultSchema.safeParse(data).success;
+  }, options);
+}
+
+/** Read a `ClockState` body, or `null` when it is not the contract's shape. */
+async function readClockState(response: Response): Promise<ClockState | null> {
+  const parsed = ClockStateSchema.safeParse(await response.json().catch(() => null));
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * `POST /clock?utc=<utc>&utc_offset=<utc_offset>` — HTTP parity for the BLE
+ * `SET_CLOCK:` opcode: hand the device the phone's clock. Values come from
+ * `currentClockPayload()` (`@/utils/clock`).
+ *
+ * DELIBERATELY BODILESS, like `postBluetooth()`: both values travel in the
+ * query, so there is no `Content-Type` and the browser sends it CORS-simple,
+ * with no `OPTIONS` preflight. Do not add headers here. `URLSearchParams`
+ * writes a negative offset as `-300` and never writes a `+`.
+ *
+ * Returns the `ClockState` now in force on 200, and `null` for everything the
+ * caller cannot act on: a 400 (the device refused the values and kept its
+ * clock), a 404 (firmware predating the route), any other status, or a body
+ * that fails validation. Setting the clock is background work, retried at the
+ * next connection rather than surfaced. Only transport errors throw, so
+ * `withHttpRetries` can retry them if the caller gave it a budget.
+ */
+export async function postClock(
+  baseUrl: string,
+  utc: number,
+  utcOffset: number,
+  options?: HttpRequestOptions,
+): Promise<ClockState | null> {
+  const query = new URLSearchParams({ utc: String(utc), utc_offset: String(utcOffset) });
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(
+      `${baseUrl}/clock?${query.toString()}`,
+      { method: 'POST' },
+      timeoutMs,
+    );
+    return response.ok ? readClockState(response) : null;
+  }, options);
+}
+
+/**
+ * `GET /clock` — HTTP parity for the BLE `GET_CLOCK` opcode. Same `null`
+ * mapping as {@link postClock}. The app reads the clock from the set's echo,
+ * so nothing calls this yet; it exists for parity and tests.
+ */
+export async function fetchClock(
+  baseUrl: string = API_BASE,
+  options?: HttpRequestOptions,
+): Promise<ClockState | null> {
+  return withHttpRetries(async (timeoutMs) => {
+    const response = await fetchWithTimeout(`${baseUrl}/clock`, undefined, timeoutMs);
+    return response.ok ? readClockState(response) : null;
   }, options);
 }
 

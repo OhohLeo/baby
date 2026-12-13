@@ -1,5 +1,12 @@
 import { fetchWithTimeout, HttpTimeoutError, withHttpRetries } from '@/services/http-retry';
-import { fetchPhotoIndex, fetchStatus, postBluetooth, postCapture } from '@/services/http';
+import {
+  fetchClock,
+  fetchPhotoIndex,
+  fetchStatus,
+  postBluetooth,
+  postCapture,
+  postClock,
+} from '@/services/http';
 
 describe('withHttpRetries', () => {
   beforeEach(() => {
@@ -244,6 +251,51 @@ describe('postCapture', () => {
     ).resolves.toEqual({ kind: 'captured', id: 42 });
   });
 
+  it('carries taken_at as takenAt when the device clock was set', async () => {
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 42, taken_at: 1765622220 }),
+    })) as unknown as typeof fetch;
+
+    const outcome = await postCapture('http://device', { timeoutMs: 1000, retryDelaysMs: [] });
+    expect(outcome).toStrictEqual({ kind: 'captured', id: 42, takenAt: 1765622220 });
+  });
+
+  it.each([
+    ['absent', {}],
+    ['negative', { taken_at: -1 }],
+    ['zero', { taken_at: 0 }],
+    ['a second before 2024', { taken_at: 1704067199 }],
+    ['a second after 2037', { taken_at: 2145916800 }],
+    ['fractional', { taken_at: 1765622220.5 }],
+    ['a string', { taken_at: '1765622220' }],
+    ['null', { taken_at: null }],
+  ])('still reports the capture, undated, when taken_at is %s', async (_label, extra) => {
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 42, ...extra }),
+    })) as unknown as typeof fetch;
+
+    const outcome = await postCapture('http://device', { timeoutMs: 1000, retryDelaysMs: [] });
+    // toStrictEqual: no `takenAt` key at all, not one holding `undefined`.
+    expect(outcome).toStrictEqual({ kind: 'captured', id: 42 });
+  });
+
+  it('accepts taken_at at both range bounds', async () => {
+    for (const takenAt of [1704067200, 2145916799]) {
+      globalThis.fetch = jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 1, taken_at: takenAt }),
+      })) as unknown as typeof fetch;
+      await expect(
+        postCapture('http://device', { timeoutMs: 1000, retryDelaysMs: [] }),
+      ).resolves.toEqual({ kind: 'captured', id: 1, takenAt });
+    }
+  });
+
   it('returns in_progress on 409 without retrying — a capture is already running', async () => {
     const fetchMock = jest.fn(async () => ({
       ok: false,
@@ -437,6 +489,57 @@ describe('fetchPhotoIndex', () => {
     await expect(fetchPhotoIndex('http://device', {}, FAST)).rejects.toThrow();
   });
 
+  it('parses taken_at when present and leaves it absent when not', async () => {
+    respond({
+      latest: 447,
+      photos: [
+        { id: 447, bytes: 412300, taken_at: 1765622220 },
+        { id: 446, bytes: 398112 },
+      ],
+    });
+    const page = await fetchPhotoIndex('http://device', {}, FAST);
+    expect(page.photos[0]).toEqual({ id: 447, bytes: 412300, taken_at: 1765622220 });
+    expect(page.photos[1]).toEqual({ id: 446, bytes: 398112 });
+    expect(page.photos[1]).not.toHaveProperty('taken_at', expect.anything());
+  });
+
+  it('drops an out-of-contract taken_at without failing the page', async () => {
+    // One bad entry must not throw away every other entry on its page: the
+    // index is the archive's backbone.
+    respond({
+      latest: 9,
+      photos: [
+        { id: 9, bytes: 1, taken_at: 1765622220 },
+        { id: 8, bytes: 1, taken_at: -1765622220 },
+        { id: 7, bytes: 1, taken_at: 1704067199 },
+        { id: 6, bytes: 1, taken_at: 2145916800 },
+        { id: 5, bytes: 1, taken_at: 1765622220.25 },
+        { id: 4, bytes: 1, taken_at: '1765622220' },
+        { id: 3, bytes: 1, taken_at: null },
+        { id: 2, bytes: 1, taken_at: 1704067200 },
+        { id: 1, bytes: 1, taken_at: 2145916799 },
+      ],
+    });
+    const page = await fetchPhotoIndex('http://device', {}, FAST);
+    expect(page.photos.map((p) => p.id)).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1]);
+    expect(page.photos.map((p) => (p as { taken_at?: number }).taken_at)).toEqual([
+      1765622220,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      1704067200,
+      2145916799,
+    ]);
+  });
+
+  it('still rejects a page whose required fields are broken, taken_at or not', async () => {
+    respond({ latest: 2, photos: [{ id: 2, taken_at: 1765622220 }] });
+    await expect(fetchPhotoIndex('http://device', {}, FAST)).rejects.toThrow();
+  });
+
   it('rejects a non-integer id rather than rounding it', async () => {
     respond({ latest: 2, photos: [{ id: 1.5, bytes: 10 }] });
     await expect(fetchPhotoIndex('http://device', {}, FAST)).rejects.toThrow();
@@ -464,5 +567,166 @@ describe('fetchPhotoIndex paging cursors', () => {
         'http://device/photos?before=248&limit=200',
       );
     });
+  });
+});
+
+describe('postClock', () => {
+  const originalFetch = globalThis.fetch;
+  const ONE_SHOT = { timeoutMs: 1000, retryDelaysMs: [] };
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    jest.useRealTimers();
+  });
+
+  function stubClock(status: number, body: unknown): jest.Mock {
+    const fetchMock = jest.fn(async () => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    return fetchMock;
+  }
+
+  const SET = { set: true, utc: 1765625400, utc_offset: 60 };
+
+  it('POSTs both values as query parameters with NO body and NO headers', async () => {
+    const fetchMock = stubClock(200, SET);
+
+    await postClock('http://device', 1765625400, 60, ONE_SHOT);
+
+    expect(fetchMock.mock.calls[0][0]).toBe('http://device/clock?utc=1765625400&utc_offset=60');
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe('POST');
+    // A body or a Content-Type would make it a preflighted CORS request.
+    expect(init.body).toBeUndefined();
+    expect(init.headers).toBeUndefined();
+  });
+
+  it('writes a negative offset with its sign and never a "+"', async () => {
+    const fetchMock = stubClock(200, { set: true, utc: 1765625400, utc_offset: -300 });
+    await postClock('http://device', 1765625400, -300, ONE_SHOT);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://device/clock?utc=1765625400&utc_offset=-300');
+
+    stubClock(200, SET);
+    await postClock('http://device', 1765625400, 330, ONE_SHOT);
+    const url = (globalThis.fetch as unknown as jest.Mock).mock.calls[0][0] as string;
+    expect(url).toBe('http://device/clock?utc=1765625400&utc_offset=330');
+    expect(url).not.toContain('+');
+  });
+
+  it('returns the state now in force on 200', async () => {
+    stubClock(200, SET);
+    await expect(postClock('http://device', 1765625400, 60, ONE_SHOT)).resolves.toEqual(SET);
+  });
+
+  it('reads a 200 set:false as unset, dropping any numbers it carries', async () => {
+    stubClock(200, { set: false, utc: 1765625400 });
+    await expect(postClock('http://device', 1765625400, 60, ONE_SHOT)).resolves.toStrictEqual({
+      set: false,
+    });
+  });
+
+  it.each([
+    ['400 (values refused)', 400, { error: 'INVALID_CLOCK' }],
+    ['404 (older firmware)', 404, { error: 'NOT_FOUND' }],
+    ['500 (out of contract)', 500, {}],
+    ['418 (out of contract)', 418, {}],
+  ])('returns null on %s without retrying', async (_label, status, body) => {
+    const fetchMock = stubClock(status, body);
+    await expect(
+      postClock('http://device', 1765625400, 60, { timeoutMs: 1000, retryDelaysMs: [10, 10] }),
+    ).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['set:true without utc', { set: true, utc_offset: 60 }],
+    ['set:true without utc_offset', { set: true, utc: 1765625400 }],
+    ['utc out of range', { set: true, utc: 1704067199, utc_offset: 60 }],
+    ['utc_offset not a multiple of 15', { set: true, utc: 1765625400, utc_offset: 61 }],
+    ['utc_offset out of range', { set: true, utc: 1765625400, utc_offset: 855 }],
+    ['set as a string', { set: '1', utc: 1765625400, utc_offset: 60 }],
+    ['no set at all', { utc: 1765625400, utc_offset: 60 }],
+    ['a non-object body', 'ok'],
+    ['null', null],
+  ])('returns null for a 200 body with %s', async (_label, body) => {
+    stubClock(200, body);
+    await expect(postClock('http://device', 1765625400, 60, ONE_SHOT)).resolves.toBeNull();
+  });
+
+  it('returns null for a 200 whose body is not JSON', async () => {
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected token');
+      },
+    })) as unknown as typeof fetch;
+    await expect(postClock('http://device', 1765625400, 60, ONE_SHOT)).resolves.toBeNull();
+  });
+
+  it('makes exactly one attempt and rejects on a network error with no retry budget', async () => {
+    const fetchMock = jest.fn(async () => {
+      throw new TypeError('Network request failed');
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    await expect(postClock('http://device', 1765625400, 60, ONE_SHOT)).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with a timeout error once its single budget runs out', async () => {
+    jest.useFakeTimers();
+    globalThis.fetch = jest.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+          );
+        }),
+    ) as unknown as typeof fetch;
+
+    const p = postClock('http://device', 1765625400, 60, {
+      timeoutsMs: [3000],
+      retryDelaysMs: [],
+    });
+    const rejection = expect(p).rejects.toBeInstanceOf(HttpTimeoutError);
+    await jest.advanceTimersByTimeAsync(3000);
+    await rejection;
+  });
+});
+
+describe('fetchClock', () => {
+  const originalFetch = globalThis.fetch;
+  const ONE_SHOT = { timeoutMs: 1000, retryDelaysMs: [] };
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('GETs <base>/clock and parses either state', async () => {
+    const fetchMock = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ set: false }),
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(fetchClock('http://device', ONE_SHOT)).resolves.toEqual({ set: false });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('http://device/clock');
+    // Default method (GET), no body.
+    expect(init.method).toBeUndefined();
+    expect(init.body).toBeUndefined();
+  });
+
+  it('returns null on a 404 from older firmware', async () => {
+    globalThis.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    })) as unknown as typeof fetch;
+    await expect(fetchClock('http://device', ONE_SHOT)).resolves.toBeNull();
   });
 });
