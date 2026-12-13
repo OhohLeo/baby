@@ -7,20 +7,19 @@ namespace rgbLed {
 
 // Lifecycle visual the LED is currently painting. `Off` also covers the
 // deep-sleep window: all channels at duty 0, `tick()` is a no-op. The blocking
-// visuals (`BootFlash`, `SelfTestFail`, `SleepFade`) run inside `set()` /
+// visuals (`SelfTestFail`, `SleepFade`) run inside `set()` /
 // `fadeToSleep()` and use `delay()`; the non-blocking visuals
 // (`BleAdvertising`, `WifiProvisioning`, `CommandFlash`) are pumped by
 // `tick()` and use `millis()`. See esp32_spec.md §4.4 for the
 // blocking/non-blocking split.
 enum class State : uint8_t {
     Off,               // all channels off (deep sleep, idle before advertising)
-    BootFlash,         // blocking white power-on flash (setup only)
     SelfTestFail,      // blocking red blink (setup only, then halt)
     BleAdvertising,    // non-blocking blue blink, pumped by loop()
     BleConnected,      // solid blue
     WifiProvisioning,  // non-blocking green blink (scan / connect in progress)
     WifiConnected,     // solid green (STA / hotspot up)
-    CommandFlash,      // ~100 ms white flash, non-blocking, auto-reverts
+    CommandFlash,      // ~100 ms yellow flash, non-blocking, auto-reverts
     SleepFade,         // blocking magenta fade-out (pre-sleep path)
 };
 
@@ -45,8 +44,8 @@ void setRGB(uint8_t r, uint8_t g, uint8_t b);
 // auto-revert. Returns immediately if the LED is not initialized/enabled.
 void tick();
 
-// Generic state transition. For the blocking visuals (`BootFlash`,
-// `SelfTestFail`) this runs the blocking sequence inline and returns when it
+// Generic state transition. For the blocking visual (`SelfTestFail`)
+// this runs the blocking sequence inline and returns when it
 // finishes. For the steady states (`Off`, `BleConnected`, `WifiConnected`,
 // `BleAdvertising`, `WifiProvisioning`) it latches the state and writes the
 // steady / blink-start duty. `CommandFlash` and `SleepFade` are exposed via
@@ -54,7 +53,7 @@ void tick();
 // run the blocking fade for `SleepFade`. No-op when the LED is disabled.
 void set(State next);
 
-// Convenience: single ~100 ms white flash on a Command write. Latches the
+// Convenience: single ~100 ms yellow flash on a Command write. Latches the
 // pre-flash state so `tick()` can auto-revert when the flash ends. Covers
 // PING while BLE-connected / advertising / Wi-Fi-connected / provisioning.
 // No-op when the LED is disabled.
@@ -84,6 +83,11 @@ void onWifiIdle(bool bleCentralConnected);
 // "rgb: magenta fade-out" log line once at the start. Internally ~255 ms
 // total (51 steps × 5 ms). No-op when the LED is disabled.
 void fadeToSleep();
+
+// Final real-hardware shutdown: turn off, detach PWM and hold the three pads
+// at the off level through deep sleep. Disables subsequent LED writes until
+// the next boot, where init() releases the holds before restoring PWM.
+void prepareForSleep();
 
 // Test seam: returns the current `State`. Used by the Unity blinker test.
 State stateForTest();

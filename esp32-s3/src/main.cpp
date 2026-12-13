@@ -53,16 +53,9 @@ void setup() {
     }
 #endif
 
-    // RGB status LED: init + brief blocking white boot flash BEFORE
-    // initLogger() (esp32_spec.md §4.5.1) so the LED satisfies the AC "no
-    // other init output required from the LED". The "rgb: boot flash" /
-    // "rgb: init ok" log lines emitted inside RgbLed run before Serial is
-    // open, so logger::log() early-returns (Logger.cpp:78) and they are
-    // silently dropped on real hardware; the later "rgb: self-test verdict"
-    // line is logged after initLogger() and is captured. Behavior of the
-    // LED (the actual white flash) is unaffected.
+    // Start dark, including after a deep-sleep wake. The self-test verdict
+    // and radio lifecycle below select the first visible status colour.
     rgbLed::init();
-    rgbLed::set(rgbLed::State::BootFlash);  // blocking 150 ms white flash
 
     initLogger();
 #if defined(BOARD_WAVESHARE_POC)

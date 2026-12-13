@@ -1,6 +1,7 @@
 #include "RgbLed.h"
 
 #include <Arduino.h>  // for millis()/delay() default time source + LEDC API
+#include <driver/gpio.h>
 
 #include "Config.h"
 #include "Logger.h"
@@ -24,16 +25,17 @@ constexpr bool kCommonAnode = false;
 constexpr uint16_t kDutyMax = cfg::RGB_DUTY_MAX;
 
 // Non-blocking cadence constants (esp32_spec.md §4.4 / §6).
-constexpr uint32_t kCmdFlashMs = 100;       // single white command flash
+constexpr uint32_t kCmdFlashMs = 100;       // single yellow command flash
 constexpr uint32_t kAdvBlinkOnMs = 400;     // advertising blue blink on
 constexpr uint32_t kAdvBlinkOffMs = 400;    // ... and off (50% duty cycle)
 constexpr uint32_t kWifiBlinkOnMs = 400;    // Wi-Fi provisioning green blink on
 constexpr uint32_t kWifiBlinkOffMs = 400;   // ... and off (50% duty cycle)
-constexpr uint32_t kBootFlashMs = 150;      // blocking boot white flash
 constexpr uint32_t kSelfTestBlinkMs = 200;  // blocking self-test red blink
 constexpr int kSelfTestBlinks = 3;          // ... blinked this many times
 constexpr uint32_t kFadeStepMs = 5;         // magenta fade step period
 constexpr int kFadeStep = 5;                // 255 / 5 = 51 steps → ~255 ms total
+constexpr uint8_t kPins[] = {cfg::RgbPins::RGB_R, cfg::RgbPins::RGB_G, cfg::RgbPins::RGB_B};
+constexpr uint8_t kOffLevel = kCommonAnode ? HIGH : LOW;
 
 // ---------------------------------------------------------------------------
 // Module state (~12 B RAM; esp32_spec.md §4.7)
@@ -124,6 +126,15 @@ void resetDefaultsForTest() {
 void init() {
     if (s_inited) return;  // one-shot; don't retry per loop()
 
+    // Restore a known off level before releasing the pads retained across
+    // deep sleep. PWM is attached only after its off duty is configured.
+    for (uint8_t pin : kPins) {
+        digitalWrite(pin, kOffLevel);
+        pinMode(pin, OUTPUT);
+        (void)gpio_hold_dis(static_cast<gpio_num_t>(pin));
+    }
+    gpio_deep_sleep_hold_dis();
+
     bool forceFail = s_forceInitFail;
 #if defined(RGB_LED_FORCE_INIT_FAIL)
     forceFail = true;
@@ -139,6 +150,7 @@ void init() {
         // v2 ledcSetup returns the actual freq; 0 means config failed.
         const uint32_t actual = ledcSetup(ch, cfg::RGB_PWM_FREQ_HZ, cfg::RGB_PWM_RES_BITS);
         if (actual == 0) return false;
+        ledcWrite(ch, dutyFor(0));
         ledcAttachPin(pin, ch);
         return true;
     };
@@ -172,15 +184,6 @@ void set(State next) {
     if (!s_enabled) return;
 
     switch (next) {
-        case State::BootFlash: {
-            s_state = next;
-            s_stateMs = now();
-            setRGB(255, 255, 255);
-            LOG_INFO(TAG_RGB, "rgb: boot flash");
-            delay(kBootFlashMs);
-            setRGB(0, 0, 0);
-            break;
-        }
         case State::SelfTestFail: {
             s_state = next;
             s_stateMs = now();
@@ -214,7 +217,7 @@ void set(State next) {
             s_preFlashState = State::BleConnected;
             s_state = next;
             s_stateMs = now();
-            setRGB(255, 255, 255);
+            setRGB(255, 255, 0);
             break;
         case State::SleepFade:
             // SleepFade is exposed via fadeToSleep() (blocking). Direct
@@ -234,7 +237,7 @@ void flashCommand() {
     }
     s_state = State::CommandFlash;
     s_stateMs = now();
-    setRGB(255, 255, 255);
+    setRGB(255, 255, 0);
     LOG_INFO(TAG_RGB, "rgb: command flash");
 }
 
@@ -316,6 +319,22 @@ void fadeToSleep() {
     setRGB(0, 0, 0);
 }
 
+void prepareForSleep() {
+    set(State::Off);
+    s_enabled = false;  // late lifecycle callbacks must not relight the LED
+    for (uint8_t pin : kPins) {
+        // LEDC stops in deep sleep. Hold a static GPIO level instead of
+        // retaining a PWM signal whose peripheral clock will disappear.
+        ledcDetachPin(pin);
+        digitalWrite(pin, kOffLevel);
+        pinMode(pin, OUTPUT);
+        if (gpio_hold_en(static_cast<gpio_num_t>(pin)) != ESP_OK) {
+            LOG_WARNING(TAG_RGB, "rgb: could not hold pin %u off during sleep", pin);
+        }
+    }
+    gpio_deep_sleep_hold_en();
+}
+
 // ---------------------------------------------------------------------------
 // Non-blocking animation pump
 // ---------------------------------------------------------------------------
@@ -365,7 +384,7 @@ void tick() {
             }
             break;
         default:
-            // Off / BleConnected / WifiConnected / BootFlash / SelfTestFail /
+            // Off / BleConnected / WifiConnected / SelfTestFail /
             // SleepFade are not animated by tick() (esp32_spec.md §4.4).
             break;
     }

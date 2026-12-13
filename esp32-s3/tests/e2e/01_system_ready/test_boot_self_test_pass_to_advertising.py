@@ -3,22 +3,14 @@ E2E witness — RGB LED self-test pass → advertising-blink visual on boot.
 
 User story: on `setup()` the camera self-test passes (`camera::init()` OK,
 or the WOKWI_SIMULATION default path) and the RGB status LED transitions
-from the boot white flash into the non-blocking blue advertising blink.
+from dark into the non-blocking blue advertising blink.
 
 esp32_spec.md §6 (`01_system_ready/test_self_test_pass_to_advertising.py`).
 
-Note on dropped log lines (see negotiation.log line 9 / the commit-3 issue
-note for this feature): `rgbLed::init()` + `set(BootFlash)` run BEFORE
-`initLogger()` / `Serial.begin()`, so the `"rgb: init ok (ch r=.. g=.. b=..)"`
-and `"rgb: boot flash"` log lines are emitted while the logger is not yet
-open. `logger::log()` early-returns (Logger.cpp:78) on real hardware and
-under Wokwi, so those two lines are intentionally DROPPED from the serial
-log. The physical white boot flash still happens on the LED itself; it is
-just not observable in serial output. This test therefore asserts on the
-later `rgb: self-test verdict (ok=1)` line (logged after `initLogger()`)
-and on the `rgb: BLE advertising blink` line emitted by the first
-`rgbLed::tick()` call — not on `rgb: boot flash`. See esp32_spec.md §4.5.1
-and the resolved issue in negotiation.log for the rationale.
+`rgbLed::init()` runs before `initLogger()` / `Serial.begin()` and keeps the
+LED dark. Its init log is dropped while the logger is not yet open. This
+test asserts on the later `rgb: self-test verdict (ok=1)` line and the
+`rgb: BLE advertising blink` line emitted by the first `rgbLed::tick()`.
 
 The Wokwi sim continues past these boot-phase lines into its diverged
 `while(true)` first iteration, which calls `simulateDeepSleep()` and emits

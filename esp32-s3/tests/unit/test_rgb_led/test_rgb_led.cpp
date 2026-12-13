@@ -117,10 +117,10 @@ void test_command_flash_reverts_to_connected() {
     rgbLed::flashCommand();
     TEST_ASSERT_EQUAL(static_cast<int>(State::CommandFlash),
                       static_cast<int>(rgbLed::stateForTest()));
-    // White flash: all three channels at max.
+    // Yellow flash: red and green at max, blue off.
     TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyR());
     TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyG());
-    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyB());
+    TEST_ASSERT_EQUAL(0, readDutyB());
 
     // Before kCmdFlashMs: still flashing.
     fakeNow = 50;
@@ -161,7 +161,7 @@ void test_command_flash_reverts_to_advertising() {
                       static_cast<int>(rgbLed::stateForTest()));
     TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyR());
     TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyG());
-    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyB());
+    TEST_ASSERT_EQUAL(0, readDutyB());
 
     // After kCmdFlashMs: auto-revert to BleAdvertising (latched).
     fakeNow = 500;  // 400 + 100
@@ -242,6 +242,9 @@ void test_command_flash_reverts_to_wifi_connected() {
     rgbLed::flashCommand();
     TEST_ASSERT_EQUAL(static_cast<int>(State::CommandFlash),
                       static_cast<int>(rgbLed::stateForTest()));
+    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyR());
+    TEST_ASSERT_EQUAL(cfg::RGB_DUTY_MAX, readDutyG());
+    TEST_ASSERT_EQUAL(0, readDutyB());
 
     fakeNow = 100;
     rgbLed::tick();

@@ -91,7 +91,7 @@ void assertPhotoTransferPower() {
 }
 
 void handleBleCommand(const String& command) {
-    rgbLed::flashCommand();  // ~100 ms white flash on any Command write
+    rgbLed::flashCommand();  // ~100 ms yellow flash on any Command write
                              // (esp32_spec.md §4.5.6 / §6). PING never reaches here
                              // — it short-circuits inside BleConnectivity::onWrite,
                              // where it emits its own flashCommand(). One flash per

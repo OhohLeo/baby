@@ -375,7 +375,7 @@ static void shutdownRadiosAndDeepSleep() {
     // idempotent, so a device already switched to Wi-Fi (BLE torn down) no
     // longer double-deinits.
     bleConnectivity::teardown();
-    rgbLed::setRGB(0, 0, 0);  // all channels dark entering sleep (esp32_spec.md §4.5.9)
+    rgbLed::prepareForSleep();
     LOG_INFO(TAG_BLE, "Radios shutdown complete");
     enterDeepSleep();  // arms EXT1, logs "Entering deep sleep", Serial.flush(),
                        // esp_deep_sleep_start()

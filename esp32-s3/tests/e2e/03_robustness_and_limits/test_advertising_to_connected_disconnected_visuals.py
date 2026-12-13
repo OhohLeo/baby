@@ -82,7 +82,7 @@ async def test_advertising_to_connected_disconnected_visuals(
 
             # 2. Write PING to the Command characteristic and expect PONG back.
             #    This also fires rgbLed::flashCommand() once (the command-write
-            #    white flash), but the visual is not captured here — see module
+            #    yellow flash), but the visual is not captured here — see module
             #    docstring.
             await client.write_gatt_char(CHAR_COMMAND, PAYLOAD_PING)
             pong = await status_collector.wait_for_token((PAYLOAD_PONG,))
