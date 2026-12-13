@@ -25,6 +25,7 @@ from device_driver import WokwiDevice
 # one test. Importing the fixture functions into a real conftest is what binds
 # them. Safe without bleak installed: bleak_conftest guards its own import.
 from bleak_conftest import real_ble_device, status_collector  # noqa: F401
+from bleak_conftest import home_network_credentials  # noqa: F401
 
 # Same story for the USB Mass Storage witnesses: `usb_msc_conftest.py` is not a
 # conftest by name, so its fixture has to be imported here to be registered.
