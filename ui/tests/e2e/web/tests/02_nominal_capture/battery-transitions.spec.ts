@@ -3,9 +3,10 @@ import {
   CHARGING,
   batteryCommands,
   chargingLabel,
+  dischargingLabel,
   emitBattery,
+  foregroundApp,
   fullLabel,
-  refreshBattery,
   routeBattery,
   undeterminedLabel,
 } from '../helpers/battery-device';
@@ -16,7 +17,7 @@ import {
 } from '../helpers/provisioning-stub';
 
 for (const transport of ['Bluetooth', 'Wi-Fi'] as const) {
-  test(`Battery ${transport}: live estimates, manual refresh and capture remain usable`, async ({
+  test(`Battery ${transport}: live estimates, foreground reads and capture remain usable`, async ({
     page,
   }) => {
     await installProvisioningBluetoothStub(page, {
@@ -29,23 +30,21 @@ for (const transport of ['Bluetooth', 'Wi-Fi'] as const) {
     await expect(page.getByLabel(`${transport} Connected`).first()).toBeVisible();
     await expect(page.getByLabel(chargingLabel, { exact: true })).toBeVisible();
 
-    // Ambiguous charge evidence preserves valid voltage and percentage on
-    // either event transport, instead of inventing an unavailable reading.
+    // Ambiguous charge evidence preserves the valid percentage on either event
+    // transport, instead of inventing an unavailable reading.
     await emitBattery(page, 'BATTERY:3920,72,U');
     await expect(page.getByLabel(undeterminedLabel, { exact: true })).toBeVisible();
 
     await emitBattery(page, 'BATTERY:4200,100,F');
     await expect(page.getByLabel(fullLabel, { exact: true })).toBeVisible();
     await emitBattery(page, 'BATTERY:4000,80,N');
-    await expect(
-      page.getByLabel('Battery ≈ 80% · 4.00 V · Likely not charging', { exact: true }),
-    ).toBeVisible();
+    await expect(page.getByLabel(dischargingLabel, { exact: true })).toBeVisible();
 
+    // Returning to the foreground reads only the selected transport.
     const bleReads = (await batteryCommands(page)).length;
     const httpReads = http.reads();
-    await refreshBattery(page).click();
+    await foregroundApp(page);
     await expect(page.getByLabel(chargingLabel, { exact: true })).toBeVisible();
-    await expect(refreshBattery(page)).toBeEnabled();
     expect((await batteryCommands(page)).length - bleReads).toBe(transport === 'Bluetooth' ? 1 : 0);
     expect(http.reads() - httpReads).toBe(transport === 'Wi-Fi' ? 1 : 0);
 
@@ -53,9 +52,8 @@ for (const transport of ['Bluetooth', 'Wi-Fi'] as const) {
     // numeric-unknown form, as well as the live event paths exercised above.
     http.reply({ ...CHARGING, charge_state: 'unknown' });
     await page.evaluate(() => window.__batteryDevice.setReply('BATTERY:3920,72,U'));
-    await refreshBattery(page).click();
+    await foregroundApp(page);
     await expect(page.getByLabel(undeterminedLabel, { exact: true })).toBeVisible();
-    await expect(refreshBattery(page)).toBeEnabled();
 
     await page.getByLabel('Photos', { exact: true }).click();
     await page.getByLabel('Take a photo', { exact: true }).click();

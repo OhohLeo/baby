@@ -258,22 +258,13 @@ const en = {
     removeLabel: 'Remove notification',
   },
   battery: {
+    // Settings badge label: "Battery 72%, likely charging".
     title: 'Battery',
-    charging: 'Likely charging',
-    not_charging: 'Likely not charging',
-    full_estimated: 'Estimated full',
-    unknown: 'Charge state undetermined',
-    unavailable: 'Reading unavailable',
-    unsupported: 'Unsupported',
+    charging: 'likely charging',
+    not_charging: 'likely discharging',
+    full_estimated: 'estimated full',
+    unknown: 'charge state undetermined',
     lastReading: 'Last reading',
-    refresh: 'Refresh battery reading',
-    // Compact Settings badge: "Battery 72%, likely charging".
-    badge: {
-      charging: 'likely charging',
-      not_charging: 'likely discharging',
-      full_estimated: 'estimated full',
-      unknown: 'charge state undetermined',
-    },
   },
   sleep: {
     // NotificationCenter entry on GOING_TO_SLEEP — verbatim from feature.md §2.
@@ -554,16 +545,7 @@ export type TranslationDictionary = {
     not_charging: string;
     full_estimated: string;
     unknown: string;
-    unavailable: string;
-    unsupported: string;
     lastReading: string;
-    refresh: string;
-    badge: {
-      charging: string;
-      not_charging: string;
-      full_estimated: string;
-      unknown: string;
-    };
   };
   sleep: {
     notification: string;

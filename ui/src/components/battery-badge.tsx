@@ -35,7 +35,7 @@ export default function BatteryBadge({ device }: { device: Device }): React.Reac
     return null;
 
   const percent = `${snapshot.level_pct}${locale === 'fr' ? ' ' : ''}%`;
-  let label = `${t('battery.title')} ${percent}, ${t(`battery.badge.${snapshot.charge_state}`)}`;
+  let label = `${t('battery.title')} ${percent}, ${t(`battery.${snapshot.charge_state}`)}`;
   if (old) label = `${t('battery.lastReading')} · ${label}`;
   const arrow =
     snapshot.charge_state === 'charging'

@@ -10,14 +10,32 @@ export const CHARGING = {
   charge_state: 'charging',
 } as const;
 
-export const chargingLabel = 'Battery ≈ 72% · 3.92 V · Likely charging';
-export const undeterminedLabel = 'Battery ≈ 72% · 3.92 V · Charge state undetermined';
-export const fullLabel = 'Battery ≈ 100% · 4.20 V · Estimated full';
-export const unavailableLabel = 'Battery · Reading unavailable';
-export const unsupportedLabel = 'Battery · Unsupported';
-export const refreshBattery = (page: Page) =>
-  page.getByLabel('Refresh battery reading', { exact: true });
-export const batteryReading = (page: Page) => page.getByLabel(/^Battery/);
+// Accessible labels of the Settings battery badge (the only battery display).
+export const chargingLabel = 'Battery 72%, likely charging';
+export const dischargingLabel = 'Battery 80%, likely discharging';
+export const undeterminedLabel = 'Battery 72%, charge state undetermined';
+export const fullLabel = 'Battery 100%, estimated full';
+export const lastReading = (label: string) => `Last reading · ${label}`;
+export const batteryBadge = (page: Page) => page.getByLabel(/^(Last reading · )?Batter(y|ie) /);
+
+/** No numeric level means no badge at all: nothing invented, no placeholder. */
+export async function expectNoBatteryBadge(page: Page) {
+  await expect(batteryBadge(page)).toHaveCount(0);
+}
+
+/**
+ * With no manual refresh control, returning to the foreground is the app's
+ * on-demand read (AppState → `refreshBattery`). react-native-web derives
+ * AppState from `document.visibilityState`, so cycle it hidden → visible.
+ */
+export async function foregroundApp(page: Page) {
+  await page.evaluate(() => {
+    for (const state of ['hidden', 'visible']) {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
+}
 
 /** Add through the same HTTP input a user uses; no persisted app state injection. */
 export async function addWifiDevice(page: Page, address = 'http://prism:4010') {

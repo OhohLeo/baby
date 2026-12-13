@@ -179,18 +179,19 @@ None.
   wording: radios close, while charge observation/white indication may continue.
   Do not claim that every sleep request enters deep sleep or turns all hardware
   off. Preserve the existing notification kind and acknowledgement flow.
-- Compact badge (user request, post-agreement, UI-only): `battery-badge.tsx`
-  sits right-aligned on the DeviceCard name row in Settings. It shows an
-  optional direction arrow, a tenths battery glyph (`battery-10` … `battery`)
-  and the percent (`72 %` / `72%`). C → green (`success` token) `arrow-up`; N →
-  red (`error` token) `arrow-down`; F and numeric U → no arrow. No numeric level
-  (null U, X, no sample) renders nothing. An old reading stays visible at 50 %
-  opacity with the same `Dernière mesure` / `Last reading` prefix in its
-  accessible label, e.g. `Batterie 72 %, décharge probable` /
-  `Battery 72%, likely discharging`. The badge's "discharging" wording
-  is the user's own framing of N; the detailed row keeps its neutral
-  `Probablement hors charge`. Both share the stale clock via
-  `ui/src/hooks/use-battery-reading.ts`.
+- Superseded by user decision after the hardware trial: the detailed row
+  (`battery-status.tsx`: level · volts · state + refresh button) is removed.
+  `battery-badge.tsx`, right-aligned on the DeviceCard name row in Settings, is
+  the only battery display: optional arrow, tenths battery glyph, percent
+  (`72 %` / `72%`). C → green (`success` token) `arrow-up`; N → red (`error`)
+  `arrow-down`; F and numeric U → no arrow. No numeric level (null U, X,
+  legacy, invalid, no sample) renders nothing, so unsupported and unavailable
+  are no longer visually distinct. Old readings stay visible at 50 % opacity
+  with a `Dernière mesure` / `Last reading` label prefix, e.g.
+  `Batterie 72 %, décharge probable` / `Battery 72%, likely discharging`. Voltage
+  is no longer displayed. On-demand reads remain on connection and on return to
+  the foreground; there is no manual refresh control. The bullets above that
+  describe row text, voltage and the refresh action are historical.
 - Update accepted state locally within 500 ms after receipt; the four-second
   compatibility timeout is not a UI render delay. Hardware sample timing and
   network latency are separate from this app-side budget.
@@ -282,8 +283,9 @@ device fixture); Prism alone cannot model streaming transitions.
   label with indeterminate direction; the sample remains current.
 - Assertions: labels progress through probable charging, estimated full and probably not charging;
   no claim of USB attachment or certified completion; capture remains usable;
-  periodic snapshots refresh freshness without user action. A manual refresh
-  invokes only the selected transport's read and settles its loading state.
+  periodic snapshots refresh freshness without user action. A foreground return
+  invokes only the selected transport's read (no manual refresh control since
+  the badge-only decision); web journeys assert the badge labels.
 
 ### Compatibility, invalid input and stale readings
 

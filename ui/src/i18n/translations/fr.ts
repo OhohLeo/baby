@@ -208,22 +208,13 @@ const fr: TranslationDictionary = {
     removeLabel: 'Supprimer la notification',
   },
   battery: {
+    // Settings badge label: « Batterie 72 %, charge probable ».
     title: 'Batterie',
-    charging: 'Charge probable',
-    not_charging: 'Probablement hors charge',
-    full_estimated: 'Pleine estimée',
-    unknown: 'État de charge indéterminé',
-    unavailable: 'Mesure indisponible',
-    unsupported: 'Non prise en charge',
+    charging: 'charge probable',
+    not_charging: 'décharge probable',
+    full_estimated: 'pleine estimée',
+    unknown: 'état de charge indéterminé',
     lastReading: 'Dernière mesure',
-    refresh: 'Actualiser la batterie',
-    // Compact Settings badge: « Batterie 72 %, charge probable ».
-    badge: {
-      charging: 'charge probable',
-      not_charging: 'décharge probable',
-      full_estimated: 'pleine estimée',
-      unknown: 'état de charge indéterminé',
-    },
   },
   sleep: {
     notification: "L'ESP32 entre en veille ; la surveillance de charge peut continuer",
