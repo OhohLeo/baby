@@ -322,6 +322,396 @@ void testInsertOffset() {
     TEST_ASSERT_EQUAL_UINT32(0, static_cast<uint32_t>(clockCodec::exifInsertOffset(kJfifHead, 1)));
 }
 
+// --- Hostile input --------------------------------------------------------
+//
+// Everything findExifTakenAt() reads comes off the SD card, which a USB-MSC
+// host can write anything to, and everything parseSetClockArgs() reads comes
+// off the air. Each test below must either reject or return a plausible value
+// — never read out of bounds (the host harness runs these under ASan).
+
+namespace {
+
+// Byte offsets inside the 106-byte APP1, marker included (TIFF header at 10).
+constexpr size_t kAtMagic = 12;
+constexpr size_t kAtIfd0 = 14;
+constexpr size_t kAtIfd0Count = 18;
+constexpr size_t kAtPtrEntry = 20;
+constexpr size_t kAtExifCount = 36;
+constexpr size_t kAtVersionEntry = 38;
+constexpr size_t kAtDateEntry = 50;
+constexpr size_t kAtOffsetEntry = 62;
+constexpr size_t kAtExifNext = 74;
+constexpr size_t kAtDateText = 78;
+constexpr size_t kAtOffsetText = 98;
+
+void put16be(uint8_t* p, uint16_t v) {
+    p[0] = static_cast<uint8_t>(v >> 8U);
+    p[1] = static_cast<uint8_t>(v);
+}
+
+void put32be(uint8_t* p, uint32_t v) {
+    put16be(p, static_cast<uint16_t>(v >> 16U));
+    put16be(p + 2, static_cast<uint16_t>(v));
+}
+
+void swap16(uint8_t* p) {
+    const uint8_t t = p[0];
+    p[0] = p[1];
+    p[1] = t;
+}
+
+void swap32(uint8_t* p) {
+    uint8_t t = p[0];
+    p[0] = p[3];
+    p[3] = t;
+    t = p[1];
+    p[1] = p[2];
+    p[2] = t;
+}
+
+void swapEntry(uint8_t* e, bool inlineBytes) {
+    swap16(e);
+    swap16(e + 2);
+    swap32(e + 4);
+    if (!inlineBytes) swap32(e + 8);
+}
+
+// A freshly built APP1 for (kUtc, +60) — local 2025:12:13 12:30:00.
+struct App1 {
+    uint8_t b[clockCodec::EXIF_APP1_SIZE];
+    App1() { (void)clockCodec::buildExifApp1(kUtc, 60, b, sizeof(b)); }
+    // SOI + this segment + SOS, the smallest buffer the walker accepts.
+    size_t asJpeg(uint8_t* out) const {
+        out[0] = 0xFF;
+        out[1] = 0xD8;
+        memcpy(out + 2, b, sizeof(b));
+        out[2 + sizeof(b)] = 0xFF;
+        out[3 + sizeof(b)] = 0xDA;
+        return sizeof(b) + 4;
+    }
+    bool find(uint32_t& out) const {
+        uint8_t jpeg[clockCodec::EXIF_APP1_SIZE + 4];
+        const size_t n = asJpeg(jpeg);
+        return clockCodec::findExifTakenAt(jpeg, n, out);
+    }
+    void setDate(const char* s) { memcpy(b + kAtDateText, s, 19); }
+    void setOffset(const char* s) { memcpy(b + kAtOffsetText, s, 6); }
+};
+
+void assertAbsent(const App1& a, const char* why) {
+    uint32_t back = 1234;
+    TEST_ASSERT_FALSE_MESSAGE(a.find(back), why);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1234, back, why);
+}
+
+}  // namespace
+
+void testSetClockBoundsAndSigns() {
+    struct Case {
+        const char* in;
+        bool ok;
+    };
+    const Case cases[] = {
+        {"1704067199,0", false},    {"1704067200,0", true},     {"2145916799,0", true},
+        {"2145916800,0", false},    {"1765625400,-735", false}, {"1765625400,-721", false},
+        {"1765625400,-720", true},  {"1765625400,-705", true},  {"1765625400,840", true},
+        {"1765625400,+840", true},  {"1765625400,841", false},  {"1765625400,855", false},
+        {"1765625400,-0", true},    {"1765625400,+0", true},    {"1765625400,015", true},
+        {"1765625400,007", false},  {"1765625400,0060", false}, {"1765625400,+", false},
+        {"1765625400,-", false},    {"1765625400,+-60", false}, {"1765625400,-+60", false},
+        {"1765625400,++60", false}, {"+1765625400,60", false},  {"-1765625400,60", false},
+    };
+    for (const auto& c : cases) {
+        uint32_t u = 0;
+        int16_t o = 0;
+        TEST_ASSERT_EQUAL_MESSAGE(c.ok, clockCodec::parseSetClockArgs(c.in, u, o), c.in);
+    }
+}
+
+void testSetClockMalformedNeverTouchesOutputs() {
+    char longGarbage[300];
+    memset(longGarbage, 'A', sizeof(longGarbage) - 1);
+    longGarbage[sizeof(longGarbage) - 1] = '\0';
+    char longDigits[300];
+    memset(longDigits, '1', sizeof(longDigits) - 1);
+    longDigits[sizeof(longDigits) - 1] = '\0';
+    longDigits[100] = ',';
+    const char* bad[] = {"4294967296,0",
+                         "18446744073709551616,0",
+                         "99999999999999999999999,0",
+                         "1765625400,99999999999",
+                         "1765625400,60\n",
+                         "1765625400,60\r\n",
+                         "1765625400,60 ",
+                         "1765625400\t,60",
+                         "SET_CLOCK:1765625400,60",
+                         "1765625400,60,",
+                         "1765625400,60,60",
+                         ",,",
+                         longGarbage,
+                         longDigits};
+    for (const char* s : bad) {
+        uint32_t u = 5;
+        int16_t o = 5;
+        TEST_ASSERT_FALSE_MESSAGE(clockCodec::parseSetClockArgs(s, u, o), s);
+        TEST_ASSERT_EQUAL_UINT32(5, u);
+        TEST_ASSERT_EQUAL_INT16(5, o);
+    }
+    uint32_t u = 5;
+    int16_t o = 5;
+    TEST_ASSERT_FALSE(clockCodec::parseSetClockArgs(nullptr, u, o));
+}
+
+void testParseUtcOverflowDigits() {
+    const char* bad[] = {"4294967295",     "4294967296", "9999999999",    "0000000000",
+                         "00001704067200", "\xff",       "1704067200\xff"};
+    for (const char* s : bad) {
+        uint32_t v = 3;
+        TEST_ASSERT_FALSE_MESSAGE(clockCodec::parseUtc(s, v), s);
+        TEST_ASSERT_EQUAL_UINT32(3, v);
+    }
+}
+
+void testTruncationAtEveryLength() {
+    uint8_t jpeg[sizeof(kJfifHead) + cfg::EXIF_APP1_MAX];
+    const size_t n = stamp(kJfifHead, sizeof(kJfifHead), kUtc, 60, jpeg, sizeof(jpeg));
+    const size_t app1End = 20 + clockCodec::EXIF_APP1_SIZE;
+    for (size_t len = 0; len <= n; ++len) {
+        uint32_t back = 0;
+        const bool ok = clockCodec::findExifTakenAt(jpeg, len, back);
+        TEST_ASSERT_EQUAL_MESSAGE(len >= app1End, ok, "truncation boundary");
+        if (ok) TEST_ASSERT_EQUAL_UINT32(kUtc, back);
+    }
+}
+
+void testEveryByteCorruptionIsSafe() {
+    const uint8_t masks[] = {0xFF, 0x01, 0x80, 0x10};
+    for (size_t i = 0; i < clockCodec::EXIF_APP1_SIZE; ++i) {
+        for (uint8_t mask : masks) {
+            App1 a;
+            a.b[i] ^= mask;
+            uint32_t back = 0;
+            if (a.find(back)) {
+                TEST_ASSERT_TRUE_MESSAGE(clockCodec::validUtc(back), "corrupt byte gave a bad utc");
+            }
+        }
+    }
+}
+
+void testLittleEndianTiffIsHonoured() {
+    App1 a;
+    a.b[10] = 'I';
+    a.b[11] = 'I';
+    swap16(a.b + kAtMagic);
+    swap32(a.b + kAtIfd0);
+    swap16(a.b + kAtIfd0Count);
+    swapEntry(a.b + kAtPtrEntry, false);
+    swap32(a.b + kAtPtrEntry + 12);
+    swap16(a.b + kAtExifCount);
+    swapEntry(a.b + kAtVersionEntry, true);
+    swapEntry(a.b + kAtDateEntry, false);
+    swapEntry(a.b + kAtOffsetEntry, false);
+    swap32(a.b + kAtExifNext);
+    uint32_t back = 0;
+    TEST_ASSERT_TRUE(a.find(back));
+    TEST_ASSERT_EQUAL_UINT32(kUtc, back);
+}
+
+void testBadTiffHeaderIsAbsent() {
+    {
+        App1 a;
+        a.b[10] = 'M';
+        a.b[11] = 'I';
+        assertAbsent(a, "mixed byte order");
+    }
+    {
+        App1 a;
+        put16be(a.b + kAtMagic, 43);
+        assertAbsent(a, "magic 43");
+    }
+    {
+        App1 a;
+        put32be(a.b + kAtIfd0, 0xFFFFFFFF);
+        assertAbsent(a, "IFD0 offset past end");
+    }
+    {
+        App1 a;
+        put32be(a.b + kAtIfd0, 95);
+        assertAbsent(a, "IFD0 straddles the end");
+    }
+}
+
+void testWrongExifPointerIsAbsent() {
+    const uint32_t targets[] = {0xFFFFFFFF, 96, 95, 94, 0, 8};
+    for (uint32_t t : targets) {
+        App1 a;
+        put32be(a.b + kAtPtrEntry + 8, t);
+        assertAbsent(a, "bad 8769 target");
+    }
+    App1 a;
+    put16be(a.b + kAtPtrEntry + 2, 3);  // SHORT, not LONG
+    assertAbsent(a, "8769 wrong type");
+    App1 c;
+    put32be(c.b + kAtPtrEntry + 4, 2);
+    assertAbsent(c, "8769 count 2");
+}
+
+void testHugeIfdCountsAreAbsent() {
+    App1 a;
+    put16be(a.b + kAtIfd0Count, 0xFFFF);
+    assertAbsent(a, "IFD0 count 0xFFFF");
+    App1 b;
+    put16be(b.b + kAtExifCount, 0xFFFF);
+    assertAbsent(b, "Exif IFD count 0xFFFF");
+    App1 c;
+    put16be(c.b + kAtIfd0Count, 0);
+    assertAbsent(c, "IFD0 empty");
+    App1 d;
+    put16be(d.b + kAtExifCount, 2);  // drops 9011
+    assertAbsent(d, "Exif IFD truncated to 2 entries");
+}
+
+void testAsciiFieldsOutOfBoundsAreAbsent() {
+    const uint32_t targets[] = {0xFFFFFFF0, 0x7FFFFFFF, 77, 90, 96};
+    for (uint32_t t : targets) {
+        App1 a;
+        put32be(a.b + kAtDateEntry + 8, t);
+        assertAbsent(a, "9003 offset out of bounds");
+        App1 b;
+        put32be(b.b + kAtOffsetEntry + 8, t);
+        assertAbsent(b, "9011 offset out of bounds");
+    }
+    App1 c;
+    put32be(c.b + kAtDateEntry + 4, 19);
+    assertAbsent(c, "9003 count 19");
+    App1 d;
+    put32be(d.b + kAtDateEntry + 4, 0xFFFFFFFF);
+    assertAbsent(d, "9003 count huge");
+    App1 e;
+    put32be(e.b + kAtOffsetEntry + 4, 6);
+    assertAbsent(e, "9011 count 6");
+    App1 f;
+    f.b[kAtDateText + 19] = 'X';
+    assertAbsent(f, "9003 not NUL-terminated");
+    App1 g;
+    put16be(g.b + kAtDateEntry + 2, 7);
+    assertAbsent(g, "9003 UNDEFINED, not ASCII");
+}
+
+void testMissingTagsAreAbsent() {
+    App1 a;
+    put16be(a.b + kAtOffsetEntry, 0x9012);
+    assertAbsent(a, "no 9011");
+    App1 b;
+    put16be(b.b + kAtDateEntry, 0x9004);
+    assertAbsent(b, "no 9003");
+    App1 c;
+    put16be(c.b + kAtPtrEntry, 0x8825);  // GPS pointer, not Exif
+    assertAbsent(c, "no 8769");
+}
+
+void testImplausibleOrMalformedFieldsAreAbsent() {
+    const char* dates[] = {
+        "2025:02:30 12:00:00", "2025:13:01 12:00:00", "2025:12:13 24:00:00", "2025:12:13 12:60:00",
+        "2025:12:13 12:30:60", "2025-12-13 12:30:00", "2025:12:13T12:30:00", "2025:12:1a 12:30:00",
+        "    :  :     :  :  ", "2023:12:31 23:59:59", "2038:01:01 01:00:01"};
+    for (const char* d : dates) {
+        App1 a;
+        a.setDate(d);
+        assertAbsent(a, d);
+    }
+    const char* offsets[] = {"+14:15", "-12:15", "+01:07", "+01:60",
+                             "x01:00", "+01-00", "+1:000", "      "};
+    for (const char* o : offsets) {
+        App1 a;
+        a.setOffset(o);
+        assertAbsent(a, o);
+    }
+}
+
+void testRangeEdgesThroughTheOffset() {
+    // 2038-01-01 00:30 local at +01:00 is 2037-12-31T23:30Z: inside the window
+    // even though the LOCAL year is 2038.
+    App1 a;
+    a.setDate("2038:01:01 00:30:00");
+    uint32_t back = 0;
+    TEST_ASSERT_TRUE(a.find(back));
+    TEST_ASSERT_EQUAL_UINT32(2145915000, back);
+    // The same local time at +00:00 is past the window.
+    a.setOffset("+00:00");
+    assertAbsent(a, "2038-01-01T00:30Z");
+    // -00:00 is a valid spelling of zero.
+    App1 b;
+    b.setOffset("-00:00");
+    TEST_ASSERT_TRUE(b.find(back));
+    TEST_ASSERT_EQUAL_UINT32(kUtc + 3600, back);
+}
+
+void testSegmentWalk() {
+    App1 a;
+    uint8_t buf[256];
+    uint32_t back = 0;
+
+    // An XMP APP1 and an APP2 ahead of the Exif APP1 are skipped by length.
+    size_t n = 0;
+    const uint8_t prefix[] = {0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x08, 'h',  't',  't',  'p',
+                              ':',  '/',  0xFF, 0xE2, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xFF};
+    memcpy(buf, prefix, sizeof(prefix));  // the trailing FF is a fill byte
+    n = sizeof(prefix);
+    memcpy(buf + n, a.b, sizeof(a.b));
+    n += sizeof(a.b);
+    TEST_ASSERT_TRUE(clockCodec::findExifTakenAt(buf, n, back));
+    TEST_ASSERT_EQUAL_UINT32(kUtc, back);
+
+    // Behind SOS, behind SOF0, behind EOI: not a header any more.
+    const uint8_t stops[] = {0xDA, 0xC0, 0xC2, 0xD9};
+    for (uint8_t m : stops) {
+        const uint8_t head[] = {0xFF, 0xD8, 0xFF, m, 0x00, 0x02};
+        memcpy(buf, head, sizeof(head));
+        memcpy(buf + sizeof(head), a.b, sizeof(a.b));
+        TEST_ASSERT_FALSE(clockCodec::findExifTakenAt(buf, sizeof(head) + sizeof(a.b), back));
+    }
+
+    // Segment lengths below 2, and a non-marker byte where a marker belongs.
+    const uint16_t lens[] = {0, 1};
+    for (uint16_t l : lens) {
+        const uint8_t head[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, static_cast<uint8_t>(l)};
+        memcpy(buf, head, sizeof(head));
+        memcpy(buf + sizeof(head), a.b, sizeof(a.b));
+        TEST_ASSERT_FALSE(clockCodec::findExifTakenAt(buf, sizeof(head) + sizeof(a.b), back));
+    }
+    const uint8_t garbage[] = {0xFF, 0xD8, 0x00, 0xE1};
+    memcpy(buf, garbage, sizeof(garbage));
+    memcpy(buf + sizeof(garbage), a.b, sizeof(a.b));
+    TEST_ASSERT_FALSE(clockCodec::findExifTakenAt(buf, sizeof(garbage) + sizeof(a.b), back));
+
+    // An APP1 whose declared length runs past the buffer.
+    App1 big;
+    put16be(big.b + 2, 0xFFFF);
+    assertAbsent(big, "APP1 length past the buffer");
+
+    // Not a JPEG at all.
+    const uint8_t png[] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    TEST_ASSERT_FALSE(clockCodec::findExifTakenAt(png, sizeof(png), back));
+    TEST_ASSERT_FALSE(clockCodec::findExifTakenAt(nullptr, 100, back));
+}
+
+void testInsertOffsetHostileApp0() {
+    const uint8_t hugeApp0[] = {0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF, 'J', 'F', 'I', 'F'};
+    TEST_ASSERT_EQUAL_UINT32(
+        0, static_cast<uint32_t>(clockCodec::exifInsertOffset(hugeApp0, sizeof(hugeApp0))));
+    const uint8_t zeroApp0[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x00};
+    TEST_ASSERT_EQUAL_UINT32(
+        0, static_cast<uint32_t>(clockCodec::exifInsertOffset(zeroApp0, sizeof(zeroApp0))));
+    const uint8_t cutApp0[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00};
+    TEST_ASSERT_EQUAL_UINT32(
+        0, static_cast<uint32_t>(clockCodec::exifInsertOffset(cutApp0, sizeof(cutApp0))));
+    // An APP0 that exactly fills the buffer is still a valid insertion point.
+    const uint8_t exactApp0[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02};
+    TEST_ASSERT_EQUAL_UINT32(
+        6, static_cast<uint32_t>(clockCodec::exifInsertOffset(exactApp0, sizeof(exactApp0))));
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -350,6 +740,21 @@ void setup() {
     RUN_TEST(testExifRoundTripBareSoi);
     RUN_TEST(testNoApp1IsAbsent);
     RUN_TEST(testInsertOffset);
+    RUN_TEST(testSetClockBoundsAndSigns);
+    RUN_TEST(testSetClockMalformedNeverTouchesOutputs);
+    RUN_TEST(testParseUtcOverflowDigits);
+    RUN_TEST(testTruncationAtEveryLength);
+    RUN_TEST(testEveryByteCorruptionIsSafe);
+    RUN_TEST(testLittleEndianTiffIsHonoured);
+    RUN_TEST(testBadTiffHeaderIsAbsent);
+    RUN_TEST(testWrongExifPointerIsAbsent);
+    RUN_TEST(testHugeIfdCountsAreAbsent);
+    RUN_TEST(testAsciiFieldsOutOfBoundsAreAbsent);
+    RUN_TEST(testMissingTagsAreAbsent);
+    RUN_TEST(testImplausibleOrMalformedFieldsAreAbsent);
+    RUN_TEST(testRangeEdgesThroughTheOffset);
+    RUN_TEST(testSegmentWalk);
+    RUN_TEST(testInsertOffsetHostileApp0);
     UNITY_END();
 }
 
