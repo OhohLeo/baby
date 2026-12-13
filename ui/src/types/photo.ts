@@ -14,15 +14,20 @@
 
 /**
  * One photo, exactly as the index describes it. Written once, never mutated.
- *
- * There is no timestamp here and there cannot be: the device has no wall clock.
- * A photo's date is a phone-side observation, recorded separately.
  */
 export type PhotoMeta = {
   /** Same unpadded decimal id as the BLE `PHOTO:<id>` token and `/photos/{id}`. */
   id: number;
   /** Size of the FULL photo in bytes. The preview's size is not reported. */
   bytes: number;
+  /**
+   * Capture instant, UTC, in whole SECONDS since the epoch (the wire name and
+   * unit kept), read from the device clock at capture. ABSENT when the device
+   * did not know the time, or the photo predates the field: the photo is then
+   * dated by `firstSeenTs`, the phone-side fallback. Entries persisted before
+   * this field existed simply lack it.
+   */
+  taken_at?: number;
 };
 
 /** One page of `GET /photos`, newest first. */
@@ -54,10 +59,11 @@ export type DeviceIndex = {
    * id → epoch ms, written the moment the phone first learns a photo exists and
    * NEVER rewritten.
    *
-   * This is the photo's date, and it is a stopgap: the device has no clock, so
-   * the honest answer to "when was this taken" is unavailable and this is the
-   * closest thing the phone can know. A photo the app witnessed being captured
-   * carries its real instant; one discovered by a refresh carries the refresh.
+   * This is the FALLBACK date, used only for a photo without `taken_at`: one
+   * taken while the device clock was unset, or before the device could date
+   * photos at all. It is the closest thing the phone can know. A photo the app
+   * witnessed being captured carries its real instant; one discovered by a
+   * refresh carries the refresh.
    * Never rewriting is what keeps the timeline stratifying instead of collapsing
    * onto the day of the most recent sync.
    *

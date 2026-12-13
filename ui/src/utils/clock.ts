@@ -12,6 +12,7 @@
  * Everything here is pure so it can be unit-tested without a device.
  */
 
+import type { PhotoMeta } from '@/types/photo';
 import { parseCsvPairs } from '@/utils/status-token';
 
 /** 2024-01-01T00:00:00Z. An earlier instant is implausible and rejected by the device. */
@@ -108,4 +109,20 @@ export function parseClockToken(payload: string): ClockState | null {
   }
   // `|| 0`: a device writing `utc_offset=-0` still means UTC.
   return { set: true, utc, utc_offset: utcOffset || 0 };
+}
+
+/**
+ * The instant a photo is presented under, in epoch ms: the device's capture
+ * time when it reported one, otherwise the phone's first sighting
+ * (`firstSeenTs`), otherwise `undefined`.
+ *
+ * An explicit `!== undefined` check rather than `taken_at * 1000 ?? …`, which
+ * yields `NaN` for an absent value and never reaches the fallback.
+ */
+export function photoInstantMs(
+  photo: Pick<PhotoMeta, 'id' | 'taken_at'>,
+  firstSeenTs: Record<number, number>,
+): number | undefined {
+  if (photo.taken_at !== undefined) return photo.taken_at * 1000;
+  return firstSeenTs[photo.id];
 }

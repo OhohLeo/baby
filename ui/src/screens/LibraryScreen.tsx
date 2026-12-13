@@ -158,13 +158,14 @@ const LibraryScreen = () => {
   // `utils/status-effects`, which both transports share — so this path covers
   // only the case where the app already knows the id from the HTTP response.
   //
-  // Either way the index insert dates the photo to NOW rather than to the
-  // refresh that would otherwise discover it, which is the only way a timeline
-  // built on discovery dates gets real days.
+  // The device's capture time (`takenAt`) dates the photo when it has one.
+  // Either way the index insert records NOW as the first sighting rather than
+  // the refresh that would otherwise discover it — the fallback date for a
+  // photo the device could not date.
   const notePhotoCaptured = usePhotoIndexStore((state) => state.notePhotoCaptured);
   const onCaptured = useCallback(
-    (capturedDeviceId: string, photoId: number) => {
-      notePhotoCaptured(capturedDeviceId, photoId, Date.now());
+    (capturedDeviceId: string, photoId: number, takenAt?: number) => {
+      notePhotoCaptured(capturedDeviceId, photoId, Date.now(), takenAt);
       photoSync.requestPriority(photoId);
     },
     [notePhotoCaptured],

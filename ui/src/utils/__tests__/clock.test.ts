@@ -5,6 +5,7 @@ import {
   isClockOffset,
   isClockUtc,
   parseClockToken,
+  photoInstantMs,
 } from '@/utils/clock';
 
 // Every bound below is the contract's, verbatim: utc 1704067200..2145916799,
@@ -211,5 +212,29 @@ describe('parseClockToken', () => {
     ]) {
       expect(parseClockToken(raw)).toBeNull();
     }
+  });
+});
+
+describe('photoInstantMs', () => {
+  it('prefers taken_at, converted from seconds to ms', () => {
+    expect(photoInstantMs({ id: 1, taken_at: 1765622220 }, { 1: 5 })).toBe(1765622220000);
+  });
+
+  it('falls back to firstSeenTs when taken_at is absent', () => {
+    expect(photoInstantMs({ id: 1 }, { 1: 1757000000000 })).toBe(1757000000000);
+    expect(photoInstantMs({ id: 1, taken_at: undefined }, { 1: 42 })).toBe(42);
+  });
+
+  it('never yields NaN for an absent taken_at', () => {
+    expect(photoInstantMs({ id: 1 }, { 1: 42 })).not.toBeNaN();
+  });
+
+  it('is undefined when neither exists', () => {
+    expect(photoInstantMs({ id: 9 }, { 1: 42 })).toBeUndefined();
+  });
+
+  it('reads firstSeenTs keys that went through JSON as strings', () => {
+    const roundTripped = JSON.parse(JSON.stringify({ 7: 99 })) as Record<number, number>;
+    expect(photoInstantMs({ id: 7 }, roundTripped)).toBe(99);
   });
 });

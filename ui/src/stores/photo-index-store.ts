@@ -5,6 +5,7 @@ import * as photoBytes from '@/services/photo-bytes';
 import { zustandStorage } from '@/utils/mmkv';
 import { purgeDeviceArchive } from '@/utils/photo-archive';
 import { purgeDeviceThumbs } from '@/utils/photo-cache';
+import { isClockUtc } from '@/utils/clock';
 
 /**
  * What the phone knows about each device's photo archive.
@@ -21,7 +22,7 @@ import { purgeDeviceThumbs } from '@/utils/photo-cache';
 type PhotoIndexState = {
   byDevice: Record<string, DeviceIndex>;
   mergeIndex: (deviceId: string, page: PhotoMeta[], latest: number, atMs: number) => void;
-  notePhotoCaptured: (deviceId: string, id: number, atMs: number) => void;
+  notePhotoCaptured: (deviceId: string, id: number, atMs: number, takenAt?: number) => void;
   hideLocally: (deviceId: string, ids: readonly number[]) => void;
   unhideLocally: (deviceId: string, ids: readonly number[]) => void;
   clearDevice: (deviceId: string) => void;
@@ -143,17 +144,43 @@ export const usePhotoIndexStore = create<PhotoIndexState>()(
           };
         }),
 
-      notePhotoCaptured: (deviceId, id, atMs) =>
+      notePhotoCaptured: (deviceId, id, atMs, takenAt) =>
         set((state) => {
           const base = state.byDevice[deviceId] ?? EMPTY;
+          // The device's capture time (HTTP `CaptureResult.taken_at`), already
+          // validated at the HTTP gate; checked again so nothing out of
+          // contract can reach the persisted index.
+          const dated = takenAt !== undefined && isClockUtc(takenAt) ? takenAt : undefined;
+          const known = base.photos.find((photo) => photo.id === id);
+
           if (base.firstSeenTs[id] !== undefined) {
-            // Already known. Never re-date: the first sighting is the date, and
-            // a duplicate token or a retried capture must not move it.
-            return {};
+            // Already known — usually because the SSE `PHOTO:` announcement
+            // beat the capture response. Never re-date the first sighting: a
+            // duplicate token or a retried capture must not move it. But the
+            // device's capture time is a fact about the photo, not a sighting,
+            // so it is still written onto the record (keeping any known size).
+            if (dated === undefined || known?.taken_at === dated) {
+              return {};
+            }
+            return {
+              byDevice: {
+                ...state.byDevice,
+                [deviceId]: {
+                  ...base,
+                  photos: mergePhotos(base.photos, [
+                    { id, bytes: known?.bytes ?? 0, taken_at: dated },
+                  ]),
+                },
+              },
+            };
           }
           // Size unknown until the index catches up — the capture paths report
           // an id, not a size. `0` is honest and the index overwrites it.
-          const photos = mergePhotos(base.photos, [{ id, bytes: 0 }]);
+          const photos = mergePhotos(base.photos, [
+            dated === undefined
+              ? { id, bytes: known?.bytes ?? 0 }
+              : { id, bytes: known?.bytes ?? 0, taken_at: dated },
+          ]);
           return {
             byDevice: {
               ...state.byDevice,

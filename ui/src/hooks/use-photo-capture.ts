@@ -37,7 +37,7 @@ export type PhotoCapture = {
 
 export function usePhotoCapture(
   device: Device | null,
-  onCaptured?: (deviceId: string, photoId: number) => void,
+  onCaptured?: (deviceId: string, photoId: number, takenAt?: number) => void,
 ): PhotoCapture {
   const setLatestPhotoId = usePhotosStore((state) => state.setLatestPhotoId);
 
@@ -148,7 +148,8 @@ export function usePhotoCapture(
         });
         if (outcome.kind === 'captured') {
           setLatestPhotoId(device.id, outcome.id);
-          onCaptured?.(device.id, outcome.id);
+          // `takenAt`: the device's capture time, absent when its clock was unset.
+          onCaptured?.(device.id, outcome.id, outcome.takenAt);
           finishCapture(false);
         } else {
           // 'in_progress' (409) or 'failed' (503) — both real, current answers.

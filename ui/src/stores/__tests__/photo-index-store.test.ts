@@ -209,3 +209,116 @@ describe('clearDevice', () => {
     expect(index('OTHER')).toBeDefined();
   });
 });
+
+describe('taken_at — the device capture time', () => {
+  const TAKEN = 1765622220; // seconds, the contract's example
+
+  it('notePhotoCaptured records taken_at on a new photo', () => {
+    usePhotoIndexStore.getState().notePhotoCaptured(DEV, 7, T0, TAKEN);
+    expect(index()?.photos).toEqual([{ id: 7, bytes: 0, taken_at: TAKEN }]);
+    expect(index()?.firstSeenTs[7]).toBe(T0);
+  });
+
+  it('without takenAt leaves the photo undated (no taken_at key at all)', () => {
+    usePhotoIndexStore.getState().notePhotoCaptured(DEV, 7, T0);
+    expect(index()?.photos[0]).toStrictEqual({ id: 7, bytes: 0 });
+  });
+
+  it('upserts taken_at onto an id the SSE PHOTO: already announced, without re-dating it', () => {
+    const store = usePhotoIndexStore.getState();
+    // The SSE announcement usually beats the HTTP capture response.
+    store.notePhotoCaptured(DEV, 7, T0);
+    store.notePhotoCaptured(DEV, 7, T0 + 5_000, TAKEN);
+    expect(index()?.firstSeenTs[7]).toBe(T0);
+    expect(index()?.photos).toEqual([{ id: 7, bytes: 0, taken_at: TAKEN }]);
+  });
+
+  it('keeps a known size when upserting taken_at', () => {
+    const store = usePhotoIndexStore.getState();
+    store.mergeIndex(DEV, photos([7, 412300]), 7, T0);
+    store.notePhotoCaptured(DEV, 7, T0 + DAY, TAKEN);
+    expect(index()?.photos).toEqual([{ id: 7, bytes: 412300, taken_at: TAKEN }]);
+    expect(index()?.firstSeenTs[7]).toBe(T0);
+  });
+
+  it('is a no-op (same state reference) when the same taken_at arrives again', () => {
+    const store = usePhotoIndexStore.getState();
+    store.notePhotoCaptured(DEV, 7, T0, TAKEN);
+    const before = usePhotoIndexStore.getState().byDevice;
+    store.notePhotoCaptured(DEV, 7, T0 + DAY, TAKEN);
+    expect(usePhotoIndexStore.getState().byDevice).toBe(before);
+  });
+
+  it.each([
+    ['negative', -1],
+    ['zero', 0],
+    ['a second before 2024', 1704067199],
+    ['a second after 2037', 2145916800],
+    ['fractional', TAKEN + 0.5],
+    ['NaN', NaN],
+    ['milliseconds by mistake', TAKEN * 1000],
+  ])('ignores an out-of-contract takenAt (%s)', (_label, takenAt) => {
+    const store = usePhotoIndexStore.getState();
+    store.notePhotoCaptured(DEV, 7, T0, takenAt);
+    expect(index()?.photos[0]).toStrictEqual({ id: 7, bytes: 0 });
+    store.notePhotoCaptured(DEV, 7, T0 + DAY, takenAt);
+    expect(index()?.photos[0]).toStrictEqual({ id: 7, bytes: 0 });
+  });
+
+  it('a page carrying taken_at wins over what the phone held', () => {
+    const store = usePhotoIndexStore.getState();
+    store.notePhotoCaptured(DEV, 7, T0);
+    store.mergeIndex(DEV, [{ id: 7, bytes: 412300, taken_at: TAKEN }], 7, T0 + DAY);
+    expect(index()?.photos).toEqual([{ id: 7, bytes: 412300, taken_at: TAKEN }]);
+    // The first sighting stays the fallback, untouched.
+    expect(index()?.firstSeenTs[7]).toBe(T0);
+  });
+
+  it('rehydrates entries persisted before taken_at existed, and they keep their fallback', async () => {
+    const { memory } = jest.requireMock('@/utils/mmkv') as { memory: Map<string, string> };
+    memory.set(
+      'photo-index',
+      JSON.stringify({
+        state: {
+          byDevice: {
+            [DEV]: {
+              photos: [
+                { id: 2, bytes: 20 },
+                { id: 1, bytes: 10 },
+              ],
+              latest: 2,
+              fetchedAt: T0,
+              firstSeenTs: { '1': T0, '2': T0 + DAY },
+              hiddenIds: [],
+            },
+          },
+        },
+        version: 0,
+      }),
+    );
+    await usePhotoIndexStore.persist.rehydrate();
+
+    expect(index()?.photos).toEqual([
+      { id: 2, bytes: 20 },
+      { id: 1, bytes: 10 },
+    ]);
+    expect(index()?.photos.every((p) => p.taken_at === undefined)).toBe(true);
+    expect(index()?.firstSeenTs[2]).toBe(T0 + DAY);
+
+    // A later page that dates one of them merges cleanly over the old shape.
+    usePhotoIndexStore.getState().mergeIndex(
+      DEV,
+      [
+        { id: 3, bytes: 30, taken_at: TAKEN },
+        { id: 2, bytes: 20 },
+      ],
+      3,
+      T0 + 2 * DAY,
+    );
+    expect(index()?.photos).toEqual([
+      { id: 3, bytes: 30, taken_at: TAKEN },
+      { id: 2, bytes: 20 },
+      { id: 1, bytes: 10 },
+    ]);
+  });
+});

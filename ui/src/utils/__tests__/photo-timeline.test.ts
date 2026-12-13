@@ -193,3 +193,92 @@ describe('formatDayLabel', () => {
     expect(label.toLowerCase()).toContain('août');
   });
 });
+
+describe('dating by the device capture time (taken_at)', () => {
+  const s = (ms: number) => Math.floor(ms / 1000);
+
+  function buildDated(entries: { id: number; seen: number; taken?: number }[]) {
+    const photos: PhotoMeta[] = entries
+      .map(({ id, taken }) =>
+        taken === undefined ? { id, bytes: 1000 } : { id, bytes: 1000, taken_at: s(taken) },
+      )
+      .sort((a, b) => b.id - a.id);
+    const firstSeenTs: Record<number, number> = {};
+    for (const { id, seen } of entries) firstSeenTs[id] = seen;
+    return buildTimeline({
+      photos,
+      firstSeenTs,
+      hiddenIds: [],
+      listWidth: WIDTH,
+      locale: LOCALE,
+      now: NOW,
+      labels: LABELS,
+    });
+  }
+
+  function headers(t: ReturnType<typeof buildTimeline>) {
+    return t.items.flatMap((i) => (i.kind === 'header' ? [i.label] : []));
+  }
+
+  function idsByDay(t: ReturnType<typeof buildTimeline>) {
+    const out: Record<string, number[]> = {};
+    let label = '';
+    for (const item of t.items) {
+      if (item.kind === 'header') label = item.label;
+      else (out[label] ??= []).push(...item.ids);
+    }
+    return out;
+  }
+
+  it('groups by taken_at over the first sighting', () => {
+    // Taken two days ago, only discovered today by a sync.
+    const t = buildDated([{ id: 1, seen: at(2026, 8, 6, 9), taken: at(2026, 8, 4, 20) }]);
+    expect(headers(t)).toEqual(['Fri, Sep 4']);
+  });
+
+  it('falls back to the first sighting when taken_at is absent', () => {
+    const t = buildDated([
+      { id: 2, seen: at(2026, 8, 6, 9), taken: at(2026, 8, 5, 8) },
+      { id: 1, seen: at(2026, 8, 6, 9) },
+    ]);
+    expect(idsByDay(t)).toEqual({ Today: [1], Yesterday: [2] });
+  });
+
+  it('splits on local midnight by taken_at, a second either side', () => {
+    const midnight = new Date(2026, 8, 5, 0, 0, 0).getTime();
+    const seen = at(2026, 8, 6, 9); // all discovered together today
+    const t = buildDated([
+      { id: 3, seen, taken: midnight }, // 00:00:00 on the 5th
+      { id: 2, seen, taken: midnight - 1000 }, // 23:59:59 on the 4th
+      { id: 1, seen, taken: midnight - 2000 },
+    ]);
+    expect(idsByDay(t)).toEqual({ Yesterday: [3], 'Fri, Sep 4': [2, 1] });
+  });
+
+  it('labels the tile time with taken_at, not the sighting', () => {
+    const taken = new Date(2026, 8, 5, 7, 41).getTime();
+    const t = buildDated([{ id: 1, seen: at(2026, 8, 6, 14), taken }]);
+    const expected = new Intl.DateTimeFormat(LOCALE, { hour: '2-digit', minute: '2-digit' }).format(
+      taken,
+    );
+    expect(t.labelsById.get(1)).toEqual({ day: 'Yesterday', time: expected });
+  });
+
+  it('keeps id-descending order within a day even when taken_at disagrees', () => {
+    const t = buildDated([
+      { id: 6, seen: NOW, taken: at(2026, 8, 6, 9) },
+      { id: 5, seen: NOW, taken: at(2026, 8, 6, 10) },
+      { id: 4, seen: NOW },
+    ]);
+    expect(idsByDay(t)).toEqual({ Today: [6, 5, 4] });
+  });
+
+  it('moves the month ticks with taken_at', () => {
+    const t = buildDated([
+      { id: 2, seen: NOW },
+      { id: 1, seen: NOW, taken: at(2026, 7, 31, 23) }, // Aug 31
+    ]);
+    expect(t.monthTicks).toHaveLength(2);
+    expect(headers(t)).toEqual(['Today', 'Mon, Aug 31']);
+  });
+});

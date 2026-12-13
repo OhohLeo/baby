@@ -25,10 +25,10 @@ export type StatusEffectContext = {
   bluetoothSwitchInFlight: boolean;
   setLatestPhotoId: (deviceId: string, id: number) => void;
   /**
-   * Puts a witnessed capture straight into the photo library's index, dated to
-   * now. Without it a photo taken by pressing the button on the camera would
-   * not reach the timeline until the next index refresh — and would then be
-   * dated to that refresh, because the device has no clock of its own.
+   * Puts a witnessed capture straight into the photo library's index, first
+   * seen now. Without it a photo taken by pressing the button on the camera
+   * would not reach the timeline until the next index refresh — and would then
+   * be dated to that refresh, because `PHOTO:<id>` carries no capture time.
    */
   notePhotoCaptured: (deviceId: string, id: number, atMs: number) => void;
   /**

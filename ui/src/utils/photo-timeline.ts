@@ -1,5 +1,6 @@
 import { PHOTO_DAY_HEADER_HEIGHT, PHOTO_GRID_COLS, PHOTO_GRID_GAP } from '@/constants/photos';
 import type { PhotoMeta } from '@/types/photo';
+import { photoInstantMs } from '@/utils/clock';
 
 /**
  * Turns an archive into a flat list of rows a `FlatList` can virtualise, plus
@@ -133,23 +134,27 @@ export function buildTimeline(input: {
   const rowHeight = cellSize + PHOTO_GRID_GAP;
   const hidden = new Set(hiddenIds);
 
-  // Group by local calendar day. Photos arrive id-descending and stay that way
-  // WITHIN a day: a batch discovered in one pass shares a millisecond, so `ts`
-  // cannot order them, while the id is the device's own capture order — the
-  // counter is monotonic within a device lifetime by contract.
+  // Group by local calendar day of the photo's instant: the device's capture
+  // time (`taken_at`) when it reported one, the phone's first sighting
+  // otherwise. Photos arrive id-descending and stay that way WITHIN a day: a
+  // batch of undated photos discovered in one pass shares a millisecond, so the
+  // instant cannot order them, while the id is the device's own capture order —
+  // the counter is monotonic within a device lifetime by contract, and agrees
+  // with `taken_at` wherever both exist.
   const byDay = new Map<number, number[]>();
+  const instantById = new Map<number, number>();
   for (const photo of photos) {
     if (hidden.has(photo.id)) {
       continue;
     }
-    const seen = firstSeenTs[photo.id];
-    if (seen === undefined) {
+    const instant = photoInstantMs(photo, firstSeenTs);
+    if (instant === undefined) {
       // Every photo is dated when the phone first learns of it, so this is
-      // unreachable in practice — but dropping an undated photo silently would
-      // hide it from the timeline, so it is dated on the spot instead.
+      // unreachable in practice.
       continue;
     }
-    const day = startOfDay(seen);
+    instantById.set(photo.id, instant);
+    const day = startOfDay(instant);
     const bucket = byDay.get(day);
     if (bucket === undefined) {
       byDay.set(day, [photo.id]);
@@ -182,7 +187,7 @@ export function buildTimeline(input: {
     const dayKey = String(day);
     const dayLabel = formatDayLabel(day, now, locale, labels);
     for (const id of ids) {
-      labelsById.set(id, { day: dayLabel, time: timeFormat.format(firstSeenTs[id] ?? day) });
+      labelsById.set(id, { day: dayLabel, time: timeFormat.format(instantById.get(id) ?? day) });
     }
 
     headerIndices.push(items.length);
