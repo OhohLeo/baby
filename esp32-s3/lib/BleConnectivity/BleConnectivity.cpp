@@ -6,6 +6,7 @@
 
 #include <atomic>
 
+#include "BatteryMonitor.h"
 #include "BleLogStreaming.h"
 #include "Config.h"
 #include "CooperativeWait.h"
@@ -141,6 +142,7 @@ static LogControlCallbackHandler logControlHandler;
 
 class ServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo) override {
+        batteryMonitor::loadChanged();
         rgbLed::onBleConnected();  // LED → solid blue (esp32_spec.md §4.5.5)
         linkReadyEmitted = false;
         // Capture the post-connect peer MTU. The MTU exchange that finalizes the
@@ -180,6 +182,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     }
 
     void onDisconnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo, int reason) override {
+        batteryMonitor::loadChanged();
         (void)pServer;
         (void)connInfo;
         linkReadyEmitted = false;
@@ -219,6 +222,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         NimBLEDevice::getAdvertising()->start();
         // Keep isAdvertising() honest: this path restarts the advertiser
         // without going through bleConnectivity::startAdvertising().
+        batteryMonitor::loadChanged();
         advertising = true;
         rgbLed::onBleDisconnected();  // LED → back to advertising blink (§4.5.5)
     }
@@ -278,6 +282,7 @@ void init() {
     if (s_initialized) {
         return;
     }
+    batteryMonitor::loadChanged();
     // Belt-and-braces against the ESP-IDF abort "Should enable WiFi modem
     // sleep when both WiFi and Bluetooth are enabled": if any Wi-Fi radio is
     // still up when BLE comes (back) to life, modem sleep must be re-enabled
@@ -400,6 +405,7 @@ void teardown() {
     // Sampled BEFORE the notify gate closes (isCentralConnected() reads false
     // once s_shuttingDown is set): whether anything was listening is what
     // decides the flush window in step 2.
+    batteryMonitor::loadChanged();
     const bool hadListener = isCentralConnected() || isStatusSubscribed();
     s_inTeardown = true;  // suppress onDisconnect's Wi-Fi teardown + ad resume
     stopAdvertising();
@@ -492,6 +498,7 @@ void startAdvertising() {
         advertising = false;
         return;
     }
+    batteryMonitor::loadChanged();
     advertising = true;
     LOG_INFO(TAG_BLE, "BLE advertising started");
 }
@@ -501,6 +508,7 @@ void stopAdvertising() {
         advertising = false;
         return;  // stack already down; nothing to stop
     }
+    if (advertising) batteryMonitor::loadChanged();
     NimBLEDevice::getAdvertising()->stop();
     advertising = false;
     LOG_INFO(TAG_BLE, "BLE advertising stopped");

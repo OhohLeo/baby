@@ -23,8 +23,10 @@ None.
 
 ## 3. Resolved Objections
 
-No shared-contract changes required. The implementation details below resolve the
-measurement, concurrency and power constraints without additional hardware.
+The physical findings in §4.8 invalidated the initial HIGH-to-charging assumption.
+The revised contract permits numeric U and describes C/N as estimates with expiring
+evidence; the orchestrator approved the provisional 39 mV / two 5 s buckets /
+90 s policy. Other hardware/lifecycle constraints remain applicable.
 No technical content needed moving from `feature.md`.
 
 ## 4. Implementation Plan
@@ -65,9 +67,11 @@ accuracy. This is the CH32 ADC, not an ESP32 analog pin.
 
 Read EXIO register 0x04, bit7, as charge indication. Configure only bit7 input
 using a read/modify/write of direction register 0x02, preserving every other bit.
-The V1.1 Q1 inverter makes charging **active high** at CHG_DET: charger STAT low
-turns Q1 off, and the 3V3 pull-up raises CHG_DET. Validate against unplugged and
-charging measurements on the fitted board. BAT_EN must never be toggled for a
+The V1.1 Q1 inverter maps STAT low to CHG_DET high. This is only an electrical
+mapping, not a sufficient charging verdict: physical testing found HIGH also
+with USB removed. R43/LED3 are fed from VBAT on the published schematic, not
+VBUS; the exact STAT/LED/Q1 behavior with VIN absent is not yet measured.
+Preserve the raw signal as evidence and apply §4.8 before publishing a state. BAT_EN must never be toggled for a
 sample. A genuine normal boot calls ensureBatteryPower before slow initialization
 to assert EXIO5 BAT_EN high once if needed, preserving output latch/directions
 and checking readback. An already high latch causes no repeated writes. Timer-only
@@ -98,30 +102,29 @@ separate from camera timer/channel0. Dev pin mapping stays unchanged.
 ### 4.3 Estimator and consistency
 
 Start with unknown on supported hardware and unsupported on Dev/Wokwi. A valid
-sample requires both valid voltage and successfully read charger indication.
-An invalid sample immediately publishes unknown with both numbers absent,
-clears full-candidate evidence and removes the battery LED overlay. Recovery
-seeds a fresh filter; unavailable data never becomes 0% or 100%.
+hardware sample requires valid voltage and successfully read charger indication.
+An invalid sample publishes U with both numbers absent, clears evidence and removes
+the battery overlay. Valid but ambiguous evidence publishes U with both numbers
+present. Recovery seeds a fresh filter; unavailable data never becomes 0% or 100%.
 
 Use a five-entry median voltage filter (available entries during startup).
-Debounce the charger state with two successive one-second observations; until
-confirmed the state is unknown, with no synthetic numerical reading. On a first
-sleep probe obtain the confirming sample one second later so a newly plugged
-charger is indicated within the 15-second design target. Charging always wins
-over high voltage. A confirmed low charge signal with filtered voltage >=4150 mV
-is a full candidate; require at least 30 seconds of valid, non-charging evidence
-with max-minus-min <=30 mV before `full_estimated`. Any invalid sample, charge
-assertion or lower voltage clears the candidate. Keep full while non-charging
-and >=4100 mV, using that hysteresis to avoid flicker. A falling voltage below
-4100 exits full. Previously observed charging is retained as diagnostic evidence,
-but is not required: a newly booted full disconnected battery can qualify.
+Debounce the raw indication with two observations. HIGH alone is ambiguous;
+use the bounded persistent-step inference in §4.8 for C/N. A stable plateau
+never refreshes C/N confidence. LOW with filtered voltage >=4150 mV starts a
+full candidate: require 30 seconds with max-minus-min <=30 mV. Invalid data,
+HIGH or lower voltage clears the candidate. Keep already estimated full at
+>=4100 mV despite an ambiguous HIGH; a qualified charging rise or filtered
+voltage below 4100 revises it. A newly booted full disconnected battery can
+qualify from LOW/high/stable evidence. A gap >15 seconds clears observation
+history rather than inventing continuity; ten-second timer probes remain valid.
+No fixed charge-detection deadline is guaranteed.
 
 Initial approximate percent knots `(mV,%)`: (3300,0), (3600,10), (3700,25),
 (3800,45), (3900,65), (4000,80), (4100,92), (4200,100). Piecewise integer linear
 interpolation clamps to 0..100. Below/above the knots but inside the valid
 measurement range remains a valid estimate. Use filtered voltage for percent;
-full state does not fabricate a voltage. Rising or stable voltage is not a USB
-flag and never overrides a confirmed charging indication. Tune only with bench
+full state does not fabricate a voltage. Rising or stable voltage is never a USB
+flag. Tune only with bench
 evidence; record changed coefficients here.
 
 Sampler/model state is single-writer. Pack the externally visible snapshot into
@@ -142,13 +145,14 @@ Use existing Baby Control service `a1b2c3d4-1234-5678-9abc-def012345678`, Comman
 `a1b2c3d4-1234-5678-9abc-def012345679` and Status
 `a1b2c3d4-1234-5678-9abc-def01234567a` as defined in the GATT profile. Add bare `GET_BATTERY` parsing; reject
 arguments/prefix variants. Reply through EventBus using
-`BATTERY:<mv>,<pct>,<C|N|F|U|X>`. Unknown/unsupported serialize -1,-1. Buffer
+`BATTERY:<mv>,<pct>,<C|N|F|U|X>`. Unsupported and unavailable readings serialize
+-1,-1; valid but ambiguous readings serialize their numeric pair with U. Buffer
 21 bytes including NUL suffices for `BATTERY:4500,100,F`; never send truncation.
 No new characteristic, MTU increase, credentials or plaintext secret is added.
 
 `GET /battery` returns exactly the four BatteryStatus fields through the same
-cached value. All states return HTTP200, with null for both numbers in unknown
-and unsupported states. Add an injected provider to HttpServer rather than a
+cached value. All states return HTTP200. Unsupported/unavailable measurements
+use two nulls; ambiguous charge evidence preserves both valid numbers with unknown. Add an injected provider to HttpServer rather than a
 link-time src dependency so Unity suites still link. The SSE EventBus uses the
 identical token and existing JSON encoder. The app obtains the initial reading
 on demand; ordinary STATUS and SSE transport snapshots retain existing semantics.
@@ -227,8 +231,8 @@ When charging stops, keep sampling until it either qualifies for full or resumes
 charge; after a valid non-charging decision sleep with held white/full or off.
 No camera/storage/radio startup is permitted in this transition. Full and ordinary
 non-charging states use a ten-second timer probe; unknown also retries after ten
-seconds with LED off. The initial confirmation can cost one additional second,
-keeping charge detection under 15 seconds. The fixed white consumes battery
+seconds with LED off. The initial probe can take one additional actual sample; sparse probes may
+need tens of seconds or never yield charge evidence on a flat plateau. The fixed white consumes battery
 current even unplugged, as explicitly accepted; do not claim USB detection or
 minimum-chip-only sleep current. Measure total current for dark probing,
 white-held sleep and charge-only blinking on the real board.
@@ -275,6 +279,125 @@ not execute those suites without hardware. Host tests provide executed policy
 coverage. Format changed C++ with clang-format and check --dry-run --Werror.
 Run `./features.sh check`; orchestrator records test outcomes as tested: lines.
 
+### 4.8 Physical signal ambiguity — bounded inference correction
+
+Evidence supplied by the orchestrator: `/tmp/baby-battery-real-watch.jsonl`,
+2026-12-13. The 23 explicitly USB-absent samples span 45.5 seconds and retain
+`charging` while voltage moves 4065 → 4026 (after two seconds) → 4016 mV.
+After USB returns, voltage steps 4016 → 4094 (two seconds) → 4103 mV and then
+plateaus. These are persistent steps followed by plateaus, not continuous ramps.
+USB-connected stationary samples also fluctuate around 4065..4084 mV.
+The observations disprove HIGH => charging on this board. They do not identify
+the exact analog cause: the official schematic feeds LED3/R43 from VBAT, so a
+missing VBUS pull-up is not an established explanation. STAT gate voltage in
+both power conditions would be needed to distinguish analog causes.
+
+No existing VBUS measurement is shown: VBUS connects to the Type-C power pins,
+charger VIN, power-path circuitry and protection; the exposed ADC divider senses
+VBAT. Type-C CC pins have passive resistors, no readable PD controller. Neither
+CH32's digital register/ADC protocol nor ETA6098 exposes a VBUS register. The
+3V3 rail is regulated on both sources. USB Serial/JTAG enumeration/SOF/DTR or an
+OS serial-device entry indicates a USB data host/session, not electrical VBUS:
+a charger, power bank, charge-only cable or suspended host breaks that equivalence.
+Espressif documents external GPIO/ADC sensing for self-powered S3 VBUS monitoring;
+the internal PHY is not an unused built-in VBUS voltmeter. Do not toggle BAT_EN
+to discover the source: that could simply power the board off.
+
+Approved software-only policy (provisional thresholds, no USB guarantee):
+
+1. Separate voltage validity from charge-signal validity. Valid ADC always keeps
+   the filtered voltage and percent. Invalid ADC gives U with both missing values.
+   A missing/ambiguous charge signal gives U with the numeric pair still present.
+2. Debounced LOW remains evidence that STAT is not asserted. LOW plus high/stable
+   voltage can qualify F with the existing estimated-full thresholds/hysteresis.
+   HIGH at boot or on a plateau gives U; it does not start a white blink by itself.
+3. Detect **persistent level steps**, not an endlessly required rising slope.
+   Retain a prior approximately ten-second voltage median and recent median;
+   examine changes within a thirty-second history. Initial candidate threshold:
+   four raw ADC steps (about 39 mV at the nominal conversion), beyond the roughly
+   two-step/20 mV fluctuations seen in this trace. Require the new level to remain
+   across at least two subsequent five-second observation buckets (about ten
+   seconds). A rise qualifies C = probable charge; a fall qualifies N = probable
+   net discharge/no charge detected. These are estimates, not physical proof of
+   charger current or VBUS. Known camera/radio/large-transfer load changes clear
+   trend evidence and require a new stable baseline; a load rebound can mimic
+   connection, and load growth can mimic disconnection.
+4. Give C/N evidence a bounded ninety-second lifetime after its last qualified
+   step. A flat HIGH signal does not renew that confidence. Opposite qualified
+   evidence overrides it; otherwise expiry returns U while retaining current
+   voltage/percent. Ninety seconds is an explicit confidence/power policy, not a
+   physically validated charge interval. This necessarily allows white blinking
+   to stop while a real connected charger remains on a flat/CV plateau. A new
+   session already charging with no observable step can remain U indefinitely.
+5. Keep F explicitly estimated. LOW plus high/stable voltage may establish it;
+   prior F may retain its voltage hysteresis until a qualified new charging rise
+   or voltage decline changes the estimate. HIGH alone must not replace F with C.
+   Red critical errors retain priority; U/N restore ordinary status indication.
+6. Persist the compact bucket/evidence record in checked RTC POD memory, with
+   elapsed durations rather than boot-local millis values. Ten-second sleep
+   probes provide sparse evidence; require actual distinct observations and do
+   not fabricate ten samples from elapsed sleep. Unknown/N use deep sleep and
+   periodic probes; C uses the existing lightweight blinking monitor until the
+   confidence expires or evidence changes; F uses held white plus probes. Clear
+   stale trend/confidence after reset or uncertain elapsed/load transitions.
+   Detection may take tens of seconds or remain unknown; remove the universal
+   fifteen-second detection promise. Compile-check the retained-record budget
+   (<=128 B) and fixed normal-RAM budget before accepting the bucket layout.
+
+The threshold and lifetime above are provisional observable-policy parameters,
+not calibration evidence. They are sufficient to define hostile tests against
+this trace, Wi-Fi noise, load changes, charging plateaus, startup already charging,
+sparse sleep probes and unavailable readings as executable regression fixtures. No
+software-only threshold can guarantee correct charge/USB classification here.
+
+Implementation: previous reference is the average of two observed five-second
+bucket medians (the median of an even pair); both candidate bucket medians must
+exceed the same +/-39 mV reference. Buckets close only on a real observation;
+there is no catch-up loop making synthetic sleep samples. A qualified step
+re-anchors the reference, so unchanged voltage cannot refresh the ninety-second
+confidence. Gaps over fifteen seconds clear observation history. The RTC record
+is POD, compile-bounded to 128 B, and its layout version changed BAT1 to BAT2.
+
+Known load boundaries queue an atomic invalidation; only tick mutates the RTC
+model. Invalidation preserves only an already established full flag, clears the
+old median/bucket/C/N evidence, and takes a fresh reading to revalidate full
+hysteresis immediately; invalid ADC clears full normally. Overlapping sustained capture/preview, HTTP photo/preview/perftest/upload,
+and Wi-Fi join/scan operations have a counted inhibition until the last owner
+ends. Upload admission, owner identity and its load reservation are linearized
+under one short portMUX critical section (atomics/state only), closed before
+server stop and reopened on start. Cancel/finish/late disconnect releases exactly
+once; an old owner cannot clear the new owner or file slot. A host test suspends
+reservation while another thread closes admission. Photo/preview response
+ownership uses the existing shared allocation and
+RAII cleanup on normal completion, abort and early return. The capture counter
+ends after preview frame release, before the drain gate reports idle. Radio
+start/stop/connect/disconnect and actual modem power-save changes invalidate the
+baseline; telemetry, SSE heartbeats and small status requests do not. Operational
+startup invalidates, timer-only probes do not. After shutdown changes load, an
+explicit tick consumes invalidation before deep-sleep reset, even inside the
+normal one-second sampling interval. This may turn C into numeric U immediately
+on entry to sleep: the prior load's evidence cannot certify the new context.
+
+Contract impact: keep the current five state codes and four JSON fields, but U
+allows either two valid values or two missing values; never a half-known pair.
+X still requires two missing values and supported=false. C/N/F require numeric
+pairs and supported=true. State wording/UI must make C/N inference explicit
+(e.g. “Charge probable”, “Décharge probable”, “État de charge indéterminé”).
+Existing strict clients reject numeric U, so contract, firmware and app must be
+updated together. No USB boolean or new universal detection deadline is proposed.
+
+Primary references for this correction:
+- [Official Waveshare Rev1.1 schematic](https://files.waveshare.com/wiki/ESP32-S3-CAM-OVxxxx/ESP32-S3-CAM-OVxxxx_Rev1.1.pdf):
+  BAT/EXIO/Type-C wiring, including VBAT-fed LED3/R43.
+- [Espressif self-powered USB guidance](https://docs.espressif.com/projects/esp-iot-solution/en/latest/usb/usb_overview/usb_device_self_power.html):
+  external VBUS sensing is needed; no native internal-PHY voltage detector.
+- [Espressif USB device hardware connection](https://docs.espressif.com/projects/esp-usb/en/latest/esp32s3/usb_device.html):
+  external divider/comparator monitoring for a self-powered S3.
+- Context7 `/espressif/esp-idf`, queried for self-powered VBUS monitoring on
+  2026-12-13; no new hardware action performed for this correction. A second
+  Context7 check confirmed static portMUX initialization and task critical-section
+  APIs for the short upload reservation transaction; no I/O runs inside it.
+
 ## 5. Commit Plan
 
 1. `feat(esp32): add battery estimation model` — portable model, packed snapshot
@@ -320,8 +443,10 @@ Run `./features.sh check`; orchestrator records test outcomes as tested: lines.
 
 - User story: charge can be detected from sleep without activating services.
 - Real PoC: issue SLEEP; observe acknowledgement and radio teardown. Plug USB at
-  an arbitrary phase; white blinking begins within 15 seconds. After charging
-  stops at high voltage observe stable white, then unplug and observe eventual
+  an arbitrary phase; record whether a qualifying step gives probable-charge
+  blinking, without a fixed deadline or a guaranteed result on a flat voltage.
+  After LOW/high/stable voltage qualifies full, observe steady white, then
+  unplug and observe eventual
   estimate revision with decreasing voltage. Press short and long in monitor
   mode, including immediately around a scheduled timer wake.
 - Assertions: timer-only `battery: timer probe` / `battery: monitor only` have no

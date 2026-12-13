@@ -476,6 +476,8 @@ static void shutdownRadiosAndDeepSleep() {
         noteActivity();
         return;
     }
+    batteryMonitor::loadChanged();          // camera/radios/storage now off: new load baseline
+    batteryMonitor::tick(millis(), false);  // commit invalidation to RTC before reset
     rgbLed::prepareForSleep(battery::sleepWhite(batteryMonitor::snapshot()));
 #else
     usbMsc::prepareForSleep();

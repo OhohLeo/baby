@@ -78,6 +78,7 @@ void setup() {
 #if !defined(BOARD_WAVESHARE_POC)
     power::beginBatteryMonitoring(true);
 #endif
+    batteryMonitor::loadChanged();  // actual operational startup, never timer-only probes
     s_batteryPumpOwner = xTaskGetCurrentTaskHandle();
     cooperativeWait::setPump(pumpBatteryDuringWait);
     // Start dark, including after a deep-sleep wake. The self-test verdict

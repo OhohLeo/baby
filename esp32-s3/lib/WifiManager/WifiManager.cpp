@@ -4,6 +4,7 @@
 #include <esp_coexist.h>
 #include <esp_wifi.h>
 
+#include "BatteryMonitor.h"
 #include "Config.h"
 #include "Logger.h"
 
@@ -110,6 +111,7 @@ void disablePowerSave() {
     // this on every GET /photos/{id}, and a per-download line would drown
     // the feed.
     if (prev != WIFI_PS_NONE) {
+        batteryMonitor::loadChanged();
         LOG_INFO(TAG_WIFI, "WiFi power save disabled (BLE down, ps=%d)", static_cast<int>(now));
     }
 }
@@ -152,6 +154,7 @@ void cancelAsync() {
     if (s_asyncKind == AsyncKind::None) {
         return;
     }
+    batteryMonitor::endLoad();
     LOG_INFO(TAG_WIFI, "Cancelling in-flight async Wi-Fi op");
     if (s_asyncKind == AsyncKind::ScanRunning || s_asyncKind == AsyncKind::ScanSettle) {
         WiFi.scanDelete();
@@ -179,6 +182,7 @@ bool beginConnect(const String& ssid, const String& password, WifiMode resultMod
     if (resultMode != WifiMode::STA && resultMode != WifiMode::HOTSPOT) {
         return false;
     }
+    batteryMonitor::beginLoad();
     const char* label = (resultMode == WifiMode::HOTSPOT) ? "HOTSPOT" : "STA";
     LOG_INFO(TAG_WIFI, "Connecting to %s: %s (async)", label, ssid.c_str());
 
@@ -213,6 +217,7 @@ AsyncPoll pollConnect() {
         currentMode = s_connectResultMode;
         preferWifiCoex();
         s_asyncKind = AsyncKind::None;
+        batteryMonitor::endLoad();
         const char* label = (currentMode == WifiMode::HOTSPOT) ? "HOTSPOT" : "STA";
         // assoc/RSSI/channel/PHY in the success line: the bench (and any
         // slow-join report) reads link quality straight off the serial log.
@@ -236,6 +241,7 @@ AsyncPoll pollConnect() {
                   static_cast<int>(WiFi.status()), WiFi.localIP().toString().c_str());
         WiFi.disconnect(false, true);
         s_asyncKind = AsyncKind::None;
+        batteryMonitor::endLoad();
         // The attempt is over and the session continues over BLE: without
         // this, beginConnect's PREFER_WIFI outlives the failed attempt and
         // the follow-on BLE-only session runs Wi-Fi-biased (dropped Status
@@ -338,6 +344,7 @@ void restoreLinkPowerAfterBle() {
 }
 
 void disconnect() {
+    batteryMonitor::loadChanged();
     cancelAsync();
     enableModemSleepForBle();
     WiFi.disconnect(true, true);
@@ -401,6 +408,7 @@ bool beginScan() {
     if (isAsyncBusy()) {
         return false;
     }
+    batteryMonitor::beginLoad();
     s_scanStayAssociated = (currentMode == WifiMode::STA || currentMode == WifiMode::HOTSPOT) &&
                            WiFi.status() == WL_CONNECTED;
     s_modeBeforeScan = currentMode;
@@ -414,6 +422,7 @@ bool beginScan() {
                               cfg::WIFI_SCAN_ASYNC_MS_PER_CHANNEL);
         if (started != WIFI_SCAN_RUNNING && started < 0) {
             LOG_WARNING(TAG_WIFI, "Wi-Fi async scan failed to start (n=%d)", started);
+            batteryMonitor::endLoad();
             return false;
         }
         s_asyncKind = AsyncKind::ScanRunning;
@@ -504,6 +513,7 @@ AsyncPoll pollScan(String* out, size_t maxCount, size_t* written) {
         if (started != WIFI_SCAN_RUNNING && started < 0) {
             LOG_WARNING(TAG_WIFI, "Wi-Fi async scan failed to start (n=%d)", started);
             s_asyncKind = AsyncKind::None;
+            batteryMonitor::endLoad();
             return AsyncPoll::Failed;
         }
         s_asyncKind = AsyncKind::ScanRunning;
@@ -520,6 +530,7 @@ AsyncPoll pollScan(String* out, size_t maxCount, size_t* written) {
     }
 
     s_asyncKind = AsyncKind::None;
+    batteryMonitor::endLoad();
     if (n < 0) {
         LOG_WARNING(TAG_WIFI, "Wi-Fi scan failed (n=%d)", n);
         WiFi.scanDelete();

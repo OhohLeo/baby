@@ -15,17 +15,33 @@ struct Reading {
     bool charging;
 };
 // POD by design: retained across deep-sleep reset, never contains pointers.
+// Fixed, POD history. A digital HIGH is ambiguous without voltage evidence.
 struct Model {
     uint16_t samples[5];
+    uint16_t bucketSamples[5];
+    uint16_t previous[2];
+    uint16_t trendReference;
+    uint16_t highMin;
+    uint16_t highMax;
+    uint32_t lastObservation;
+    uint32_t bucketSince;
+    uint32_t referenceSince;
+    uint32_t confidenceSince;
+    uint32_t candidateSince;
     uint8_t count;
     uint8_t next;
+    uint8_t bucketCount;
+    uint8_t bucketNext;
+    uint8_t previousCount;
     uint8_t chargeCount;
+    uint8_t trendCount;
+    int8_t trendDirection;
+    State inferred;
+    bool observed;
     bool lastCharge;
     bool candidate;
     bool full;
-    uint16_t highMin;
-    uint16_t highMax;
-    uint32_t candidateSince;
+    bool confident;
 };
 Snapshot unknown();
 Snapshot unsupported();

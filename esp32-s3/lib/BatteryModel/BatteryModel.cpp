@@ -25,65 +25,135 @@ uint8_t percent(uint16_t mv) {
     }
     return 100;
 }
+namespace {
+// Provisional inference policy, not VBUS detection or calibrated charge current.
+constexpr uint32_t kBucketMs = 5000;
+constexpr uint32_t kReferenceMs = 30000;
+constexpr uint32_t kConfidenceMs = 90000;
+constexpr int kStepMv = 39;  // four nominal ADC counts; observed Wi-Fi noise ~20 mV
+uint16_t median(const uint16_t* values, uint8_t count) {
+    uint16_t sorted[5];
+    std::copy(values, values + count, sorted);
+    std::sort(sorted, sorted + count);
+    return sorted[count / 2];
+}
+void finishBucket(Model& model, uint32_t now) {
+    const uint16_t value = median(model.bucketSamples, model.bucketCount);
+    if (model.previousCount == 2) {
+        if (model.trendCount == 0) {
+            model.trendReference = (model.previous[0] + model.previous[1]) / 2;
+        }
+        const int difference = static_cast<int>(value) - model.trendReference;
+        const int8_t direction = difference >= kStepMv ? 1 : difference <= -kStepMv ? -1 : 0;
+        if (direction != 0 && static_cast<uint32_t>(now - model.referenceSince) <= kReferenceMs) {
+            if (direction != model.trendDirection) {
+                model.trendDirection = direction;
+                model.trendCount = 1;
+            } else {
+                ++model.trendCount;
+            }
+            if (model.trendCount >= 2) {
+                // LOW cannot provide supporting charge evidence. A downward step
+                // remains evidence of probable net discharge in either polarity.
+                model.inferred = direction > 0 && model.lastCharge ? State::Charging
+                                 : direction < 0                   ? State::NotCharging
+                                                                   : State::Unknown;
+                model.confident = model.inferred != State::Unknown;
+                model.confidenceSince = now;
+                if (model.inferred == State::Charging) model.full = false;
+                // Re-anchor: a plateau must never refresh confidence in itself.
+                model.previous[0] = model.previous[1] = value;
+                model.referenceSince = now;
+                model.trendCount = 0;
+                model.trendDirection = 0;
+            }
+        } else {
+            model.trendCount = 0;
+            model.trendDirection = 0;
+        }
+    }
+    if (model.trendCount == 0) {
+        model.previous[0] = model.previous[1];
+        model.previous[1] = value;
+        if (model.previousCount < 2) ++model.previousCount;
+        model.referenceSince = now;
+    }
+    model.bucketCount = model.bucketNext = 0;
+    model.bucketSince = now;
+}
+bool hasValues(Snapshot value) {
+    return value.voltageMv >= 2500 && value.voltageMv <= 4500 && value.levelPct >= 0 &&
+           value.levelPct <= 100;
+}
+}  // namespace
 Snapshot observe(Model& model, Reading reading, uint32_t elapsedMs) {
     if (!reading.valid || reading.voltageMv < 2500 || reading.voltageMv > 4500) {
         model = Model{};
         return unknown();
     }
+    // Sparse timer observations are real samples. A long gap cannot stand in
+    // for a stable measured plateau, full qualification, or a stale baseline.
+    if (model.observed && static_cast<uint32_t>(elapsedMs - model.lastObservation) > 15000)
+        model = Model{};
+    if (!model.observed) {
+        model.observed = true;
+        model.bucketSince = elapsedMs;
+    }
+    model.lastObservation = elapsedMs;
+    if (model.bucketCount != 0 && static_cast<uint32_t>(elapsedMs - model.bucketSince) >= kBucketMs)
+        finishBucket(model, elapsedMs);
+    model.bucketSamples[model.bucketNext] = reading.voltageMv;
+    model.bucketNext = (model.bucketNext + 1U) % 5U;
+    if (model.bucketCount < 5) ++model.bucketCount;
     model.samples[model.next] = reading.voltageMv;
     model.next = (model.next + 1U) % 5U;
     if (model.count < 5) ++model.count;
-    uint16_t sorted[5];
-    std::copy(model.samples, model.samples + model.count, sorted);
-    std::sort(sorted, sorted + model.count);
-    const uint16_t mv = sorted[model.count / 2];
+    const uint16_t mv = median(model.samples, model.count);
     if (model.chargeCount == 0 || reading.charging != model.lastCharge) {
         model.chargeCount = 1;
         model.lastCharge = reading.charging;
         model.candidate = false;
-        model.full = false;
-        return unknown();
-    }
-    model.chargeCount = 2;
-    State state = State::NotCharging;
-    if (reading.charging) {
-        model.candidate = model.full = false;
-        state = State::Charging;
     } else {
-        if (model.full && mv < 4100) model.full = false;
-        if (!model.full && mv >= 4150) {
-            if (!model.candidate) {
-                model.candidate = true;
+        model.chargeCount = 2;
+    }
+    if (model.confident &&
+        static_cast<uint32_t>(elapsedMs - model.confidenceSince) >= kConfidenceMs)
+        model.confident = false;
+    if (model.full && mv < 4100) model.full = false;
+    if (model.chargeCount >= 2 && !model.lastCharge && !model.full && mv >= 4150) {
+        if (!model.candidate) {
+            model.candidate = true;
+            model.candidateSince = elapsedMs;
+            model.highMin = model.highMax = mv;
+        } else {
+            model.highMin = std::min(model.highMin, mv);
+            model.highMax = std::max(model.highMax, mv);
+            if (model.highMax - model.highMin > 30) {
                 model.candidateSince = elapsedMs;
                 model.highMin = model.highMax = mv;
-            } else {
-                model.highMin = std::min(model.highMin, mv);
-                model.highMax = std::max(model.highMax, mv);
-                if (model.highMax - model.highMin > 30) {
-                    model.candidateSince = elapsedMs;
-                    model.highMin = model.highMax = mv;
-                } else if (static_cast<uint32_t>(elapsedMs - model.candidateSince) >= 30000) {
-                    model.full = true;
-                }
+            } else if (static_cast<uint32_t>(elapsedMs - model.candidateSince) >= 30000) {
+                model.full = true;
+                model.confident = false;
             }
-        } else if (mv < 4150) {
-            model.candidate = false;
         }
-        if (model.full) state = State::FullEstimated;
+    } else if (mv < 4150 || model.lastCharge) {
+        model.candidate = false;
     }
+    const State state = model.full        ? State::FullEstimated
+                        : model.confident ? model.inferred
+                                          : State::Unknown;
     return {static_cast<int16_t>(mv), static_cast<int16_t>(percent(mv)), state};
 }
 uint32_t pack(Snapshot snapshot) {
     const uint32_t state = static_cast<uint32_t>(snapshot.state);
-    if (snapshot.state == State::Unknown || snapshot.state == State::Unsupported)
-        return state << 20U;
+    if (snapshot.state == State::Unsupported || !hasValues(snapshot)) return state << 20U;
     return static_cast<uint32_t>(snapshot.voltageMv) |
            (static_cast<uint32_t>(snapshot.levelPct) << 13U) | (state << 20U);
 }
 Snapshot unpack(uint32_t packed) {
     const State state = static_cast<State>((packed >> 20U) & 7U);
     if (state == State::Unsupported) return unsupported();
-    if (state == State::Unknown) return unknown();
+    if (state == State::Unknown && (packed & 8191U) == 0) return unknown();
     return {static_cast<int16_t>(packed & 8191U), static_cast<int16_t>((packed >> 13U) & 127U),
             state};
 }
@@ -113,7 +183,7 @@ bool formatToken(Snapshot snapshot, char* out, size_t capacity) {
 bool formatJson(Snapshot snapshot, char* out, size_t capacity) {
     if (out == nullptr || capacity == 0) return false;
     int size = 0;
-    if (snapshot.state == State::Unknown || snapshot.state == State::Unsupported) {
+    if (snapshot.state == State::Unsupported || !hasValues(snapshot)) {
         size = snprintf(
             out, capacity,
             "{\"supported\":%s,\"voltage_mv\":null,\"level_pct\":null,\"charge_state\":\"%s\"}",

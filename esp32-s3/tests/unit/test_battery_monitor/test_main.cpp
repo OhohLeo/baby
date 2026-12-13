@@ -16,8 +16,7 @@ void testCachedSnapshotDoesNotReadHardware() {
     for (unsigned i = 0; i < 100; ++i) {
         const auto value = batteryMonitor::snapshot();
         TEST_ASSERT_EQUAL(3920, value.voltageMv);
-        TEST_ASSERT_EQUAL(static_cast<int>(battery::State::Charging),
-                          static_cast<int>(value.state));
+        TEST_ASSERT_EQUAL(static_cast<int>(battery::State::Unknown), static_cast<int>(value.state));
     }
     TEST_ASSERT_EQUAL(count, reads);
 }

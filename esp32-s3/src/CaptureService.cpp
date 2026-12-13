@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 
+#include "BatteryMonitor.h"
 #include "BleConnectivity.h"
 #include "CameraHandler.h"
 #include "ClockCodec.h"
@@ -290,6 +291,7 @@ void photoCaptureTask(void* /*param*/) {
         s_captureGate.captureCompleted();
         // Strictly after the give and the clear — see producePendingPreview().
         producePendingPreview();
+        batteryMonitor::endLoad();  // after held preview frame release, before drain succeeds
         s_captureGate.workerFinished();
     }
 }
@@ -317,6 +319,7 @@ bool request(bool waitForDone, uint32_t maxWaitMs) {
         LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture busy or shutdown intake closed");
         return false;
     }
+    batteryMonitor::beginLoad();
     // Claim before notify so a concurrent BLE CAPTURE / button press sees busy.
     // tryAccept atomically owns the request until the worker publishes its result.
     // Drain the previous attempt's give (safe: inFlight==false above means the

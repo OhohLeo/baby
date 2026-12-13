@@ -11,12 +11,14 @@
 #include <atomic>
 #include <memory>
 
+#include "BatteryMonitor.h"
 #include "CameraHandler.h"
 #include "CameraSettingsCodec.h"
 #include "ClockCodec.h"
 #include "Config.h"
 #include "DeepSleep.h"
 #include "EventBus.h"
+#include "LoadAdmission.h"
 #include "Logger.h"
 #include "PhotoStore.h"
 #include "PreviewStore.h"
@@ -36,10 +38,9 @@ static AsyncEventSource s_events("/events");
 static bool s_routesRegistered = false;
 static bool serverRunning = false;
 
-// True from the first upload chunk to the last. Atomic now: the upload callbacks
-// run on the AsyncTCP task (Core 1) while transport::switchBusy() reads this on
-// loopTask (Core 0).
-static std::atomic<bool> s_uploadInFlight{false};
+// Upload admission and its counted load reservation share a short critical
+// section across AsyncTCP callbacks and loopTask stop/restart.
+static batteryMonitor::LoadAdmission s_uploadLoad;
 
 static httpServer::ActivityCallback s_activityCallback = nullptr;
 static httpServer::TransferPowerHook s_transferPowerHook = nullptr;
@@ -50,6 +51,16 @@ static httpServer::CaptureResultProbe s_captureResultProbe = nullptr;
 static httpServer::SleepHandler s_sleepHandler = nullptr;
 static httpServer::BatteryProvider s_batteryProvider = nullptr;
 static httpServer::LogStreamControl s_logStreamControl = nullptr;
+
+// Same shared allocation already needed by each photo response. Aliasing the
+// value keeps the load active until every filler/disconnect owner releases it,
+// including failures and overlapping transfers. Small telemetry never uses it.
+template <typename T>
+struct MeasuredTransfer {
+    T value;
+    explicit MeasuredTransfer(T initial = {}) : value(initial) { batteryMonitor::beginLoad(); }
+    ~MeasuredTransfer() { batteryMonitor::endLoad(); }
+};
 
 // --- SSE listener bookkeeping ----------------------------------------------
 //
@@ -210,7 +221,6 @@ void uploadBegin(AsyncWebServerRequest* request, const String& filename) {
     s_upload.failed = false;
     s_upload.path = "";
     s_upload.owner = request;
-    s_uploadInFlight.store(true);
 
     storage::SdLock guard;
     if (!guard.held()) {
@@ -280,7 +290,7 @@ void uploadFinish(AsyncWebServerRequest* request, size_t total) {
     // never erase the file this response reports as stored.
     s_upload.path = "";
     s_upload.owner = nullptr;
-    s_uploadInFlight.store(false);
+    s_uploadLoad.release(request);
     if (s_upload.failed) {
         sendError(request, 507, "storage full");
         return;
@@ -296,7 +306,10 @@ void uploadFinish(AsyncWebServerRequest* request, size_t total) {
 
 // There is no UPLOAD_FILE_ABORTED callback in async; a client that vanishes
 // mid-transfer surfaces as a disconnect instead.
-void uploadAbort() {
+void uploadAbort(AsyncWebServerRequest* request) {
+    // A completed request can disconnect after the next upload already owns
+    // this slot. It must not close/remove the new request's file or owner.
+    if (s_upload.owner != request) return;
     storage::SdLock guard;
     if (s_upload.file) {
         s_upload.file.close();
@@ -312,7 +325,7 @@ void uploadAbort() {
     }
     s_upload.path = "";
     s_upload.owner = nullptr;
-    s_uploadInFlight.store(false);
+    s_uploadLoad.release(request);
 }
 
 }  // namespace
@@ -325,11 +338,11 @@ static void handleUploadChunk(AsyncWebServerRequest* request, const String& file
         // server two concurrent uploads were structurally impossible, so the
         // shared File handle was safe; under async they are trivially possible
         // and would interleave into the same handle.
-        if (s_uploadInFlight.load()) {
+        if (!s_uploadLoad.acquire(request)) {
             sendError(request, 409, "UPLOAD_IN_PROGRESS");
             return;
         }
-        request->onDisconnect(uploadAbort);
+        request->onDisconnect([request]() { uploadAbort(request); });
         uploadBegin(request, filename);
     }
     if (s_upload.owner != request) {
@@ -345,11 +358,11 @@ static void handleUploadBody(AsyncWebServerRequest* request, uint8_t* data, size
                              size_t index, size_t total) {
     if (index == 0) {
         noteActivity();
-        if (s_uploadInFlight.load()) {
+        if (!s_uploadLoad.acquire(request)) {
             sendError(request, 409, "UPLOAD_IN_PROGRESS");
             return;
         }
-        request->onDisconnect(uploadAbort);
+        request->onDisconnect([request]() { uploadAbort(request); });
         uploadBegin(request, "upload.bin");
     }
     if (s_upload.owner != request) {
@@ -389,7 +402,8 @@ static void sendPreview(AsyncWebServerRequest* request, uint32_t id,
     // captured by the filler and released on disconnect. Deliberately NOT the
     // raw-pointer beginResponse overload: whether that one copies is
     // version-dependent, and guessing wrong here is a use-after-free.
-    auto held = std::make_shared<previewStore::Handle>(preview);
+    auto owner = std::make_shared<MeasuredTransfer<previewStore::Handle>>(preview);
+    std::shared_ptr<previewStore::Handle> held(owner, &owner->value);
     AsyncWebServerResponse* response =
         request->beginResponse(cfg::HTTP_CONTENT_TYPE_JPEG, preview.len,
                                [held](uint8_t* buffer, size_t maxLen, size_t index) -> size_t {
@@ -441,7 +455,8 @@ static void servePhoto(AsyncWebServerRequest* request, uint32_t id, bool wantPre
     std::array<char, cfg::FILENAME_BUF_SIZE> path{};
     deepsleep::generateFilename(path.data(), path.size(), static_cast<int32_t>(id));
 
-    auto file = std::make_shared<File>();
+    auto owner = std::make_shared<MeasuredTransfer<File>>();
+    std::shared_ptr<File> file(owner, &owner->value);
     size_t expected = 0;
     uint32_t takenAt = 0;
     {
@@ -681,8 +696,9 @@ static void handleGetPerftest(AsyncWebServerRequest* request) {
     }
     total = std::min(kMaxBytes, std::max(kMinBytes, total));
 
+    auto load = std::make_shared<MeasuredTransfer<uint8_t>>();
     request->send("application/octet-stream", total,
-                  [total](uint8_t* buffer, size_t maxLen, size_t index) -> size_t {
+                  [total, load](uint8_t* buffer, size_t maxLen, size_t index) -> size_t {
                       if (index >= total) {
                           return 0;
                       }
@@ -1083,6 +1099,7 @@ void start() {
         s_routesRegistered = true;
     }
 
+    s_uploadLoad.open();
     s_server.begin();
     serverRunning = true;
     s_lastHeartbeatMs = millis();
@@ -1107,6 +1124,7 @@ void stop() {
     if (!serverRunning) {
         return;
     }
+    s_uploadLoad.close();  // close admission/reservation before asynchronous teardown
     // A pause must never outlive the server. stop() runs mid-switch, from the
     // Wi-Fi surface teardown, from the BLE-central-gone path and pre-sleep.
     resolvePaused(s_pendingCapture, 503, "server stopping");
@@ -1125,7 +1143,7 @@ void stop() {
     // An upload torn down with the server never reaches its final chunk, so
     // clear the flag here too — otherwise isUploading() latches true across a
     // restart and every later SWITCH is rejected as busy.
-    s_uploadInFlight.store(false);
+    s_uploadLoad.close();
     LOG_INFO(TAG_HTTP, "HTTP server stopped");
 }
 
@@ -1306,7 +1324,7 @@ bool renderBattery(char* out, size_t capacity) {
 
 void setLogStreamControl(LogStreamControl control) { s_logStreamControl = control; }
 
-bool isUploading() { return s_uploadInFlight.load(); }
+bool isUploading() { return s_uploadLoad.active(); }
 
 size_t renderClockState(bool known, uint32_t utc, int16_t utcOffset, char* out, size_t n) {
     if (out == nullptr || n == 0) {

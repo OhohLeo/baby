@@ -19,25 +19,81 @@ int main() {
  assert(adcToMillivolts(413, mv) && mv == 3997);
  assert(percent(3300)==0 && percent(4200)==100);
  assert(percent(2500)==0 && percent(4500)==100 && percent(3950)==72);
+ // A HIGH level is ambiguous even at full voltage: never infer a charger
+ // from a flat signal, including many minutes of valid observations.
  Model m{};
- assert(observe(m, {true,4200,true}, 0).state == State::Unknown);
- assert(observe(m, {true,4200,true}, 1000).state == State::Charging);
- for (unsigned t=2000;t<40000;t+=1000)
-   assert(observe(m, {true,4200,true}, t).state == State::Charging);
  Snapshot s;
- for (unsigned t=40000;t<=75000;t+=1000) s=observe(m,{true,4190,false},t);
- assert(s.state == State::FullEstimated);
- // Isolated capture droop is rejected by the median.
- s=observe(m,{true,3700,false},76000);
- assert(s.state == State::FullEstimated);
- for (unsigned t=77000;t<82000;t+=1000) s=observe(m,{true,4050,false},t);
- assert(s.state == State::NotCharging);
- s=observe(m,{false,0,false},82000);
+ for (unsigned t=0;t<=180000;t+=1000) {
+   s=observe(m,{true,4200,true},t);
+   assert(s.state==State::Unknown && s.voltageMv==4200 && s.levelPct==100);
+ }
+ // Persistent rising plateau qualifies probable charge; no continuous slope.
+ m={};
+ for (unsigned t=0;t<15000;t+=1000) s=observe(m,{true,4000,true},t);
+ for (unsigned t=15000;t<=30000;t+=1000) s=observe(m,{true,4065,true},t);
+ assert(s.state==State::Charging);
+ // Reproduce unplugging: one 39mV drop followed by a flat lower plateau.
+ for (unsigned t=31000;t<=50000;t+=1000) s=observe(m,{true,4026,true},t);
+ assert(s.state==State::NotCharging && s.voltageMv==4026);
+ // Reconnection is an upward step, not a forever-rising voltage.
+ for (unsigned t=51000;t<=70000;t+=1000) s=observe(m,{true,4103,true},t);
+ assert(s.state==State::Charging);
+ for (unsigned t=71000;t<=170000;t+=1000) s=observe(m,{true,4103,true},t);
+ assert(s.state==State::Unknown && s.voltageMv==4103);
+ // Ordinary two-count Wi-Fi fluctuation and isolated capture droop aren't proof.
+ m={};
+ for (unsigned t=0;t<=100000;t+=1000) {
+   const uint16_t voltage=t==34000?3800:(t%2000==0?4065:4084);
+   s=observe(m,{true,voltage,true},t);
+   assert(s.state==State::Unknown);
+ }
+ // A sub-threshold plateau stays ambiguous instead of treating ADC noise as USB.
+ m={};
+ for (unsigned t=0;t<15000;t+=1000) observe(m,{true,4000,true},t);
+ for (unsigned t=15000;t<=40000;t+=1000) s=observe(m,{true,4038,true},t);
+ assert(s.state==State::Unknown);
+ // The same C confidence expires across millis rollover on a flat plateau.
+ m={};
+ const uint32_t origin=0xffffd000U;
+ for (unsigned dt=0;dt<15000;dt+=1000) observe(m,{true,4000,true},origin+dt);
+ for (unsigned dt=15000;dt<=114000;dt+=1000) s=observe(m,{true,4065,true},origin+dt);
+ assert(s.state==State::Charging);
+ assert(observe(m,{true,4065,true},origin+115000).state==State::Unknown);
+ // LOW plus high/stable voltage still qualifies estimated full. No HIGH-only F.
+ m={};
+ for (unsigned t=0;t<=32000;t+=1000) s=observe(m,{true,4190,false},t);
+ assert(s.state==State::FullEstimated);
+ s=observe(m,{true,3700,false},33000);
+ assert(s.state==State::FullEstimated);
+ // An ambiguous HIGH alone does not erase the already established full estimate.
+ for (unsigned t=34000;t<=40000;t+=1000) s=observe(m,{true,4190,true},t);
+ assert(s.state==State::FullEstimated);
+ for (unsigned t=41000;t<60000;t+=1000) s=observe(m,{true,4050,true},t);
+ assert(s.state!=State::FullEstimated);
+ s=observe(m,{false,0,false},60000);
  assert(s.state==State::Unknown && s.voltageMv==-1 && s.levelPct==-1);
- for (unsigned t=83000;t<=112000;t+=1000) s=observe(m,{true,4200,false},t);
- assert(s.state != State::FullEstimated);
- s=observe(m,{true,4200,false},114000);
- assert(s.state == State::FullEstimated);
+ for (unsigned t=61000;t<90000;t+=1000) s=observe(m,{true,4200,false},t);
+ assert(s.state!=State::FullEstimated);
+ for (unsigned t=90000;t<=93000;t+=1000) s=observe(m,{true,4200,false},t);
+ assert(s.state==State::FullEstimated);
+ // Sparse timer probes supply actual observations, never invented intermediate ones.
+ m={};
+ observe(m,{true,4065,true},0);
+ observe(m,{true,4065,true},10000);
+ observe(m,{true,4026,true},20000);
+ assert(observe(m,{true,4026,true},30000).state==State::Unknown);
+ assert(observe(m,{true,4026,true},40000).state==State::NotCharging);
+ // A long gap cannot join stale reference/candidate observations into new proof.
+ m={};
+ observe(m,{true,4000,true},0);
+ observe(m,{true,4000,true},5000);
+ observe(m,{true,4100,true},10000);
+ s=observe(m,{true,4100,true},70000);
+ assert(s.state==State::Unknown && s.voltageMv==4100);
+ // Full qualification also needs observed continuity, not two samples 31s apart.
+ m={}; observe(m,{true,4200,false},0);
+ assert(observe(m,{true,4200,false},31000).state!=State::FullEstimated);
+ s={4200,100,State::FullEstimated};
  char token[21];
  assert(formatToken(s,token,sizeof(token)) && std::strcmp(token,"BATTERY:4200,100,F")==0);
  assert(!formatToken(s,token,8));
@@ -51,13 +107,23 @@ int main() {
  assert(formatJson(s,json,sizeof(json)));
  assert(std::strcmp(json,"{\"supported\":true,\"voltage_mv\":3920,\"level_pct\":72,\"charge_state\":\"charging\"}")==0);
  assert(std::strcmp(stateName(State::FullEstimated),"full_estimated")==0);
- // One atomic load carries an entire coherent tuple, including failed readings.
+ // U with valid voltage remains a coherent tuple on BOTH transports.
+ s={3920,72,State::Unknown};
+ assert(formatToken(s,token,sizeof(token)) && std::strcmp(token,"BATTERY:3920,72,U")==0);
+ assert(formatJson(s,json,sizeof(json)));
+ assert(std::strcmp(json,"{\"supported\":true,\"voltage_mv\":3920,\"level_pct\":72,\"charge_state\":\"unknown\"}")==0);
+ auto numericUnknown=unpack(pack(s));
+ assert(numericUnknown.state==State::Unknown && numericUnknown.voltageMv==3920 && numericUnknown.levelPct==72);
+ auto absentUnknown=unpack(pack(unknown()));
+ assert(absentUnknown.state==State::Unknown && absentUnknown.voltageMv==-1 && absentUnknown.levelPct==-1);
+ assert(formatJson(absentUnknown,json,sizeof(json)) && std::strstr(json,"\"voltage_mv\":null")!=nullptr);
+ // One atomic load carries an entire coherent tuple, including numeric U.
  std::atomic<uint32_t> cache{pack(unknown())};
- std::thread writer([&] {for(int i=0;i<100000;++i) cache.store(pack(i%2 ? Snapshot{3920,72,State::Charging} : unknown()));});
+ std::thread writer([&] {for(int i=0;i<100000;++i) cache.store(pack(i%2 ? Snapshot{3920,72,State::Unknown} : unknown()));});
  for(int i=0;i<100000;++i) {
    auto value=unpack(cache.load());
-   assert((value.state==State::Unknown && value.voltageMv==-1 && value.levelPct==-1) ||
-          (value.state==State::Charging && value.voltageMv==3920 && value.levelPct==72));
+   assert(value.state==State::Unknown && ((value.voltageMv==-1 && value.levelPct==-1) ||
+          (value.voltageMv==3920 && value.levelPct==72)));
  }
  writer.join();
  // Sleep/probe scheduling uses elapsed virtual time and unsigned wrap safely.

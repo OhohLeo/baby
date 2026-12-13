@@ -19,6 +19,10 @@ void test_battery_wire_and_estimation() {
     TEST_ASSERT_EQUAL_STRING("BATTERY:4200,100,F", token);
     value = battery::unpack(battery::pack(battery::unknown()));
     TEST_ASSERT_EQUAL(-1, value.voltageMv);
+    value = battery::unpack(battery::pack({3920, 72, battery::State::Unknown}));
+    TEST_ASSERT_EQUAL(3920, value.voltageMv);
+    TEST_ASSERT_EQUAL(72, value.levelPct);
+    TEST_ASSERT_EQUAL(static_cast<int>(battery::State::Unknown), static_cast<int>(value.state));
 }
 void setUp() {}
 void tearDown() {}
