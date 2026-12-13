@@ -1090,7 +1090,8 @@ void tick() {
                 // clamped to the buffer by handleGetPhotoIndex; min() keeps
                 // that true if the clamp ever changes.
                 const size_t max = std::min(static_cast<size_t>(limit), ids.size());
-                if (!photoStore::listIds(after, before, ids.data(), sizes.data(), max, count)) {
+                if (!photoStore::listIds(after, before, ids.data(), sizes.data(), nullptr, max,
+                                         count)) {
                     sendError(request.get(), 503, "storage unavailable");
                 } else {
                     JsonDocument out;

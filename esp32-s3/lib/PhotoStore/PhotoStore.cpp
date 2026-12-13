@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstring>
 
+#include "ClockCodec.h"
 #include "Config.h"
 #include "DeepSleep.h"
 #include "Logger.h"
@@ -182,8 +183,44 @@ uint32_t latestId() {
     return (s_nextId > 0) ? (s_nextId - 1u) : 0u;
 }
 
-bool listIds(uint32_t after, uint32_t before, uint32_t* outIds, uint32_t* outSizes, size_t max,
-             size_t& outCount) {
+bool entersPage(const uint32_t* ids, size_t count, size_t max, uint32_t id) {
+    if (max == 0) {
+        return false;
+    }
+    return count < max || id > ids[max - 1];
+}
+
+void insertNewest(uint32_t* ids, uint32_t* sizes, uint32_t* takenAt, size_t& count, size_t max,
+                  uint32_t id, uint32_t size, uint32_t entryTakenAt) {
+    // Insertion sort, descending, dropping the smallest once full. The caller
+    // wants the NEWEST `max`, and the directory hands entries back in no
+    // defined order — sorting after the fact would need the whole set in RAM,
+    // which is what the bound exists to avoid.
+    size_t pos = count;
+    while (pos > 0 && ids[pos - 1] < id) {
+        if (pos < max) {
+            ids[pos] = ids[pos - 1];
+            sizes[pos] = sizes[pos - 1];
+            if (takenAt != nullptr) {
+                takenAt[pos] = takenAt[pos - 1];
+            }
+        }
+        --pos;
+    }
+    if (pos < max) {
+        ids[pos] = id;
+        sizes[pos] = size;
+        if (takenAt != nullptr) {
+            takenAt[pos] = entryTakenAt;
+        }
+        if (count < max) {
+            ++count;
+        }
+    }
+}
+
+bool listIds(uint32_t after, uint32_t before, uint32_t* outIds, uint32_t* outSizes,
+             uint32_t* outTakenAt, size_t max, size_t& outCount) {
     outCount = 0;
     if (outIds == nullptr || outSizes == nullptr || max == 0) {
         return true;
@@ -204,6 +241,10 @@ bool listIds(uint32_t after, uint32_t before, uint32_t* outIds, uint32_t* outSiz
         return true;
     }
 
+    // .bss, not stack: one sector's worth, used only here, on loopTask, under
+    // the SD lock — so a single static buffer cannot be raced.
+    static uint8_t s_head[cfg::EXIF_SCAN_BYTES];
+
     while (true) {
         File entry = dir.openNextFile();
         if (!entry) {
@@ -214,27 +255,19 @@ bool listIds(uint32_t after, uint32_t before, uint32_t* outIds, uint32_t* outSiz
         // entries are chosen from what the client asked for rather than from
         // the whole card and then discarded — see the header.
         if (idFromEntryName(entry.name(), id) && (after == 0 || id > after) &&
-            (before == 0 || id < before)) {
+            (before == 0 || id < before) && entersPage(outIds, outCount, max, id)) {
             const uint32_t size = static_cast<uint32_t>(entry.size());
-            // Insertion sort, descending, dropping the smallest once full. The
-            // caller wants the NEWEST `max`, and the directory hands entries
-            // back in no defined order — sorting after the fact would need the
-            // whole set in RAM, which is what the bound exists to avoid.
-            size_t pos = outCount;
-            while (pos > 0 && outIds[pos - 1] < id) {
-                if (pos < max) {
-                    outIds[pos] = outIds[pos - 1];
-                    outSizes[pos] = outSizes[pos - 1];
-                }
-                --pos;
-            }
-            if (pos < max) {
-                outIds[pos] = id;
-                outSizes[pos] = size;
-                if (outCount < max) {
-                    ++outCount;
+            uint32_t takenAt = 0;
+            if (outTakenAt != nullptr) {
+                // One read on the handle the walk already opened: no extra
+                // FAT lookup, and only for entries that make the page.
+                const int n = entry.read(s_head, sizeof(s_head));
+                if (n <= 0 ||
+                    !clockCodec::findExifTakenAt(s_head, static_cast<size_t>(n), takenAt)) {
+                    takenAt = 0;
                 }
             }
+            insertNewest(outIds, outSizes, outTakenAt, outCount, max, id, size, takenAt);
         }
         entry.close();
     }

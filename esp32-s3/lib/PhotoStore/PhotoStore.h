@@ -50,13 +50,31 @@ bool reconcileWithStorage();
 // already carries them, and re-opening every file to ask again would be one
 // card round trip per photo for something already in hand.
 //
+// Capture times come from the same walk too, when `outTakenAt` is non-null:
+// for an entry that will enter the page, the first cfg::EXIF_SCAN_BYTES are
+// read from the handle the walk already has open and the EXIF APP1 parsed
+// (clockCodec::findExifTakenAt). 0 = undated (no stamp, a damaged one, or a
+// photo from before the device could date photos). The file is the single
+// source of truth, so the listing, X-Photo-Taken-At and the EXIF agree by
+// construction.
+//
 // Bounded by the caller's buffers: a directory walk must not size an allocation
 // from what the card happens to hold.
 //
 // Walks the directory, so it takes the SD lock — call from loop() only, never
 // from an HTTP handler on the AsyncTCP task.
-bool listIds(uint32_t after, uint32_t before, uint32_t* outIds, uint32_t* outSizes, size_t max,
-             size_t& outCount);
+bool listIds(uint32_t after, uint32_t before, uint32_t* outIds, uint32_t* outSizes,
+             uint32_t* outTakenAt, size_t max, size_t& outCount);
+
+// PURE. Would `id` enter a page holding `count` ids (descending) of at most
+// `max`? Lets the walk skip the EXIF read for an entry that would be dropped.
+bool entersPage(const uint32_t* ids, size_t count, size_t max, uint32_t id);
+
+// PURE. One step of listIds' bounded insertion sort: keep the `max` largest
+// ids DESCENDING, dropping the smallest once full, with each id's size and
+// capture time moving alongside it. `takenAt` may be null.
+void insertNewest(uint32_t* ids, uint32_t* sizes, uint32_t* takenAt, size_t& count, size_t max,
+                  uint32_t id, uint32_t size, uint32_t entryTakenAt);
 
 // Delete every stored photo whose id is strictly below `before`, reporting how
 // many went and how many bytes came back.
