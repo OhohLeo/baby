@@ -17,7 +17,12 @@ import pytest
 pytestmark = pytest.mark.bleak
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from clock_http import assert_clock_state, http_json, set_clock_http  # noqa: E402
+from clock_http import (  # noqa: E402
+    WEB_ORIGIN,
+    assert_clock_state,
+    http_json,
+    set_clock_http,
+)
 
 
 def test_http_set_clock_round_trip(device_http_ip):
@@ -25,7 +30,7 @@ def test_http_set_clock_round_trip(device_http_ip):
     status, headers, state = set_clock_http(device_http_ip, now, -300)
     assert status == 200, f"POST /clock answered {status}: {state!r}"
     assert "application/json" in headers.get("Content-Type", "")
-    assert headers.get("Access-Control-Allow-Origin") == "*", (
+    assert headers.get("Access-Control-Allow-Origin") == WEB_ORIGIN, (
         "POST /clock must be readable cross-origin (web app)"
     )
     assert_clock_state(state, utc_near=now, utc_offset=-300)

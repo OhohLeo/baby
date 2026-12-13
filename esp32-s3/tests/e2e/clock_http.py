@@ -22,9 +22,21 @@ CLOCK_TOLERANCE_S = 2
 DEFAULT_TIMEOUT_S = 20.0
 
 
-def http(ip: str, method: str, path: str, timeout: float = DEFAULT_TIMEOUT_S):
+# What a browser adds to the web app's cross-origin requests. The device's CORS
+# layer echoes it back in Access-Control-Allow-Origin (credentials mode), so a
+# request without it gets no Allow-Origin at all — test with one.
+WEB_ORIGIN = "http://localhost:8081"
+
+
+def http(
+    ip: str,
+    method: str,
+    path: str,
+    timeout: float = DEFAULT_TIMEOUT_S,
+    headers: dict | None = None,
+):
     """Bodiless request -> (status, headers, body). Never raises on HTTP errors."""
-    req = urllib.request.Request(f"http://{ip}{path}", method=method)
+    req = urllib.request.Request(f"http://{ip}{path}", method=method, headers=headers or {})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, dict(resp.headers), resp.read()
@@ -32,14 +44,19 @@ def http(ip: str, method: str, path: str, timeout: float = DEFAULT_TIMEOUT_S):
         return exc.code, dict(exc.headers), exc.read()
 
 
-def http_json(ip: str, method: str, path: str):
-    status, headers, body = http(ip, method, path)
+def http_json(ip: str, method: str, path: str, headers: dict | None = None):
+    status, headers, body = http(ip, method, path, headers=headers)
     return status, headers, (json.loads(body) if body else None)
 
 
 def set_clock_http(ip: str, utc: int, utc_offset: int):
     # No body, no Content-Type: the CORS-simple request the contract requires.
-    return http_json(ip, "POST", f"/clock?utc={utc}&utc_offset={utc_offset}")
+    return http_json(
+        ip,
+        "POST",
+        f"/clock?utc={utc}&utc_offset={utc_offset}",
+        headers={"Origin": WEB_ORIGIN},
+    )
 
 
 def assert_clock_state(state, *, utc_near=None, utc_offset=None):
