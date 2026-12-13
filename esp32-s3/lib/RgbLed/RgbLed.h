@@ -3,6 +3,8 @@
 
 #include <cstdint>
 
+#include "BatteryModel.h"
+
 namespace rgbLed {
 
 // Lifecycle visual the LED is currently painting. `Off` also covers the
@@ -87,7 +89,9 @@ void fadeToSleep();
 // Final real-hardware shutdown: turn off, detach PWM and hold the three pads
 // at the off level through deep sleep. Disables subsequent LED writes until
 // the next boot, where init() releases the holds before restoring PWM.
-void prepareForSleep();
+void prepareForSleep(bool white = false);
+// Call on loopTask; battery overlay retains the underlying lifecycle state.
+void setBatteryState(battery::State state);
 
 // Test seam: returns the current `State`. Used by the Unity blinker test.
 State stateForTest();

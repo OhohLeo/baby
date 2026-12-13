@@ -49,6 +49,9 @@ State s_preFlashState = State::Off;  // latched auto-revert target for CommandFl
 uint8_t s_advPhase = 0;              // 0 = off-half, 1 = on-half (blink animations)
 uint32_t s_stateMs = 0;              // millis() anchor for the current animation
 uint8_t s_prevR = 0, s_prevG = 0, s_prevB = 0;
+uint8_t s_requestedR = 0, s_requestedG = 0, s_requestedB = 0;
+battery::State s_batteryState = battery::State::Unknown;
+uint32_t s_batteryStartMs = 0;
 bool s_advBlinkLogged = false;   // emit advertising blink log once per entry
 bool s_wifiBlinkLogged = false;  // emit Wi-Fi provisioning blink log once
 
@@ -70,6 +73,15 @@ inline uint8_t dutyFor(uint8_t brightness) {
 // is disabled (init failure) — keeps `tick()` / `setRGB()` transparent.
 void writeChannels(uint8_t r, uint8_t g, uint8_t b) {
     if (!s_enabled) return;
+    s_requestedR = r;
+    s_requestedG = g;
+    s_requestedB = b;
+    if (s_state != State::SelfTestFail) {
+        if (s_batteryState == battery::State::FullEstimated) r = g = b = 255;
+        if (s_batteryState == battery::State::Charging) {
+            r = g = b = ((now() - s_batteryStartMs) % 1000U < 500U) ? 255 : 0;
+        }
+    }
     ledcWrite(cfg::RgbLedcChannels::CH_RED, dutyFor(r));
     ledcWrite(cfg::RgbLedcChannels::CH_GREEN, dutyFor(g));
     ledcWrite(cfg::RgbLedcChannels::CH_BLUE, dutyFor(b));
@@ -115,6 +127,9 @@ void resetDefaultsForTest() {
     s_advPhase = 0;
     s_stateMs = 0;
     s_prevR = s_prevG = s_prevB = 0;
+    s_requestedR = s_requestedG = s_requestedB = 0;
+    s_batteryState = battery::State::Unknown;
+    s_batteryStartMs = 0;
     s_advBlinkLogged = false;
     s_wifiBlinkLogged = false;
 }
@@ -319,15 +334,25 @@ void fadeToSleep() {
     setRGB(0, 0, 0);
 }
 
-void prepareForSleep() {
+void setBatteryState(battery::State state) {
+    if (s_batteryState == state) return;
+    s_batteryState = state;
+    s_batteryStartMs = now();
+    writeChannels(s_requestedR, s_requestedG, s_requestedB);
+}
+
+void prepareForSleep(bool white) {
     set(State::Off);
     s_enabled = false;  // late lifecycle callbacks must not relight the LED
     for (uint8_t pin : kPins) {
         // LEDC stops in deep sleep. Hold a static GPIO level instead of
         // retaining a PWM signal whose peripheral clock will disappear.
         ledcDetachPin(pin);
-        digitalWrite(pin, kOffLevel);
+        const int level = white ? !kOffLevel : kOffLevel;
+        digitalWrite(pin, level);
         pinMode(pin, OUTPUT);
+        // Preload before releasing a prior probe's held output.
+        (void)gpio_hold_dis(static_cast<gpio_num_t>(pin));
         if (gpio_hold_en(static_cast<gpio_num_t>(pin)) != ESP_OK) {
             LOG_WARNING(TAG_RGB, "rgb: could not hold pin %u off during sleep", pin);
         }
@@ -342,6 +367,7 @@ void prepareForSleep() {
 void tick() {
     if (!s_enabled) return;
     const uint32_t t = now();
+    writeChannels(s_requestedR, s_requestedG, s_requestedB);
     switch (s_state) {
         case State::BleAdvertising: {
             // §6: emit the advertising-blink line ONCE on entering the state,

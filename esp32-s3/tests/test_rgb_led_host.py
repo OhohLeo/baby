@@ -24,7 +24,7 @@ inline void checkWhite() {
     }
     if (lit == 3) sawWhite = true;
 }
-inline uint32_t millis() { return clockMs; }
+inline unsigned long millis() { return clockMs; }
 inline void delay(uint32_t ms) { checkWhite(); clockMs += ms; }
 inline uint32_t ledcSetup(uint8_t, uint32_t freq, uint8_t) { return freq; }
 inline void ledcAttachPin(uint8_t pin, uint8_t ch) { channel[pin] = ch; }
@@ -50,6 +50,7 @@ HARNESS = r"""
 #include <Arduino.h>
 #include "Config.h"
 #include "RgbLed.h"
+#include "CooperativeWait.h"
 int main() {
 #ifdef RGB_LED_COMMON_ANODE
     offLevel = 1;
@@ -89,12 +90,47 @@ class RgbLedHostTest(unittest.TestCase):
                 "g++", "-std=c++17", "-include", "initializer_list", *flags,
                 "-I", str(directory), "-I", str(FIRMWARE / "include"),
                 "-I", str(FIRMWARE / "lib/RgbLed"),
+                "-I", str(FIRMWARE / "lib/BatteryModel"),
+                "-I", str(FIRMWARE / "lib/CooperativeWait"),
                 "-I", str(FIRMWARE / "lib/Logger"), str(source),
-                str(FIRMWARE / "lib/RgbLed/RgbLed.cpp"), "-o", str(binary),
+                str(FIRMWARE / "lib/RgbLed/RgbLed.cpp"),
+                str(FIRMWARE / "lib/CooperativeWait/CooperativeWait.cpp"), "-o", str(binary),
             ], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_battery_overlay_cadence_priority_and_white_hold(self):
+        check = r"""
+        rgbLed::onBleConnected();
+        clockMs = 0;
+        rgbLed::setBatteryState(battery::State::Charging);
+        uint8_t r,g,b;
+        rgbLed::dutiesForTest(r,g,b);
+        assert(r==255 && g==255 && b==255);
+        cooperativeWait::setPump(rgbLed::tick);
+        cooperativeWait::wait(499, millis, delay);
+        rgbLed::dutiesForTest(r,g,b); assert(r==255 && g==255 && b==255);
+        cooperativeWait::wait(1, millis, delay);
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==0 && b==0);
+        rgbLed::onWifiConnected(); rgbLed::flashCommand();
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==0 && b==0);
+        cooperativeWait::wait(500, millis, delay);
+        rgbLed::dutiesForTest(r,g,b); assert(r==255 && g==255 && b==255);
+        rgbLed::setBatteryState(battery::State::Unknown);
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==255 && b==0);
+        rgbLed::setBatteryState(battery::State::FullEstimated);
+        rgbLed::prepareForSleep(true);
+        for (auto pin : {cfg::RgbPins::RGB_R,cfg::RgbPins::RGB_G,cfg::RgbPins::RGB_B}) {
+            assert(held[pin] && heldLevel[pin] == !offLevel && channel[pin]==-1);
+        }
+        rgbLed::onBleConnected(); //late callbacks cannot break retained white
+        for (auto pin : {cfg::RgbPins::RGB_R,cfg::RgbPins::RGB_G,cfg::RgbPins::RGB_B})
+            assert(heldLevel[pin]==!offLevel);
+        """
+        for flags in [("-DBOARD_WAVESHARE_POC=1",),
+                      ("-DBOARD_WAVESHARE_POC=1","-DRGB_LED_COMMON_ANODE=1")]:
+            with self.subTest(flags=flags): self.run_model(flags,check)
 
     def test_no_lifecycle_state_emits_white(self):
         self.run_model()
