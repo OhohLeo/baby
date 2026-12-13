@@ -37,6 +37,9 @@ No technical content needed moving from `feature.md`.
 - Add `esp32-s3/lib/BatteryMonitor/BatteryMonitor.{h,cpp}`: one-second sampling,
   atomic cached snapshot, ten-second publication and retained estimator state.
   Hardware reads happen only on loopTask or the early timer-probe path.
+- Add portable `lib/CaptureGate/CaptureGate.h` for atomic intake and complete
+  worker/frame ownership, and `lib/CooperativeWait/` for the optional ten-ms
+  owner-checked battery/LED pump used by existing blocking waits.
 - Extend `lib/PocHardware` with battery reads, EXIO-preserving camera power-down
   control and a shared recursive bus guard. Other targets expose harmless stubs.
   Keep adapter additions compatible in shape with `setCameraPower(bool)` in the
@@ -65,8 +68,12 @@ using a read/modify/write of direction register 0x02, preserving every other bit
 The V1.1 Q1 inverter makes charging **active high** at CHG_DET: charger STAT low
 turns Q1 off, and the 3V3 pull-up raises CHG_DET. Validate against unplugged and
 charging measurements on the fitted board. BAT_EN must never be toggled for a
-sample. No default expander reset or blanket output write is allowed.
-For camera shutdown use EXIO3 CAM_PWDN high, preserving output register 0x03 and
+sample. A genuine normal boot calls ensureBatteryPower before slow initialization
+to assert EXIO5 BAT_EN high once if needed, preserving output latch/directions
+and checking readback. An already high latch causes no repeated writes. Timer-only
+probes never call that boot latch helper; subsequent writes preserve BAT_EN. No default expander reset or blanket output write is allowed.
+For camera shutdown use EXIO3 CAM_PWDN high, read/modify/write the output latch
+register 0x03 (not the potentially different input level register) and preserve
 all unrelated directions/levels including SD D3, BAT_EN, audio and LCD controls.
 Retain existing settled writes/readback/retry behavior (10 ms, three attempts).
 Restore CAM_PWDN low before a genuine camera initialization.
@@ -123,7 +130,10 @@ with one load per getter: HTTP, BLE and LED consumers cannot read torn combinati
 of level/state/voltage. Decode to a value object; never return a shared mutable
 buffer. Do not use volatile as synchronization. Publish outside hardware locks.
 At most one changed notification per second, plus the ten-second awake heartbeat;
-GET_BATTERY replies immediately from cache. Sampling/publication do not call
+GET_BATTERY replies immediately from cache. A task-owner-checked optional CooperativeWait pump slices existing scan notify,
+BLE flush and shutdown/drain waits into at most ten-millisecond yields; the pump
+only samples/updates LED and never publishes, recurses into services or adds a task.
+Sampling/publication do not call
 power::noteActivity: an autonomous heartbeat cannot keep the device awake.
 
 ### 4.4 Transport surface
@@ -148,7 +158,7 @@ while BLE is connected: existing coexistence transition rules retain control.
 
 ### 4.5 LED priority and retention
 
-Store the ordinary lifecycle state separately from a battery overlay. An atomic
+Store the ordinary lifecycle state separately from a battery overlay. A loopTask-only
 battery-state setter must not manipulate channels from a radio callback. On
 loopTask, render priority: startup critical red > charging white blink > full
 white > ordinary state/command flash. Charging is 500 ms white/500 ms off using
@@ -182,7 +192,8 @@ A ten-second timer period contributes its elapsed interval only to consecutive
 valid observations; invalid readings reset candidate time.
 
 Shutdown retains GOING_TO_SLEEP/HTTP acknowledgements and bounded teardown:
-stop USB MSC ownership, drain capture, stop HTTP/mDNS/Wi-Fi/BLE with existing
+stop USB MSC ownership, atomically close capture intake and drain the complete worker including preview/held
+frame ownership (ordinary result publication still precedes preview), stop HTTP/mDNS/Wi-Fi/BLE with existing
 notification flush, close logger before unmounting storage, release any current
 frame, call camera shutdown/deinit, then assert CAM_PWDN high. Do not disable
 BAT_EN. Unmount SD and leave capture task blocked with no pending work. For a
@@ -233,9 +244,11 @@ or >1 KiB static RAM growth instead of assuming it harmless. Camera frame
 buffers must be freed in monitor-only sessions. No credential persistence,
 logging secrets, new open network or changed authentication boundary.
 
-Use stable diagnostic patterns such as `battery: state=<state> mv=<value>` on
-changes and `battery: timer probe` / `battery: monitor only` for test witnesses;
-log neither every loop tick nor battery lines to SD during battery-only wake.
+Existing camera, storage and radio serial witnesses remain available. Battery-only
+path service calls are verified through the host lifecycle harness; suggested
+future physical diagnostic patterns are `battery: timer probe` and
+`battery: monitor only` when hardware E2E cases are wired. Do not initialize a
+logger task/file or write battery lines to SD during battery-only wake.
 Keep the watchdog armed in normal operation. Battery I2C failures are bounded
 and non-fatal. If the contract cannot be preserved, append `issue:` to the
 feature negotiation.log and stop the affected work for orchestrator resolution.
@@ -244,7 +257,9 @@ Execute the real portable model with g++ from
 `tests/test_battery_model_host.py`; execute actual RGB implementation with the
 existing host GPIO/LEDC stub extended for overlay and hold tests. Add a host
 lifecycle harness with injected hardware/service counters covering early wake,
-shutdown and button intent. Assertions must observe output/service calls, not
+shutdown and button intent. `tests/test_capture_gate_host.py` executes the real atomic gate and shutdown
+orchestrator with preview ownership and controlled close-vs-claim races.
+Assertions must observe output/service calls, not
 only check source text. Add Unity suites `test_battery_model` and
 `test_battery_monitor`, and extend parser, EventBus and HttpServer suites for
 wire/JSON parity. Model coverage: raw endian/range/conversion, knots/clamp,
@@ -272,7 +287,9 @@ Run `./features.sh check`; orchestrator records test outcomes as tested: lines.
    blink, logical-white hold and host/Unity polarity and restoration tests.
 5. `feat(esp32): monitor battery during sleep` — early timer branch, drained
    camera/storage shutdown, monitor-only loop, exact-once button continuation
-   and lifecycle harness. Run the full firmware gates after this commit.
+   and lifecycle harness; include the reviewed atomic preview-drain fix and
+   cooperative wait pump with executable regressions. Run the full firmware
+   gates after this commit.
 
 ## 6. E2E Test Plan
 

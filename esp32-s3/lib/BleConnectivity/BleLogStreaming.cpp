@@ -14,6 +14,7 @@
 
 #include "BleConnectivity.h"  // notifyStatus for the out-of-band START refusal
 #include "Config.h"
+#include "CooperativeWait.h"
 #include "Logger.h"
 
 namespace bleLogStreaming {
@@ -173,7 +174,7 @@ void clearStreamCharacteristic() {
 
     const uint32_t deadline = millis() + cfg::BLE_TEARDOWN_QUIESCE_MS;
     while (s_streamBusy.load() && static_cast<int32_t>(millis() - deadline) < 0) {
-        vTaskDelay(pdMS_TO_TICKS(1));
+        cooperativeWait::wait(1, millis, delay);
     }
     if (s_streamBusy.load()) {
         serialOnlyLog(LogLevel::WARN, "log_stream still in an emit batch at teardown");
@@ -200,8 +201,8 @@ static bool s_drainOneLine(char* outBuf, size_t outSize, size_t* outWritten) {
     // still-newline-terminate rule below is untouched, so "lossy, never
     // corrupt" still holds byte for byte.
     const size_t attachedCap = s_emitterCap.load();
-    const size_t budget = (attachedCap > 0) ? attachedCap
-                                            : static_cast<size_t>(s_negotiatedMtu.load());
+    const size_t budget =
+        (attachedCap > 0) ? attachedCap : static_cast<size_t>(s_negotiatedMtu.load());
     const size_t appMax = static_cast<size_t>(cfg::BLE_LOG_APP_BUFFER_MAX);
     const size_t rawCap = (budget < appMax) ? budget : appMax;
     const size_t cap = (rawCap > 3) ? rawCap - 3 : 0;
@@ -549,7 +550,7 @@ void detachEmitter(LineEmitter emitter) {
     // to free whatever the emitter closes over, so wait for a batch in flight.
     const uint32_t deadline = millis() + cfg::BLE_TEARDOWN_QUIESCE_MS;
     while (s_streamBusy.load() && static_cast<int32_t>(millis() - deadline) < 0) {
-        vTaskDelay(pdMS_TO_TICKS(1));
+        cooperativeWait::wait(1, millis, delay);
     }
 }
 

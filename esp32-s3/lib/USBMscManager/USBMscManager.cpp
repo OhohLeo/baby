@@ -1,6 +1,7 @@
 #include "USBMscManager.h"
 
 #include "Config.h"
+#include "CooperativeWait.h"
 #include "Logger.h"
 
 // ---------------------------------------------------------------------------
@@ -379,7 +380,7 @@ void releaseToCamera() {
     const uint32_t start = millis();
     while (s_mscIoInFlight != 0 && (millis() - start) < cfg::USB_MSC_IO_DRAIN_TIMEOUT_MS) {
         (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
-        delay(1);
+        cooperativeWait::wait(1, millis, delay);
     }
     if (s_mscIoInFlight != 0) {
         LOG_WARNING(TAG_USB, "MSC I/O still in flight after %lu ms — proceeding",

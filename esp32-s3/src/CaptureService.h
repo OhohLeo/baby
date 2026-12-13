@@ -60,6 +60,8 @@ uint32_t completedAttempts();
 // Bounded, watchdog-fed wait for an in-flight capture. Used before deep sleep so
 // power is never yanked mid SD write (torn photo file / FAT corruption).
 void waitForIdle();
+// Atomically reject new requests and drain capture + preview + held frame.
+bool closeAndDrain(uint32_t timeoutMs = 15000);
 
 // Blocking single capture — the Wokwi diverged loop and the button wake path.
 void captureBlocking();

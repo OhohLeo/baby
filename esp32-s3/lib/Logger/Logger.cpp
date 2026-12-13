@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "Config.h"
+#include "CooperativeWait.h"
 
 // BLE log-streaming sink: Logger stays BLE-agnostic by calling a registered
 // function pointer (set via `logger::setBleLogSink`); the BleConnectivity lib
@@ -332,7 +333,7 @@ void shutdown() {
         s_stop_flush_task = true;
         const uint32_t deadline = millis() + cfg::SD_LOCK_TIMEOUT_MS + 100;
         while (s_flush_task_handle != nullptr && static_cast<int32_t>(millis() - deadline) < 0) {
-            vTaskDelay(pdMS_TO_TICKS(5));
+            cooperativeWait::wait(5, millis, delay);
         }
         if (s_flush_task_handle != nullptr) {
             Serial.printf(

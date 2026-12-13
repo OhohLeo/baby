@@ -12,6 +12,8 @@
 #include "BleConnectivity.h"
 #include "CameraHandler.h"
 #include "ClockCodec.h"
+#include "CaptureGate.h"
+#include "CooperativeWait.h"
 #include "DeepSleep.h"
 #include "EventBus.h"
 #include "Logger.h"
@@ -33,7 +35,7 @@ namespace {
 // Core 1 while loop() consumes these on Core 0, so both are written from two
 // cores. volatile forbids the compiler caching them; it does not order them.
 std::atomic<bool> s_captureRequested{false};
-std::atomic<bool> s_captureInFlight{false};
+captureGate::Gate s_captureGate;
 // Latched by usbMsc's camera gate while a USB host owns the SD card. Written on
 // loopTask, read on both cores, so it must not be cached in a register.
 std::atomic<bool> s_captureBlocked{false};
@@ -260,7 +262,7 @@ void producePendingPreview() {
     // contract forbids — so drop it and let that photo be served full. The
     // check is BEFORE the decode because jpg2rgb565() is a single
     // uninterruptible call; there is no mid-decode abort.
-    if (s_captureInFlight.load()) {
+    if (s_captureGate.inFlight()) {
         LOG_INFO(TAG_CAM, "[PREVIEW] skipped — capture pending");
     } else if (previewStore::generate(s_pendingPreview.id, s_pendingPreview.data,
                                       s_pendingPreview.len, s_pendingPreview.takenAt,
@@ -282,11 +284,13 @@ void photoCaptureTask(void* /*param*/) {
     LOG_INFO(TAG_CAM, "photo_capture task running on core %d", static_cast<int>(xPortGetCoreID()));
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        s_captureGate.workerStarted();
         runCaptureAttempt();
         xSemaphoreGive(s_captureDoneSem);
-        s_captureInFlight.store(false);
+        s_captureGate.captureCompleted();
         // Strictly after the give and the clear — see producePendingPreview().
         producePendingPreview();
+        s_captureGate.workerFinished();
     }
 }
 
@@ -309,12 +313,12 @@ bool request(bool waitForDone, uint32_t maxWaitMs) {
         LOG_WARNING(TAG_CAM, "CAPTURE refused — SD card is shared with a USB host");
         return false;
     }
-    if (s_captureInFlight.load()) {
-        LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture already in flight");
+    if (!s_captureGate.tryAccept()) {
+        LOG_WARNING(TAG_CAM, "CAPTURE ignored — capture busy or shutdown intake closed");
         return false;
     }
     // Claim before notify so a concurrent BLE CAPTURE / button press sees busy.
-    s_captureInFlight.store(true);
+    // tryAccept atomically owns the request until the worker publishes its result.
     // Drain the previous attempt's give (safe: inFlight==false above means the
     // worker already gave it) so the wait below is for *this* attempt.
     (void)xSemaphoreTake(s_captureDoneSem, 0);
@@ -329,7 +333,7 @@ bool request(bool waitForDone, uint32_t maxWaitMs) {
         // watchdog — leaving 10 s for everything else in the tick and a real
         // risk of a panic-reboot on a merely slow capture. Same take-a-slice /
         // esp_task_wdt_reset() pattern as waitForIdle().
-        constexpr uint32_t WAIT_SLICE_MS = 500;
+        constexpr uint32_t WAIT_SLICE_MS = 10;
         const uint32_t start = millis();
         bool done = false;
         while ((millis() - start) < maxWaitMs) {
@@ -337,6 +341,7 @@ bool request(bool waitForDone, uint32_t maxWaitMs) {
                 done = true;
                 break;
             }
+            cooperativeWait::wait(0, millis, delay);
             (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
         }
         if (!done) {
@@ -350,17 +355,17 @@ bool request(bool waitForDone, uint32_t maxWaitMs) {
 // Bounded wait for an in-flight Core-1 capture before deep sleep, so power is
 // never yanked mid SD write (torn photo file / FAT corruption).
 void waitForIdle() {
-    if (!s_captureInFlight.load()) {
+    if (!s_captureGate.inFlight()) {
         return;
     }
     LOG_INFO(TAG_SYS, "Waiting for in-flight capture before sleep");
     constexpr uint32_t MAX_WAIT_MS = 15000;
     const uint32_t start = millis();
-    while (s_captureInFlight.load() && (millis() - start) < MAX_WAIT_MS) {
+    while (s_captureGate.inFlight() && (millis() - start) < MAX_WAIT_MS) {
         (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
-        delay(10);
+        cooperativeWait::wait(10, millis, delay);
     }
-    if (s_captureInFlight.load()) {
+    if (s_captureGate.inFlight()) {
         LOG_WARNING(TAG_SYS, "Capture still in flight after %lu ms — sleeping anyway",
                     static_cast<unsigned long>(MAX_WAIT_MS));
     }
@@ -376,16 +381,16 @@ void waitForIdle() {
 // (unlike the sleep path, which has already released the watchdog).
 void pauseForMsc() {
     s_captureBlocked.store(true);
-    if (!s_captureInFlight.load()) {
+    if (!s_captureGate.inFlight()) {
         return;
     }
     LOG_INFO(TAG_SYS, "Waiting for in-flight capture before sharing SD over USB");
     const uint32_t start = millis();
-    while (s_captureInFlight.load() && (millis() - start) < cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS) {
+    while (s_captureGate.inFlight() && (millis() - start) < cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS) {
         (void)esp_task_wdt_reset();  // legitimate long block; keep loopTask alive
-        delay(10);
+        cooperativeWait::wait(10, millis, delay);
     }
-    if (s_captureInFlight.load()) {
+    if (s_captureGate.inFlight()) {
         LOG_WARNING(TAG_SYS, "Capture still in flight after %lu ms — sharing anyway",
                     static_cast<unsigned long>(cfg::USB_MSC_CAPTURE_DRAIN_TIMEOUT_MS));
     }
@@ -399,9 +404,20 @@ void resumeAfterMsc() {
     previewStore::clearAll("msc-resume");
 }
 
-void queue() { s_captureRequested.store(true); }
+void queue() {
+    if (!s_captureGate.closed()) s_captureRequested.store(true);
+}
+bool closeAndDrain(uint32_t timeoutMs) {
+    s_captureGate.close();
+    s_captureRequested.store(false);
+    const uint32_t start = millis();
+    while (!s_captureGate.drained() && static_cast<uint32_t>(millis() - start) < timeoutMs) {
+        cooperativeWait::wait(10, millis, delay);
+    }
+    return s_captureGate.drained();
+}
 
-bool isInFlight() { return s_captureInFlight.load(); }
+bool isInFlight() { return s_captureGate.inFlight(); }
 
 bool isQueued() { return s_captureRequested.load(); }
 

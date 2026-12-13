@@ -8,6 +8,7 @@
 #include "BleConnectivity.h"
 #include "BootConfig.h"
 #include "CaptureService.h"
+#include "CooperativeWait.h"
 // Supplies commands::startBleStack() for the diagnostic-boot fallback in
 // failActiveWifiOp(): a failed diagnostic Wi-Fi bring-up never started BLE, so
 // without it the device would be left with no radio at all.
@@ -96,7 +97,7 @@ enum class PendingWifiOp : uint8_t {
     None,
     Connect,
     Hotspot,
-    ScanWifi,    // on request only — the BLE SCAN_WIFI command, nothing else
+    ScanWifi,  // on request only — the BLE SCAN_WIFI command, nothing else
 };
 static volatile PendingWifiOp s_pendingWifiOp = PendingWifiOp::None;
 static String s_pendingWifiSsid;
@@ -268,7 +269,7 @@ static void finishScanNotify(size_t n) {
     bleConnectivity::onWifiDown();
     wifiManager::preferBleCoex();
     for (uint8_t i = 0; i < cfg::BLE_NETWORKS_NOTIFY_ATTEMPTS; ++i) {
-        delay(cfg::BLE_NETWORKS_NOTIFY_GAP_MS);
+        cooperativeWait::wait(cfg::BLE_NETWORKS_NOTIFY_GAP_MS, millis, delay);
         eventBus::publishNetworks(csv);
     }
     if (wifiWasUp) {
@@ -510,7 +511,8 @@ void processPendingSwitch() {
                 bleConnectivity::startAdvertising();
                 rgbLed::onBleDisconnected();  // advertising blink
                 s_switchBleWaitStartMs = millis();
-                LOG_INFO(TAG_SYS, "switch ble START — BLE advertising beside %s, Wi-Fi kept up (core=%d)",
+                LOG_INFO(TAG_SYS,
+                         "switch ble START — BLE advertising beside %s, Wi-Fi kept up (core=%d)",
                          activeTransportKind(), static_cast<int>(xPortGetCoreID()));
                 return;  // next loop tick polls isLinkReadyEmitted
             }
@@ -547,7 +549,8 @@ void processPendingSwitch() {
                 // that connected without subscribing (contract: SWITCH_FAILED
                 // is followed by TRANSPORT:<old>); teardown() has no listener
                 // to flush for otherwise.
-                LOG_WARNING(TAG_SYS, "switch ble timeout — BLE dropped, %s kept (core=%d, waited %lu ms)",
+                LOG_WARNING(TAG_SYS,
+                            "switch ble timeout — BLE dropped, %s kept (core=%d, waited %lu ms)",
                             activeTransportKind(), static_cast<int>(xPortGetCoreID()),
                             static_cast<unsigned long>(cfg::BLE_SWITCH_WAIT_LINK_READY_MS));
                 eventBus::publishSwitchFailed("ble");
@@ -814,7 +817,8 @@ void beginBleSwitch() {
 }
 
 bool bleSwitchLinkReady() {
-    return s_pendingSwitch.load() == PendingSwitch::BleWaiting && bleConnectivity::isLinkReadyEmitted();
+    return s_pendingSwitch.load() == PendingSwitch::BleWaiting &&
+           bleConnectivity::isLinkReadyEmitted();
 }
 
 // Deliberately ONLY the teardown-window terms. A LIVE Wi-Fi surface is already

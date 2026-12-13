@@ -8,6 +8,7 @@
 
 #include "BleLogStreaming.h"
 #include "Config.h"
+#include "CooperativeWait.h"
 #include "Logger.h"
 #include "RgbLed.h"
 
@@ -379,7 +380,7 @@ void init() {
 static void quiesceNotifiers() {
     const uint32_t deadline = millis() + cfg::BLE_TEARDOWN_QUIESCE_MS;
     while (s_notifyInFlight.load() > 0 && static_cast<int32_t>(millis() - deadline) < 0) {
-        delay(1);
+        cooperativeWait::wait(1, millis, delay);
     }
     const int stragglers = s_notifyInFlight.load();
     if (stragglers > 0) {
@@ -421,7 +422,7 @@ void teardown() {
     //    ever queued and this would just stall loop() for over a second at
     //    exactly the moment the HTTP surface comes up.
     if (hadListener) {
-        delay(cfg::BLE_NOTIFY_FLUSH_MS);
+        cooperativeWait::wait(cfg::BLE_NOTIFY_FLUSH_MS, millis, delay);
     }
 
     // 3. Stop the BLE log stream AND drop the cached Log Stream

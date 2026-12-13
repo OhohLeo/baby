@@ -4,9 +4,13 @@
 
 #include <atomic>
 
+#include "BatteryMonitor.h"
+#include "BatteryStandby.h"
 #include "BleConnectivity.h"
+#include "CameraHandler.h"
 #include "CaptureService.h"
 #include "CommandSurface.h"
+#include "CooperativeWait.h"
 #include "DeepSleep.h"
 #include "EventBus.h"
 #include "HttpServer.h"
@@ -14,6 +18,7 @@
 #include "MdnsManager.h"
 #include "PocHardware.h"
 #include "RgbLed.h"
+#include "Storage.h"
 #include "Transport.h"
 #include "USBMscManager.h"
 #include "WallClock.h"
@@ -40,6 +45,18 @@ static std::atomic<ShutdownRequest> s_shutdownRequest{ShutdownRequest::None};
 static volatile uint32_t lastActivityMs = 0;
 static ConnectivityMode s_connectivityMode = ConnectivityMode::ColdBoot;
 static uint32_t s_modeStartMs = 0;
+#if defined(BOARD_WAVESHARE_POC)
+RTC_DATA_ATTR uint32_t s_batterySleepMs = 10000;
+#endif
+
+static bool readBattery(battery::Reading& reading) {
+    reading.valid = pocHardware::readBattery(reading.voltageMv, reading.charging);
+    return reading.valid;
+}
+void beginBatteryMonitoring(bool resetHistory, uint32_t sleepElapsed) {
+    batteryMonitor::begin(cfg::WAVESHARE_POC, resetHistory, sleepElapsed, readBattery);
+    batteryMonitor::tick(millis(), false);
+}
 
 // Awake-path button state (see handleButtonWhileAwake). `s_buttonArmed` marks a
 // press being measured; `s_awaitButtonRelease` blanks the pad after a press has
@@ -90,7 +107,7 @@ buttonPress::PressPhase classifyWakePress() {
     buttonPress::begin(/*held=*/true);
     buttonPress::PressPhase phase = buttonPress::PressPhase::Idle;
     while (phase == buttonPress::PressPhase::Idle) {
-        delay(cfg::BUTTON_DEBOUNCE_MS);
+        cooperativeWait::wait(cfg::BUTTON_DEBOUNCE_MS, millis, delay);
         phase = buttonPress::poll(buttonHeld());
     }
     buttonPress::reset();
@@ -111,7 +128,7 @@ void waitForButtonRelease() {
     int stableMs = 0;
     while (stableMs < RELEASE_STABLE_MS) {
         stableMs = !buttonHeld() ? stableMs + 10 : 0;
-        delay(10);
+        cooperativeWait::wait(10, millis, delay);
     }
     LOG_INFO(TAG_SYS, "Button released");
 }
@@ -196,17 +213,26 @@ void simulateDeepSleep() {
     Serial.flush();
     pinMode(static_cast<int>(BUTTON_GPIO), INPUT_PULLUP);
     while (digitalRead(static_cast<int>(BUTTON_GPIO)) == HIGH) {
-        delay(10);
+        cooperativeWait::wait(10, millis, delay);
     }
 }
 #else
-void enterDeepSleep() {
+void enterDeepSleep(bool initialProbe = true) {
     // Arm the wake source HERE, not at the call sites: EXT1 config lives in
     // ordinary RAM and is wiped by every deep-sleep reset, so a sleep entered
     // without re-arming leaves the device button-dead until a power cycle.
     // Folding the arm into the one function that actually sleeps makes that
     // mistake impossible to reintroduce.
     configureExt1Wakeup();
+#if defined(BOARD_WAVESHARE_POC)
+    s_batterySleepMs = initialProbe ? 1 : 10000;
+    if (esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(s_batterySleepMs) * 1000ULL) !=
+        ESP_OK) {
+        LOG_WARNING(TAG_SYS, "battery: timer wake configuration failed");
+    }
+#else
+    (void)initialProbe;
+#endif
     LOG_INFO(TAG_SYS, "Entering deep sleep");
 #if LOG_ENABLE_FILE
     logger::shutdown();
@@ -217,6 +243,69 @@ void enterDeepSleep() {
 #endif
 
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+#if defined(BOARD_WAVESHARE_POC)
+namespace {
+bool s_monitorPwm = false;
+bool s_monitorButtonArmed = false;
+bool s_monitorHeldConfigured = false;
+battery::State s_monitorHeldState = battery::State::Unknown;
+battery::Snapshot probeBattery() {
+    batteryMonitor::tick(millis(), false);
+    return batteryMonitor::snapshot();
+}
+batteryStandby::Intent probeButton() {
+    const bool held = pocHardware::buttonHeld();
+    if (!s_monitorButtonArmed) {
+        if (!held) return batteryStandby::Intent::None;
+        buttonPress::begin(true);
+        s_monitorButtonArmed = true;
+    }
+    const auto phase = buttonPress::poll(held);
+    if (phase == buttonPress::PressPhase::Idle) return batteryStandby::Intent::Measuring;
+    buttonPress::reset();
+    s_monitorButtonArmed = false;
+    return phase == buttonPress::PressPhase::Long ? batteryStandby::Intent::Long
+                                                  : batteryStandby::Intent::Short;
+}
+void paintBattery(battery::Snapshot value) {
+    if (value.state == battery::State::Charging && !s_monitorPwm) {
+        rgbLed::init();
+        s_monitorPwm = true;
+    }
+    if (s_monitorPwm) {
+        rgbLed::setBatteryState(value.state);
+        rgbLed::tick();
+    } else if (!s_monitorHeldConfigured || value.state != s_monitorHeldState) {
+        // Refresh static output without initializing PWM or briefly going dark
+        // on a valid full-state timer probe. Invalid readings clear old white.
+        rgbLed::prepareForSleep(battery::sleepWhite(value));
+        s_monitorHeldState = value.state;
+        s_monitorHeldConfigured = true;
+    }
+}
+void sleepBattery(bool white) {
+    rgbLed::prepareForSleep(white);
+    enterDeepSleep(false);
+}
+uint32_t monitorNow() { return millis(); }
+}  // namespace
+buttonPress::PressPhase handleBatteryTimerWake() {
+    // No camera, logger, SD, USB MSC, operational boot count or radio startup.
+    (void)rtc_gpio_deinit(BUTTON_GPIO);
+    (void)pocHardware::init();
+    beginBatteryMonitoring(false, s_batterySleepMs);
+    const batteryStandby::Hooks hooks{probeBattery, probeButton,  delay,
+                                      paintBattery, sleepBattery, monitorNow};
+    while (true) {
+        const auto intent = batteryStandby::run(hooks);
+        if (intent == batteryStandby::Intent::Long) return buttonPress::PressPhase::Long;
+        if (intent == batteryStandby::Intent::Short) return buttonPress::PressPhase::Short;
+        // A sleep hook cannot return on the board. Even if it ever does,
+        // never reinterpret a timer-only probe as a shutter press.
+    }
+}
+#endif
+
 // Shared long-press action, also reachable from the serial bench escape
 // below: open/renew the BLE advertising window, or — when a Wi-Fi transport
 // is active — force Low energy through the same internal path as
@@ -367,6 +456,28 @@ static void shutdownRadiosAndDeepSleep() {
     // capture path cannot complete while MSC still owns the card, and sleeping
     // with the host holding a mounted volume risks the FAT. No-op unless
     // USB_MSC=1.
+#if defined(BOARD_WAVESHARE_POC)
+    const batteryStandby::Shutdown shutdown{
+        []() -> bool {
+            usbMsc::prepareForSleep();
+            return capture::closeAndDrain();
+        },
+        []() {
+            httpServer::stop();
+            mdnsManager::stop();
+            wifiManager::disconnect();
+            bleConnectivity::teardown();
+        },
+        []() { logger::shutdown(); }, []() -> bool { return storage::unmount(); },
+        []() -> bool { return camera::shutdown() && pocHardware::setCameraPower(false); }};
+    if (!batteryStandby::closeServices(shutdown)) {
+        LOG_ERROR(TAG_SYS, "battery: shutdown failed; camera left protected, retrying later");
+        configureWatchdogForConnectivity();
+        noteActivity();
+        return;
+    }
+    rgbLed::prepareForSleep(battery::sleepWhite(batteryMonitor::snapshot()));
+#else
     usbMsc::prepareForSleep();
     capture::waitForIdle();  // never sleep mid SD write (Core-1 capture)
     // A clock set moments ago may still be waiting for loop(); persist it now,
@@ -384,10 +495,15 @@ static void shutdownRadiosAndDeepSleep() {
     // longer double-deinits.
     bleConnectivity::teardown();
     rgbLed::prepareForSleep();
+#endif
     LOG_INFO(TAG_BLE, "Radios shutdown complete");
     enterDeepSleep();  // arms EXT1, logs "Entering deep sleep", Serial.flush(),
                        // esp_deep_sleep_start()
 }
+
+#if defined(BOARD_WAVESHARE_POC)
+void monitorAfterStartupFailure() { shutdownRadiosAndDeepSleep(); }
+#endif
 
 // Pre-sleep shutdown with notice (inactivity timeout + SLEEP command only,
 // per gatt-profile.yaml's GOING_TO_SLEEP rule). Emits `GOING_TO_SLEEP` on the Status

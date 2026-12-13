@@ -41,6 +41,14 @@ enum class ShutdownRequest : uint8_t {
 
 // Defer the idle timeout — any proof the app is still there.
 void noteActivity();
+// Initializes the cache only; never opens communication services.
+void beginBatteryMonitoring(bool resetHistory, uint32_t sleepElapsed = 0);
+#if defined(BOARD_WAVESHARE_POC)
+// First setup branch for timer wakes; returns only a real classified press.
+buttonPress::PressPhase handleBatteryTimerWake();
+// Recoverable critical startup halt: retain charging indication with services off.
+void monitorAfterStartupFailure();
+#endif
 
 void requestShutdown(ShutdownRequest request);
 

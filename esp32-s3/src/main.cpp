@@ -2,6 +2,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include "BatteryMonitor.h"
 #include "BleConnectivity.h"
 #include "BootConfig.h"
 #include "ButtonPress.h"
@@ -9,6 +10,7 @@
 #include "CaptureService.h"
 #include "CommandSurface.h"
 #include "Config.h"
+#include "CooperativeWait.h"
 #include "HttpServer.h"
 #include "Logger.h"
 #include "PocHardware.h"
@@ -23,6 +25,13 @@
 #include "esp_task_wdt.h"
 
 RTC_DATA_ATTR int32_t operationalBootCount = 0;
+static TaskHandle_t s_batteryPumpOwner = nullptr;
+static void pumpBatteryDuringWait() {
+    if (xTaskGetCurrentTaskHandle() != s_batteryPumpOwner) return;
+    batteryMonitor::tick(millis(), false);  // never notify/publish from inside teardown
+    rgbLed::setBatteryState(batteryMonitor::snapshot().state);
+    rgbLed::tick();
+}
 
 void initLogger() {
     Serial.begin(115200);
@@ -46,14 +55,31 @@ void setup() {
     // first and the outcome is logged further down. Costs nothing on a cold
     // boot and at most BUTTON_LONG_PRESS_MS on a held press.
     const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
-    const bool ext1Wake = (cause == ESP_SLEEP_WAKEUP_EXT1);
-    const buttonPress::PressPhase wakePhase =
-        ext1Wake ? power::classifyWakePress() : buttonPress::PressPhase::Idle;
+    bool ext1Wake = (cause == ESP_SLEEP_WAKEUP_EXT1);
+    buttonPress::PressPhase wakePhase = buttonPress::PressPhase::Idle;
+#if defined(BOARD_WAVESHARE_POC)
+    if (cause == ESP_SLEEP_WAKEUP_TIMER) {
+        wakePhase = power::handleBatteryTimerWake();
+        ext1Wake = true;  // only an actual classified button returns from standby
+    } else {
+        (void)pocHardware::init();
+        (void)pocHardware::ensureBatteryPower();
+        power::beginBatteryMonitoring(cause == ESP_SLEEP_WAKEUP_UNDEFINED);
+    }
+#endif
+    if (ext1Wake && wakePhase == buttonPress::PressPhase::Idle) {
+        wakePhase = power::classifyWakePress();
+    }
     if (wakePhase == buttonPress::PressPhase::Long) {
         power::anchorAdvertisingWindow();
     }
 #endif
 
+#if !defined(BOARD_WAVESHARE_POC)
+    power::beginBatteryMonitoring(true);
+#endif
+    s_batteryPumpOwner = xTaskGetCurrentTaskHandle();
+    cooperativeWait::setPump(pumpBatteryDuringWait);
     // Start dark, including after a deep-sleep wake. The self-test verdict
     // and radio lifecycle below select the first visible status colour.
     rgbLed::init();
@@ -198,6 +224,9 @@ void setup() {
         rgbLed::set(rgbLed::State::SelfTestFail);  // blocking red x3
         LOG_ERROR(TAG_CAM, "Camera initialization failed");
         // feature.md §4.6: halt is owned by main.cpp, not RgbLed.
+#if defined(BOARD_WAVESHARE_POC)
+        power::monitorAfterStartupFailure();
+#endif
         while (true) {
             delay(100);
         }
@@ -281,6 +310,8 @@ void setup() {
 // cppcheck-suppress unusedFunction
 void loop() {
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
+    batteryMonitor::tick(millis(), true);
+    rgbLed::setBatteryState(batteryMonitor::snapshot().state);
     rgbLed::tick();  // pump non-blocking animations (advertising blink /
                      // command-flash auto-revert) — esp32_spec.md §4.3 / §4.4
     power::handleButtonWhileAwake();
