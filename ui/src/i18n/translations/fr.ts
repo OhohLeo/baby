@@ -29,7 +29,7 @@ const fr: TranslationDictionary = {
     current: 'Actuel',
     rollback: 'Retour arrière',
     seeAll: 'Voir tout',
-    sleeping: 'En veille (sommeil profond)',
+    sleeping: 'En veille',
   },
   nav: {
     openDevices: 'Ouvrir les appareils',
@@ -207,8 +207,18 @@ const fr: TranslationDictionary = {
     closeLabel: 'Fermer les notifications',
     removeLabel: 'Supprimer la notification',
   },
+  battery: {
+    title: 'Batterie',
+    charging: 'En charge',
+    not_charging: 'Pas en charge',
+    full_estimated: 'Pleine estimée',
+    unknown: 'Mesure indisponible',
+    unsupported: 'Non prise en charge',
+    lastReading: 'Dernière mesure',
+    refresh: 'Actualiser la batterie',
+  },
   sleep: {
-    notification: "L'ESP32 entre en mode Deep Sleep",
+    notification: "L'ESP32 entre en veille ; la surveillance de charge peut continuer",
   },
   library: {
     title: 'Bibliothèque',

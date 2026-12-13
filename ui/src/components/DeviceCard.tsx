@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
+import BatteryStatusRow from '@/components/battery-status';
 import { Device } from '@/types/device';
 import { useThemeTokens } from '@/hooks/use-theme-tokens';
 import M3Card from './M3Card';
@@ -34,6 +35,7 @@ const DeviceCard: React.FC<DeviceCardProps> = ({ device }) => {
               : '—'}
         </Text>
       </View>
+      <BatteryStatusRow device={device} />
     </M3Card>
   );
 };

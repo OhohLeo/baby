@@ -30,7 +30,7 @@ const en = {
     // Device-tile / accessibility label for the SLEEPING state (feature: deep-sleep
     // status notification). The 💤 is conveyed by the `sleep` icon, not the string,
     // so the label stays readable on web/Android.
-    sleeping: 'Sleeping (deep sleep)',
+    sleeping: 'Sleeping',
   },
   nav: {
     openDevices: 'Open devices',
@@ -257,9 +257,19 @@ const en = {
     closeLabel: 'Close notifications',
     removeLabel: 'Remove notification',
   },
+  battery: {
+    title: 'Battery',
+    charging: 'Charging',
+    not_charging: 'Not charging',
+    full_estimated: 'Estimated full',
+    unknown: 'Reading unavailable',
+    unsupported: 'Unsupported',
+    lastReading: 'Last reading',
+    refresh: 'Refresh battery reading',
+  },
   sleep: {
     // NotificationCenter entry on GOING_TO_SLEEP — verbatim from feature.md §2.
-    notification: 'ESP32 entering Deep Sleep mode',
+    notification: 'ESP32 entering sleep; charge monitoring may continue',
   },
   library: {
     title: 'Library',
@@ -529,6 +539,16 @@ export type TranslationDictionary = {
     openLabel: string;
     closeLabel: string;
     removeLabel: string;
+  };
+  battery: {
+    title: string;
+    charging: string;
+    not_charging: string;
+    full_estimated: string;
+    unknown: string;
+    unsupported: string;
+    lastReading: string;
+    refresh: string;
   };
   sleep: {
     notification: string;

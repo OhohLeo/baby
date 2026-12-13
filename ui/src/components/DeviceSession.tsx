@@ -1,4 +1,5 @@
 import React from 'react';
+import { useBatterySession } from '@/hooks/use-battery-session';
 import type { Device } from '@/types/device';
 import { useDeviceBleSession } from '@/hooks/useDeviceBleSession';
 import { useDeviceEvents } from '@/hooks/use-device-events';
@@ -25,6 +26,7 @@ const DeviceSession: React.FC<DeviceSessionProps> = ({ device, updateDevice }) =
   const onWifi = isWifiMode(connectionModeOf(device));
   useDeviceBleSession(onWifi ? null : device, updateDevice);
   useDeviceEvents(device, updateDevice);
+  useBatterySession(device);
   return null;
 };
 
