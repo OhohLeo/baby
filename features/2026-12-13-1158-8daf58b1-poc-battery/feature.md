@@ -1,7 +1,7 @@
 ---
 id: 2026-12-13-1158-8daf58b1-poc-battery
 title: PoC battery monitoring and charging indication
-status: under_review
+status: validated
 created: 2026-12-13
 ---
 
