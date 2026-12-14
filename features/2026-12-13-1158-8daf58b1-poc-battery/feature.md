@@ -67,28 +67,32 @@ through the existing `GET /events` status format.
 
 ### Behavior
 
-- Probable charging produces one white blinking cycle per second. Estimated full
-  charge produces steady white. These indications take precedence over ordinary
-  connection colours and command flashes; critical startup errors retain their
-  red indication. Other battery states restore normal LED behaviour.
+- Battery cues never mask the connection colour (user decision 2026-12-14).
+  Probable charging makes the current colour breathe smoothly to dark and back
+  (about 1.5 s every 4 s); with no colour shown the same breath is white. A low
+  level (below 15 %) off charge breathes towards red. Estimated full shows no
+  cue. Command flashes stay visible; critical startup errors and the sleep fade
+  keep the whole LED.
 - Charging and non-charging labels explicitly describe estimates. An ambiguous
   charge indication must not be presented as confirmed charging; valid voltage
   and level remain available while the charge state is undetermined. Estimates
   expire when observations no longer support them.
-- A high voltage alone during probable charging does not mean full charge.
-  Available charging information, voltage and its evolution inform the estimate.
-  Voltage changes are evidence for the estimate, never proof of a USB connection.
+- A high voltage alone does not mean full charge. Full is estimated only after
+  an observed charge rise, once the voltage has stayed high for 30 minutes
+  without climbing; it then shows 100 %. Probable charging holds until a
+  qualified voltage fall disproves it. Voltage changes are evidence for the
+  estimate, never proof of a USB connection.
 - Estimated full charge is explicitly labelled as estimated. After unplugging a
-  nearly full battery, steady white can remain until subsequent observations
-  revise that estimate. No UI text or field claims a confirmed USB connection or
+  nearly full battery, the estimate can remain until subsequent observations
+  revise it. No UI text or field claims a confirmed USB connection or
   certified charge completion.
-- Monitoring and indication remain available with no app connected and during
-  sleep. Sleep requests still acknowledge and close communication services.
-  Battery observation must not itself trigger a photo, activate the camera or
-  storage, or establish a radio connection. A new probable charge can be inferred through
-  continued observation during sleep when measurements provide sufficient evidence;
-  an unchanged voltage cannot guarantee detection or a fixed detection delay. Steady white remains while full charge is
-  still estimated, including during sleep.
+- Monitoring remains available with no app connected and during sleep. Sleep
+  requests still acknowledge and close communication services. In sleep the LED
+  is dark; the device wakes briefly every 30 s for one measurement only, so a
+  replug starts the white breath (typically within about 90 s) and a low level
+  breathes red every few minutes. Battery observation must not itself trigger a
+  photo, activate the camera or storage, or establish a radio connection. An
+  unchanged voltage cannot guarantee detection or a fixed detection delay.
 - Capture, storage, transport switching and ordinary user wake actions remain
   usable. Monitoring and blinking do not block these operations.
 - The PoC can continue operating from its connected usable battery after USB
@@ -137,9 +141,9 @@ board without added wiring.
 
 - [ ] On the PoC with the connected battery, charging and battery information
   work without additional hardware or an app connection.
-- [ ] Probable charging produces one white blinking cycle per second (physically
-  observed); estimated
-  full charge produces steady white; other states restore ordinary indications.
+- [ ] Probable charging breathes the connection colour (white when dark) and a
+  low level breathes red; estimated full shows no cue (charge breath physically
+  observed; low level and full not yet observed).
 - [x] Battery indication follows the stated priority relative to ordinary
   connection colours, command flashes and critical startup errors.
 - [ ] The LED and app distinguish estimated full charge from probable charging,
@@ -152,13 +156,13 @@ board without added wiring.
   disconnected or previous-device readings are never shown as current.
 - [x] Unknown readings, unsupported devices and older firmware leave the rest of
   the app and the device connection usable without invented battery values.
-- [ ] Charging indication and estimated-full white remain observable during
-  sleep; sleep requests still acknowledge and close communication services.
+- [ ] In sleep the LED stays dark between cues (no magenta flashes, physically
+  observed); sleep requests still acknowledge and close communication services.
 - [ ] Continued battery observation during sleep can infer probable charging when
   evidence is sufficient, without
   causing captures or opening camera, storage or radio services.
 - [ ] Existing capture, storage, wake and transport-switching behaviour continues
-  to work while the battery is monitored and the white indicator is active.
+  to work while the battery is monitored and a battery cue is active.
 - [ ] Physical PoC trials cover charging, estimated-full indication,
   unplugging near full charge and detection from sleep; simulated checks are
   distinguished from physical evidence of voltage and charging behaviour.
