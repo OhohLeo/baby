@@ -20,9 +20,10 @@ WIRE=r'''
 #include <cstddef>
 #include <cstdint>
 struct Bus {
- uint8_t regs[256]={},reg=0,buf[8]={}; unsigned size=0,index=0,writes=0; bool failed=false; bool shortRead=false;
+ uint8_t regs[256]={},reg=0,buf[16]={}; unsigned size=0,index=0,writes=0; bool failed=false; bool shortRead=false;
  bool begin(int,int,unsigned){return true;} void setTimeOut(unsigned){}
  void beginTransmission(uint8_t){size=0;} void write(uint8_t v){buf[size++]=v;}
+ void write(const uint8_t* v,size_t n){for(size_t i=0;i<n;++i) write(v[i]);}
  int endTransmission(bool=true){reg=buf[0]; if(failed)return 1; if(size==2){++writes; regs[reg]=buf[1]; if(reg==3)regs[4]=buf[1];}return 0;}
  size_t requestFrom(uint8_t,uint8_t n){index=0;return failed?0:shortRead?n-1:n;}
  int read(){return regs[reg+index++];}
@@ -74,7 +75,7 @@ class BatteryHardwareHostTest(unittest.TestCase):
    (p/'driver/rtc_io.h').write_text('#include <Arduino.h>\n')
    for name in ['FreeRTOS.h','semphr.h']:(p/'freertos'/name).write_text(FREERTOS)
    (p/'test.cpp').write_text(HARNESS)
-   r=subprocess.run(['g++','-std=c++17','-DBOARD_WAVESHARE_POC=1','-I',str(p),'-I',str(ROOT/'include'),'-I',str(ROOT/'lib/PocHardware'),'-I',str(ROOT/'lib/BatteryModel'),str(p/'test.cpp'),str(ROOT/'lib/PocHardware/PocHardware.cpp'),str(ROOT/'lib/BatteryModel/BatteryModel.cpp'),'-o',str(p/'test')],capture_output=True,text=True)
+   r=subprocess.run(['g++','-std=c++17','-DBOARD_WAVESHARE_POC=1','-I',str(p),'-I',str(ROOT/'include'),'-I',str(ROOT/'lib/PocHardware'),'-I',str(ROOT/'lib/BatteryModel'),'-I',str(ROOT/'lib/WallClock'),str(p/'test.cpp'),str(ROOT/'lib/PocHardware/PocHardware.cpp'),str(ROOT/'lib/BatteryModel/BatteryModel.cpp'),str(ROOT/'lib/WallClock/ClockCodec.cpp'),'-o',str(p/'test')],capture_output=True,text=True)
    self.assertEqual(r.returncode,0,r.stderr)
    r=subprocess.run([str(p/'test')],capture_output=True,text=True);self.assertEqual(r.returncode,0,r.stderr)
 if __name__=='__main__': unittest.main()
