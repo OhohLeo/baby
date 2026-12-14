@@ -29,7 +29,7 @@ Waveshare FPC mapping is:
 | SCK | LCD_SCK / QSPI_SCK | 5 | KY-016 green input |
 | TCS | LCD_CS / QSPI_CS | 6 | Shutter button input |
 | DC | LCD_DC / QSPI_D2 | 3 | Shutter button return, held LOW |
-| GND | GND | — | KY-016 common cathode |
+| GND | GND | — | KY-016 common pin (see polarity note) |
 | RST | LCD_RST | — (CH32V003 expander EXIO1) | Unused: not an ESP32 GPIO |
 
 Connect the KY-016 FZ0455 RGB module as follows:
@@ -37,7 +37,11 @@ Connect the KY-016 FZ0455 RGB module as follows:
 - Module R → breakout MISO (GPIO2)
 - Module G → breakout SCK (GPIO5)
 - Module B → breakout MOSI (GPIO1)
-- Module common cathode / `-` → breakout GND
+- Module common pin / `-` → breakout GND
+- Polarity (bench 2026-12-14): the fitted module behaves as **common anode**
+  (blue rendered yellow, LOW-held sleep pins lit white), so the `poc` envs
+  build with `-DRGB_LED_COMMON_ANODE`. Re-check this flag if the module or
+  its cable is replaced.
 - Shutter switch between breakout TCS (GPIO6) and DC (GPIO3)
 
 The firmware uses PWM on the three LED GPIOs. GPIO6 is the active-low shutter
