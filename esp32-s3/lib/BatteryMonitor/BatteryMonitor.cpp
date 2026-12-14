@@ -17,7 +17,7 @@ struct Retained {
 static_assert(std::is_trivial<Retained>::value, "RTC history must have no global constructor");
 static_assert(sizeof(Retained) <= 128, "RTC history budget exceeded");
 RTC_DATA_ATTR Retained s_history;
-constexpr uint32_t kMagic = 0x42415433;  // v3: plug context and level smoothing
+constexpr uint32_t kMagic = 0x42415434;  // v4: charge-aware full estimate
 std::atomic<uint32_t> s_cache{0};
 std::atomic<bool> s_invalidate{false};
 std::atomic<uint32_t> s_activeLoads{0};

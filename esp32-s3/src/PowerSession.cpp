@@ -46,7 +46,11 @@ static volatile uint32_t lastActivityMs = 0;
 static ConnectivityMode s_connectivityMode = ConnectivityMode::ColdBoot;
 static uint32_t s_modeStartMs = 0;
 #if defined(BOARD_WAVESHARE_POC)
-RTC_DATA_ATTR uint32_t s_batterySleepMs = 10000;
+constexpr uint32_t kBatteryProbeIntervalMs = 30000;
+constexpr uint32_t kLowBreathEveryProbes = 4;  // ~2 min between low-battery breaths
+constexpr uint32_t kLowBreathAwakeMs = 1600;   // one full 1.5 s breath
+RTC_DATA_ATTR uint32_t s_batterySleepMs = kBatteryProbeIntervalMs;
+RTC_DATA_ATTR uint32_t s_batteryProbeCount = 0;
 #endif
 
 static bool readBattery(battery::Reading& reading) {
@@ -224,10 +228,17 @@ void enterDeepSleep(bool initialProbe = true) {
     // Folding the arm into the one function that actually sleeps makes that
     // mistake impossible to reintroduce.
     configureExt1Wakeup();
-    // User decision 2026-12-14: sleep is a true power save. No periodic
-    // battery timer wakes; only the button wakes the device. The battery
-    // estimate restarts on the next wake.
+#if defined(BOARD_WAVESHARE_POC)
+    // User decision 2026-12-14: short measurement-only wakes every 30 s, the
+    // only software way to see a replug or a low battery during sleep.
+    s_batterySleepMs = initialProbe ? 1 : kBatteryProbeIntervalMs;
+    if (esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(s_batterySleepMs) * 1000ULL) !=
+        ESP_OK) {
+        LOG_WARNING(TAG_SYS, "battery: timer wake configuration failed");
+    }
+#else
     (void)initialProbe;
+#endif
     LOG_INFO(TAG_SYS, "Entering deep sleep");
 #if LOG_ENABLE_FILE
     logger::shutdown();
@@ -242,8 +253,6 @@ void enterDeepSleep(bool initialProbe = true) {
 namespace {
 bool s_monitorPwm = false;
 bool s_monitorButtonArmed = false;
-bool s_monitorHeldConfigured = false;
-battery::State s_monitorHeldState = battery::State::Unknown;
 battery::Snapshot probeBattery() {
     batteryMonitor::tick(millis(), false);
     return batteryMonitor::snapshot();
@@ -262,24 +271,30 @@ batteryStandby::Intent probeButton() {
     return phase == buttonPress::PressPhase::Long ? batteryStandby::Intent::Long
                                                   : batteryStandby::Intent::Short;
 }
+bool lowBreathDue(battery::Snapshot value) {
+    return battery::ledCue(value) == battery::Cue::Low &&
+           s_batteryProbeCount % kLowBreathEveryProbes == 0;
+}
+uint32_t probeAwakeMs(battery::Snapshot value) {
+    // One measurement per probe; the RTC history carries the trend.
+    return lowBreathDue(value) ? kLowBreathAwakeMs : 0;
+}
 void paintBattery(battery::Snapshot value) {
-    if (value.state == battery::State::Charging && !s_monitorPwm) {
+    if ((value.state == battery::State::Charging || lowBreathDue(value)) && !s_monitorPwm) {
         rgbLed::init();
         s_monitorPwm = true;
     }
     if (s_monitorPwm) {
         rgbLed::setBatteryCue(battery::ledCue(value));
         rgbLed::tick();
-    } else if (!s_monitorHeldConfigured || value.state != s_monitorHeldState) {
-        // Refresh static output without initializing PWM or briefly going dark
-        // on a valid full-state timer probe. Invalid readings clear old white.
-        rgbLed::prepareForSleep(battery::sleepWhite(value));
-        s_monitorHeldState = value.state;
-        s_monitorHeldConfigured = true;
     }
+    // Otherwise leave the LED pads untouched: they are still held dark from
+    // the previous sleep. Reconfiguring them on every 30 s probe glitched the
+    // common-anode module (brief magenta flashes, bench 2026-12-14).
 }
-void sleepBattery(bool white) {
-    rgbLed::prepareForSleep(white);
+void sleepBattery(bool /*white*/) {
+    // Re-hold dark only if this probe actually drove the LED.
+    if (s_monitorPwm) rgbLed::prepareForSleep(false);
     enterDeepSleep(false);
 }
 uint32_t monitorNow() { return millis(); }
@@ -289,8 +304,9 @@ buttonPress::PressPhase handleBatteryTimerWake() {
     (void)rtc_gpio_deinit(BUTTON_GPIO);
     (void)pocHardware::init();
     beginBatteryMonitoring(false, s_batterySleepMs);
-    const batteryStandby::Hooks hooks{probeBattery, probeButton,  delay,
-                                      paintBattery, sleepBattery, monitorNow};
+    ++s_batteryProbeCount;
+    const batteryStandby::Hooks hooks{probeBattery, probeButton, delay,       paintBattery,
+                                      sleepBattery, monitorNow,  probeAwakeMs};
     while (true) {
         const auto intent = batteryStandby::run(hooks);
         if (intent == batteryStandby::Intent::Long) return buttonPress::PressPhase::Long;

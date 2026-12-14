@@ -7,7 +7,7 @@ void test_battery_wire_and_estimation() {
     uint16_t mv = 0;
     TEST_ASSERT_FALSE(battery::adcToMillivolts(1024, mv));
     TEST_ASSERT_TRUE(battery::adcToMillivolts(413, mv));
-    TEST_ASSERT_EQUAL(3997, mv);
+    TEST_ASSERT_EQUAL(4110, mv);
     battery::Model model{};
     battery::Snapshot value;
     for (uint32_t t = 0; t <= 32000; t += 1000)

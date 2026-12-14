@@ -120,8 +120,7 @@ int main() {
  voltage=4065;
  for(unsigned t=15000;t<=30000;t+=1000) batteryMonitor::tick(t,false);
  assert(batteryMonitor::snapshot().state==State::Charging);
- // Sleep has no timer probes any more (true power save): every real wake
- // resets history, so a probable charge never survives an unobserved sleep.
+ // A cold boot (resetHistory) never inherits a probable charge.
  batteryMonitor::begin(true,true,0,read);
  batteryMonitor::tick(0,false);
  assert(batteryMonitor::snapshot().state==State::Unknown && batteryMonitor::snapshot().voltageMv==4065);

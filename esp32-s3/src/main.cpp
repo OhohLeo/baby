@@ -64,9 +64,9 @@ void setup() {
     } else {
         (void)pocHardware::init();
         (void)pocHardware::ensureBatteryPower();
-        // No sleep-time observations exist: the history spans an unobserved
-        // gap of unknown length, so every real wake starts a fresh estimate.
-        power::beginBatteryMonitoring(true);
+        // 30 s sleep probes keep the history continuous across a button
+        // wake; only a cold boot starts a fresh estimate.
+        power::beginBatteryMonitoring(cause == ESP_SLEEP_WAKEUP_UNDEFINED);
     }
 #endif
     if (ext1Wake && wakePhase == buttonPress::PressPhase::Idle) {

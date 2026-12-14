@@ -8,7 +8,11 @@ Snapshot unknown() { return {-1, -1, State::Unknown}; }
 Snapshot unsupported() { return {-1, -1, State::Unsupported}; }
 bool adcToMillivolts(uint16_t raw, uint16_t& mv) {
     if (raw > 1023) return false;
-    const uint32_t result = (static_cast<uint32_t>(raw) * 9900U + 511U) / 1023U;
+    // Full-scale mV for 1023 counts. Nominal 3.3 V x (200k+100k)/100k = 9900;
+    // calibrated 2026-12-14 against a multimeter at the cell terminals
+    // (4170 mV real vs ~4055 mV nominal, +2.8 % gain error).
+    constexpr uint32_t kFullScaleMv = 10181;
+    const uint32_t result = (static_cast<uint32_t>(raw) * kFullScaleMv + 511U) / 1023U;
     if (result < 2500 || result > 4500) return false;
     mv = static_cast<uint16_t>(result);
     return true;
@@ -28,8 +32,13 @@ uint8_t percent(uint16_t mv) {
 namespace {
 // Provisional inference policy, not VBUS detection or calibrated charge current.
 constexpr uint32_t kBucketMs = 3000;  // bench 2026-12-14: 5 s gave ~30 s latency
-constexpr uint32_t kReferenceMs = 30000;
+constexpr uint32_t kReferenceMs = 65000;  // spans two 30 s sleep probes
+constexpr uint32_t kGapMs = 45000;        // one missed 30 s probe resets history
+constexpr uint32_t kDenseGapMs = 15000;   // full qualification needs dense samples
 constexpr uint32_t kConfidenceMs = 90000;
+constexpr uint32_t kFullDwellMs = 30UL * 60UL * 1000UL;  // no rise for 30 min at high voltage
+constexpr uint16_t kFullMv = 4150;
+constexpr int kClimbMv = 20;  // two ADC counts: a genuine CC climb, not noise
 constexpr uint32_t kLevelStepMs = 5000;  // displayed level moves at most 1 point per step
 constexpr int kStepMv = 39;  // four nominal ADC counts; observed Wi-Fi noise ~20 mV
 uint16_t median(const uint16_t* values, uint8_t count) {
@@ -67,6 +76,8 @@ void finishBucket(Model& model, uint32_t now) {
                     // energy: keep the pre-plug level as a monotone floor.
                     model.plugContext = true;
                     model.riseStepMv = static_cast<uint16_t>(difference);
+                    model.climbHighMv = value;
+                    model.lastClimbAt = now;
                     // A still-lagging smoothed level must not fall once charging.
                     model.floorLevel = percent(model.trendReference);
                     if (model.hasLevel)
@@ -106,8 +117,10 @@ Snapshot observe(Model& model, Reading reading, uint32_t elapsedMs) {
     }
     // Sparse timer observations are real samples. A long gap cannot stand in
     // for a stable measured plateau, full qualification, or a stale baseline.
-    if (model.observed && static_cast<uint32_t>(elapsedMs - model.lastObservation) > 15000)
-        model = Model{};
+    const uint32_t gap = model.observed ? static_cast<uint32_t>(elapsedMs - model.lastObservation) : 0;
+    if (gap > kGapMs) model = Model{};
+    // Sparse sleep probes can prove a step, never a stable full plateau.
+    if (gap > kDenseGapMs) model.candidate = false;
     if (!model.observed) {
         model.observed = true;
         model.bucketSince = elapsedMs;
@@ -152,8 +165,21 @@ Snapshot observe(Model& model, Reading reading, uint32_t elapsedMs) {
     } else if (mv < 4150 || model.lastCharge) {
         model.candidate = false;
     }
-    uint8_t target = percent(mv);
+    // Charge-aware full estimate: after an observed plug rise, the voltage has
+    // stopped climbing for 30 min while high (charger in CV / terminated).
     if (model.plugContext) {
+        if (mv > model.climbHighMv + kClimbMv) {
+            model.climbHighMv = mv;
+            model.lastClimbAt = elapsedMs;
+        }
+        if (!model.full && mv >= kFullMv &&
+            static_cast<uint32_t>(elapsedMs - model.lastClimbAt) >= kFullDwellMs)
+            model.full = true;
+    }
+    uint8_t target = percent(mv);
+    if (model.full) {
+        target = 100;
+    } else if (model.plugContext) {
         const uint16_t compensated = mv > model.riseStepMv ? mv - model.riseStepMv : 0;
         target = std::max(model.floorLevel, percent(compensated));
         model.floorLevel = target;
@@ -186,6 +212,8 @@ void clearEvidence(Model& model) {
     kept.hasLevel = model.hasLevel;
     kept.shownLevel = model.shownLevel;
     kept.levelSince = model.levelSince;
+    kept.climbHighMv = model.climbHighMv;
+    kept.lastClimbAt = model.lastClimbAt;
     model = kept;
 }
 uint32_t pack(Snapshot snapshot) {

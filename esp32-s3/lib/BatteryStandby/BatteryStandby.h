@@ -9,6 +9,8 @@ struct Hooks {
     void (*paint)(battery::Snapshot);
     void (*sleep)(bool white);
     uint32_t (*now)();
+    // Minimum awake time for this sample; nullptr keeps the 1 s default.
+    uint32_t (*minAwakeMs)(battery::Snapshot);  // omitted in brace init: nullptr
 };
 // Owns no service startup. Returns only a classified genuine user press, or
 // None if the injected sleep hook returns (host tests); real sleep never returns.

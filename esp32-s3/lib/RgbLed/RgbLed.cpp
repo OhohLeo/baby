@@ -371,9 +371,11 @@ void prepareForSleep(bool white) {
     for (uint8_t pin : kPins) {
         // LEDC stops in deep sleep. Hold a static GPIO level instead of
         // retaining a PWM signal whose peripheral clock will disappear.
-        ledcDetachPin(pin);
+        // Preset the GPIO output level BEFORE detaching PWM: the pad falls back
+        // to that register, so a common-anode LED never sees a stray LOW.
         const int level = white ? !kOffLevel : kOffLevel;
         digitalWrite(pin, level);
+        ledcDetachPin(pin);
         pinMode(pin, OUTPUT);
         // Preload before releasing a prior probe's held output.
         (void)gpio_hold_dis(static_cast<gpio_num_t>(pin));

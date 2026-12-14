@@ -53,9 +53,9 @@ int main(){
  assert(pocHardware::ensureBatteryPower() && Wire.writes==writes);
  Wire.regs[2]=0xff; Wire.regs[4]=0x95; Wire.regs[3]=0;
 
- Wire.regs[6]=0x9d; Wire.regs[7]=1; //413 counts ->3997mV
+ Wire.regs[6]=0x9d; Wire.regs[7]=1; //413 counts ->4110mV (calibrated)
  uint16_t mv=0; bool charge=false;
- assert(pocHardware::readBattery(mv,charge) && mv==3997 && charge);
+ assert(pocHardware::readBattery(mv,charge) && mv==4110 && charge);
  assert(Wire.regs[2]==0x7f); //EXIO7 input, all other directions preserved
  assert(Wire.regs[3]==0); //sampling must NEVER change battery power
  Wire.shortRead=true; assert(!pocHardware::readBattery(mv,charge)); Wire.shortRead=false;

@@ -14,7 +14,8 @@ Intent run(const Hooks& hooks) {
             value = hooks.sample();
         }
         hooks.paint(value);
-        if (static_cast<uint32_t>(current - started) >= 1000 &&
+        const uint32_t hold = hooks.minAwakeMs != nullptr ? hooks.minAwakeMs(value) : 1000;
+        if (static_cast<uint32_t>(current - started) >= hold &&
             value.state != battery::State::Charging && press != Intent::Measuring) {
             hooks.sleep(battery::sleepWhite(value));
             return Intent::None;

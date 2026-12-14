@@ -24,12 +24,14 @@ struct Model {
     uint16_t highMin;
     uint16_t highMax;
     uint16_t riseStepMv;
+    uint16_t climbHighMv;
     uint32_t lastObservation;
     uint32_t bucketSince;
     uint32_t referenceSince;
     uint32_t confidenceSince;
     uint32_t candidateSince;
     uint32_t levelSince;
+    uint32_t lastClimbAt;
     uint8_t count;
     uint8_t next;
     uint8_t bucketCount;

@@ -16,7 +16,10 @@ int main() {
  uint16_t mv = 0;
  assert(!adcToMillivolts(1024, mv));
  assert(!adcToMillivolts(0, mv));
- assert(adcToMillivolts(413, mv) && mv == 3997);
+ // Bench calibration 2026-12-14: 419 counts read while a multimeter showed
+ // 4170 mV at the cell terminals (nominal 9900 gave ~4055 mV).
+ assert(adcToMillivolts(413, mv) && mv == 4110);
+ assert(adcToMillivolts(419, mv) && mv == 4170);
  assert(percent(3300)==0 && percent(4200)==100);
  assert(percent(2500)==0 && percent(4500)==100 && percent(3950)==72);
  // A HIGH level is ambiguous even at full voltage: never infer a charger
@@ -90,6 +93,55 @@ int main() {
    if (charging) assert(s.levelPct>=atCharge);
  }
  assert(charging);
+ // Sleep probes every 30 s (true power save between them) keep the history:
+ // a replug during sleep is inferred within ~90 s, an unplug likewise.
+ m={};
+ for (unsigned t=0;t<=150000;t+=30000) s=observe(m,{true,4016,true},t);
+ assert(s.state!=State::Charging);
+ unsigned plugged=0;
+ for (unsigned t=180000;t<=300000;t+=30000) {
+   s=observe(m,{true,4103,true},t);
+   if (!plugged && s.state==State::Charging) plugged=t;
+ }
+ assert(plugged && plugged-180000<=90000);
+ unsigned unplugged=0;
+ for (unsigned t=330000;t<=480000;t+=30000) {
+   s=observe(m,{true,4016,true},t);
+   if (!unplugged && s.state==State::NotCharging) unplugged=t;
+ }
+ assert(unplugged && unplugged-330000<=90000);
+ // Full estimate follows the charge: a plug rise, the voltage climbing,
+ // then 30 min at >=4150 mV with no further rise -> F at 100 %.
+ m={};
+ for (unsigned t=0;t<20000;t+=1000) s=observe(m,{true,4016,true},t);
+ unsigned t=20000; uint16_t v=4103;
+ for (;t<40000;t+=1000) s=observe(m,{true,v,true},t);
+ assert(s.state==State::Charging);
+ int16_t lastLevel=s.levelPct;
+ // CC climb: +10 mV per minute up to 4200 mV; the level rises with it.
+ for (;v<4200;v+=10) for (unsigned k=0;k<60;++k,t+=1000) {
+   s=observe(m,{true,v,true},t);
+   assert(s.state==State::Charging);
+ }
+ assert(s.levelPct>lastLevel);
+ const unsigned plateau=t;
+ for (;t<plateau+28u*60000u;t+=1000) {
+   s=observe(m,{true,4200,true},t);
+   assert(s.state==State::Charging);
+ }
+ for (;t<plateau+31u*60000u;t+=1000) s=observe(m,{true,4200,true},t);
+ assert(s.state==State::FullEstimated);
+ for (unsigned k=0;k<120;++k,t+=1000) s=observe(m,{true,4200,true},t);
+ assert(s.levelPct==100);
+ // Unplugging a full battery keeps the estimate while voltage stays high.
+ for (unsigned k=0;k<30;++k,t+=1000) s=observe(m,{true,4130,true},t);
+ assert(s.state==State::FullEstimated);
+ for (unsigned k=0;k<30;++k,t+=1000) s=observe(m,{true,4050,true},t);
+ assert(s.state!=State::FullEstimated);
+ // A high flat voltage without an observed charge rise is never "full".
+ m={};
+ for (unsigned k=0;k<=3700;++k) s=observe(m,{true,4200,true},k*1000);
+ assert(s.state==State::Unknown);
  // Ordinary two-count Wi-Fi fluctuation and isolated capture droop aren't proof.
  m={};
  for (unsigned t=0;t<=100000;t+=1000) {

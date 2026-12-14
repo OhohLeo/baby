@@ -20,7 +20,7 @@ static bool drain(){calls.push_back(1);return drainOk;}
 static void radios(){calls.push_back(2);} static void logger(){calls.push_back(3);}
 static bool storage(){calls.push_back(4);return true;} static bool camera(){calls.push_back(5);return true;}
 int main(){
- Hooks h{sample,button,wait,paint,sleep,now};
+ Hooks h{sample,button,wait,paint,sleep,now,nullptr};
  assert(run(h)==Intent::None && probes==2 && sleeps==1 && paints>=1);
  // Standby has no startup hooks: a timer never initializes camera/radios/storage.
  assert(calls.empty());
@@ -30,6 +30,14 @@ int main(){
  assert(run(h)==Intent::Long && sleeps==0 && timeMs==3200);
  charging=false;phase=3;timeMs=0;
  assert(run(h)==Intent::Long && sleeps==0 && timeMs==3200);
+ // Sleep-time probes: one measurement then straight back to sleep (no
+ // fixed 1 s awake), except a due low-battery breath which holds ~1.6 s.
+ charging=false;phase=0;timeMs=0;sleeps=probes=0;
+ Hooks quick{sample,button,wait,paint,sleep,now,[](battery::Snapshot){return 0u;}};
+ assert(run(quick)==Intent::None && probes==1 && sleeps==1 && timeMs<=10);
+ timeMs=0;sleeps=probes=0;
+ Hooks breath{sample,button,wait,paint,sleep,now,[](battery::Snapshot){return 1600u;}};
+ assert(run(breath)==Intent::None && sleeps==1 && timeMs>=1600 && timeMs<1700);
  // Full shutdown must drain before any service is destroyed.
  Shutdown s{drain,radios,logger,storage,camera};
  assert(closeServices(s)); assert((calls==std::vector<int>{1,2,3,4,5}));
