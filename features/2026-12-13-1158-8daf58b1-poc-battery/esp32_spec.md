@@ -144,6 +144,28 @@ Bench revision 2026-12-14 (operator trial + BLE raw-register capture):
   plug context and smoothed level. A boot while plugged has no known step: raw
   percent is shown until the first unplug. RTC layout version BAT2 -> BAT3.
 
+Bench revision 2026-12-14 (second pass, user decisions):
+- RGB polarity: the fitted KY-016 is common anode; `poc` envs define
+  `RGB_LED_COMMON_ANODE`. `prepareForSleep` presets the off level before
+  `ledcDetachPin`; sleep probes with nothing to show never touch the pads.
+- LED cue (`battery::ledCue`): Charging -> sinusoidal dip of the requested
+  colour to dark over 1.5 s every 4 s (white rise when the state is Off);
+  Low (<15 %, not charging) -> same envelope towards red; None otherwise.
+  SelfTestFail and SleepFade are never overridden. Sleep holds the LED dark.
+- C holds while the plug context lasts (ended by a qualified fall, an invalid
+  reading or a cold boot); load invalidation keeps it. N still expires (90 s).
+- Sleep: EXT1 button plus a 30 s timer. A probe samples once and sleeps unless
+  C (light standby, white breath, 1 Hz samples) or a due low breath (every 4th
+  probe, 1.6 s awake). Gap reset 15 s -> 45 s, reference window 30 s -> 65 s;
+  full qualification still needs samples <= 15 s apart. Button wakes keep the
+  RTC history; only a cold boot resets it.
+- ADC full scale calibrated 9900 -> 10181 mV (multimeter 4170 mV vs nominal
+  ~4055 mV at 419 counts; single-point gain assumption).
+- Full estimate: inside a plug context, `climbHighMv` tracks climbs > 20 mV;
+  F once filtered voltage >= 4150 mV and 30 min passed since the last climb;
+  F shows 100 %, clears below 4100 mV or on a new qualified rise. The LOW-gated
+  path remains but cannot trigger on this board. RTC layout BAT3 -> BAT4.
+
 Sampler/model state is single-writer. Pack the externally visible snapshot into
 one `std::atomic<uint32_t>` (voltage, percent and enum including invalid states),
 with one load per getter: HTTP, BLE and LED consumers cannot read torn combinations
