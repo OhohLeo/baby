@@ -46,6 +46,7 @@ inline void gpio_deep_sleep_hold_dis() { sleepHold = false; }
 
 HARNESS = r"""
 #include <cassert>
+#include <cstdlib>
 #include <initializer_list>
 #include <Arduino.h>
 #include "Config.h"
@@ -100,33 +101,62 @@ class RgbLedHostTest(unittest.TestCase):
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_battery_overlay_cadence_priority_and_white_hold(self):
+    def test_battery_breathing_overlays_connection_colour(self):
         check = r"""
+        uint8_t r,g,b;
+        cooperativeWait::setPump(rgbLed::tick);
         rgbLed::onBleConnected();
         clockMs = 0;
-        rgbLed::setBatteryState(battery::State::Charging);
-        uint8_t r,g,b;
-        rgbLed::dutiesForTest(r,g,b);
-        assert(r==255 && g==255 && b==255);
-        cooperativeWait::setPump(rgbLed::tick);
-        cooperativeWait::wait(499, millis, delay);
-        rgbLed::dutiesForTest(r,g,b); assert(r==255 && g==255 && b==255);
-        cooperativeWait::wait(1, millis, delay);
-        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==0 && b==0);
-        rgbLed::onWifiConnected(); rgbLed::flashCommand();
-        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==0 && b==0);
-        cooperativeWait::wait(500, millis, delay);
-        rgbLed::dutiesForTest(r,g,b); assert(r==255 && g==255 && b==255);
-        rgbLed::setBatteryState(battery::State::Unknown);
-        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==255 && b==0);
-        rgbLed::setBatteryState(battery::State::FullEstimated);
-        rgbLed::prepareForSleep(true);
-        for (auto pin : {cfg::RgbPins::RGB_R,cfg::RgbPins::RGB_G,cfg::RgbPins::RGB_B}) {
-            assert(held[pin] && heldLevel[pin] == !offLevel && channel[pin]==-1);
+        rgbLed::setBatteryCue(battery::Cue::Charging);
+        // Charge: the connection colour fades smoothly to dark and back.
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==0 && b==255);
+        cooperativeWait::wait(375, millis, delay);
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==0 && b>40 && b<120);
+        cooperativeWait::wait(375, millis, delay);
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==0 && b<5);
+        cooperativeWait::wait(750, millis, delay);
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==0 && b==255);
+        // No abrupt step: consecutive 10 ms samples move by a small amount.
+        clockMs = 4000; rgbLed::tick(); rgbLed::dutiesForTest(r,g,b);
+        int previous=b;
+        for (int k=0;k<150;++k) {
+            cooperativeWait::wait(10, millis, delay);
+            rgbLed::dutiesForTest(r,g,b);
+            assert(std::abs(int(b)-previous) <= 12); previous=b;
         }
-        rgbLed::onBleConnected(); //late callbacks cannot break retained white
+        // Between breaths the connection colour and command flashes show.
+        clockMs = 8000 + 2000; rgbLed::tick();
+        rgbLed::onWifiConnected();
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==255 && b==0);
+        rgbLed::flashCommand();
+        rgbLed::dutiesForTest(r,g,b); assert(r==255 && g==255 && b==0);
+        cooperativeWait::wait(200, millis, delay);
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==255 && b==0);
+        // No colour (LED off): the same breath, in white.
+        rgbLed::set(rgbLed::State::Off);
+        clockMs = 12000 + 750; rgbLed::tick();
+        rgbLed::dutiesForTest(r,g,b); assert(r>250 && g>250 && b>250);
+        clockMs = 12000 + 2000; rgbLed::tick();
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==0 && b==0);
+        // Low battery: the same breath, towards red.
+        rgbLed::onWifiConnected();
+        clockMs = 16000;  // a cue change restarts the breath from full colour
+        rgbLed::setBatteryCue(battery::Cue::Low);
+        clockMs = 16000 + 750; rgbLed::tick();
+        rgbLed::dutiesForTest(r,g,b); assert(r>250 && g<5 && b==0);
+        clockMs = 16000 + 2000; rgbLed::tick();
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==255 && b==0);
+        rgbLed::setBatteryCue(battery::Cue::None);
+        clockMs = 20000 + 750; rgbLed::tick();
+        rgbLed::dutiesForTest(r,g,b); assert(r==0 && g==255 && b==0);
+        // The sleep fade is never overridden, and sleep holds the LED dark.
+        rgbLed::setBatteryCue(battery::Cue::Charging);
+        sawWhite = false;
+        rgbLed::fadeToSleep();
+        assert(!sawWhite);
+        rgbLed::prepareForSleep(false);
         for (auto pin : {cfg::RgbPins::RGB_R,cfg::RgbPins::RGB_G,cfg::RgbPins::RGB_B})
-            assert(heldLevel[pin]==!offLevel);
+            assert(held[pin] && heldLevel[pin] == offLevel);
         """
         for flags in [("-DBOARD_WAVESHARE_POC=1",),
                       ("-DBOARD_WAVESHARE_POC=1","-DRGB_LED_COMMON_ANODE=1")]:

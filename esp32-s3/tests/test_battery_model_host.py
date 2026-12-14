@@ -38,8 +38,10 @@ int main() {
  // Reconnection is an upward step, not a forever-rising voltage.
  for (unsigned t=51000;t<=70000;t+=1000) s=observe(m,{true,4103,true},t);
  assert(s.state==State::Charging);
+ // Probable charge now holds while the plug context is not disproved, so the
+ // LED pulse and the app arrow stay consistent through a flat CV plateau.
  for (unsigned t=71000;t<=170000;t+=1000) s=observe(m,{true,4103,true},t);
- assert(s.state==State::Unknown && s.voltageMv==4103);
+ assert(s.state==State::Charging && s.voltageMv==4103);
  // Bench trace 2026-12-14: plugging steps the raw voltage up ~90 mV
  // (IR/charge offset), unplugging steps it down. The level must not jump
  // with the plug: it keeps the pre-plug level as a floor, never decreases
@@ -62,12 +64,12 @@ int main() {
    s=observe(m,{true,4065,true},t);
    assert(s.levelPct>=before);
  }
- // C expired to U on the plateau, the plug context still holds the floor.
- assert(s.state==State::Unknown && s.voltageMv==4065 && s.levelPct>=before);
+ // The plug context keeps probable charge and the level floor on the plateau.
+ assert(s.state==State::Charging && s.voltageMv==4065 && s.levelPct>=before);
  // Clearing trend evidence for a load change keeps the level context.
  clearEvidence(m);
  for (unsigned t=201000;t<=220000;t+=1000) s=observe(m,{true,4065,true},t);
- assert(s.state==State::Unknown && s.levelPct>=before);
+ assert(s.state==State::Charging && s.levelPct>=before);
  // Unplug: the downward step ends the context; raw-based level resumes.
  for (unsigned t=221000;t<=250000;t+=1000) s=observe(m,{true,4016,true},t);
  assert(s.state==State::NotCharging && s.levelPct==percent(4016));
@@ -106,7 +108,12 @@ int main() {
  for (unsigned dt=0;dt<15000;dt+=1000) observe(m,{true,4000,true},origin+dt);
  for (unsigned dt=15000;dt<=110000;dt+=1000) s=observe(m,{true,4065,true},origin+dt);
  assert(s.state==State::Charging);
- assert(observe(m,{true,4065,true},origin+111000).state==State::Unknown);
+ assert(observe(m,{true,4065,true},origin+111000).state==State::Charging);
+ // A probable discharge still expires to U across the rollover.
+ for (unsigned dt=112000;dt<=140000;dt+=1000) s=observe(m,{true,4016,true},origin+dt);
+ assert(s.state==State::NotCharging);
+ for (unsigned dt=141000;dt<=240000;dt+=1000) s=observe(m,{true,4016,true},origin+dt);
+ assert(s.state==State::Unknown && s.voltageMv==4016);
  // LOW plus high/stable voltage still qualifies estimated full. No HIGH-only F.
  m={};
  for (unsigned t=0;t<=32000;t+=1000) s=observe(m,{true,4190,false},t);
@@ -141,6 +148,14 @@ int main() {
  // Full qualification also needs observed continuity, not two samples 31s apart.
  m={}; observe(m,{true,4200,false},0);
  assert(observe(m,{true,4200,false},31000).state!=State::FullEstimated);
+ // LED cue: probable charge pulses white; low level (<15%) off charge pulses red.
+ assert(ledCue({3920,72,State::Charging})==Cue::Charging);
+ assert(ledCue({3620,14,State::NotCharging})==Cue::Low);
+ assert(ledCue({3620,14,State::Unknown})==Cue::Low);
+ assert(ledCue({3620,14,State::Charging})==Cue::Charging);
+ assert(ledCue({3640,15,State::NotCharging})==Cue::None);
+ assert(ledCue({4200,100,State::FullEstimated})==Cue::None);
+ assert(ledCue(unknown())==Cue::None && ledCue(unsupported())==Cue::None);
  s={4200,100,State::FullEstimated};
  char token[21];
  assert(formatToken(s,token,sizeof(token)) && std::strcmp(token,"BATTERY:4200,100,F")==0);

@@ -91,7 +91,7 @@ void fadeToSleep();
 // the next boot, where init() releases the holds before restoring PWM.
 void prepareForSleep(bool white = false);
 // Call on loopTask; battery overlay retains the underlying lifecycle state.
-void setBatteryState(battery::State state);
+void setBatteryCue(battery::Cue cue);
 
 // Test seam: returns the current `State`. Used by the Unity blinker test.
 State stateForTest();

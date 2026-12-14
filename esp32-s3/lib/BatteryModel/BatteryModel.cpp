@@ -168,9 +168,12 @@ Snapshot observe(Model& model, Reading reading, uint32_t elapsedMs) {
         model.shownLevel += model.shownLevel < target ? 1 : -1;
         model.levelSince = elapsedMs;
     }
-    const State state = model.full        ? State::FullEstimated
-                        : model.confident ? model.inferred
-                                          : State::Unknown;
+    // Probable charge holds while the plug context is not disproved by a
+    // qualified fall (or a fresh wake); C/N confidence alone expires.
+    const State state = model.full                                       ? State::FullEstimated
+                        : model.confident                                ? model.inferred
+                        : model.plugContext ? State::Charging
+                                            : State::Unknown;
     return {static_cast<int16_t>(mv), static_cast<int16_t>(model.shownLevel), state};
 }
 void clearEvidence(Model& model) {
@@ -238,4 +241,9 @@ bool formatJson(Snapshot snapshot, char* out, size_t capacity) {
     return size > 0 && static_cast<size_t>(size) < capacity;
 }
 bool sleepWhite(Snapshot snapshot) { return snapshot.state == State::FullEstimated; }
+Cue ledCue(Snapshot snapshot) {
+    if (snapshot.state == State::Charging) return Cue::Charging;
+    if (snapshot.state == State::Unsupported || snapshot.levelPct < 0) return Cue::None;
+    return snapshot.levelPct < kLowLevelPct ? Cue::Low : Cue::None;
+}
 }  // namespace battery

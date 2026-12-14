@@ -76,9 +76,13 @@ int main() {
  batteryMonitor::loadChanged();
  assert(batteryMonitor::snapshot().state==State::Charging);
  batteryMonitor::tick(30001,false); // boundary must commit even within sample interval
- assert(batteryMonitor::snapshot().state==State::Unknown);
+ // A load change voids trend proof, not an established probable charge.
+ assert(batteryMonitor::snapshot().state==State::Charging);
  assert(batteryMonitor::snapshot().voltageMv==4065);
  // A known sustained/overlapping workload cannot become cable evidence.
+ batteryMonitor::begin(true,true,0,read); voltage=4065;
+ for(unsigned t=0;t<=31000;t+=1000) batteryMonitor::tick(t,false);
+ assert(batteryMonitor::snapshot().state==State::Unknown);
  batteryMonitor::beginLoad(); batteryMonitor::beginLoad();
  voltage=4150;
  for(unsigned t=32000;t<=62000;t+=1000) batteryMonitor::tick(t,false);
@@ -108,17 +112,18 @@ int main() {
  assert(batteryMonitor::snapshot().state==State::Charging);
  batteryMonitor::loadChanged(); batteryMonitor::tick(30010,false);
  batteryMonitor::begin(true,false,10000,read); batteryMonitor::tick(0,false);
- assert(batteryMonitor::snapshot().state==State::Unknown && batteryMonitor::snapshot().voltageMv==4065);
+ // The plug context survives load invalidation; real wakes reset history.
+ assert(batteryMonitor::snapshot().state==State::Charging && batteryMonitor::snapshot().voltageMv==4065);
  // Retained timer history expires on elapsed sleep time, not millis() reboot.
  batteryMonitor::begin(true,true,0,read); voltage=4000;
  for(unsigned t=0;t<15000;t+=1000) batteryMonitor::tick(t,false);
  voltage=4065;
  for(unsigned t=15000;t<=30000;t+=1000) batteryMonitor::tick(t,false);
  assert(batteryMonitor::snapshot().state==State::Charging);
- for(unsigned i=0;i<10;++i) {
-   batteryMonitor::begin(true,false,10000,read);
-   batteryMonitor::tick(0,false);
- }
+ // Sleep has no timer probes any more (true power save): every real wake
+ // resets history, so a probable charge never survives an unobserved sleep.
+ batteryMonitor::begin(true,true,0,read);
+ batteryMonitor::tick(0,false);
  assert(batteryMonitor::snapshot().state==State::Unknown && batteryMonitor::snapshot().voltageMv==4065);
 }
 '''

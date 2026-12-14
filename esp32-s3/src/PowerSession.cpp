@@ -224,15 +224,10 @@ void enterDeepSleep(bool initialProbe = true) {
     // Folding the arm into the one function that actually sleeps makes that
     // mistake impossible to reintroduce.
     configureExt1Wakeup();
-#if defined(BOARD_WAVESHARE_POC)
-    s_batterySleepMs = initialProbe ? 1 : 10000;
-    if (esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(s_batterySleepMs) * 1000ULL) !=
-        ESP_OK) {
-        LOG_WARNING(TAG_SYS, "battery: timer wake configuration failed");
-    }
-#else
+    // User decision 2026-12-14: sleep is a true power save. No periodic
+    // battery timer wakes; only the button wakes the device. The battery
+    // estimate restarts on the next wake.
     (void)initialProbe;
-#endif
     LOG_INFO(TAG_SYS, "Entering deep sleep");
 #if LOG_ENABLE_FILE
     logger::shutdown();
@@ -273,7 +268,7 @@ void paintBattery(battery::Snapshot value) {
         s_monitorPwm = true;
     }
     if (s_monitorPwm) {
-        rgbLed::setBatteryState(value.state);
+        rgbLed::setBatteryCue(battery::ledCue(value));
         rgbLed::tick();
     } else if (!s_monitorHeldConfigured || value.state != s_monitorHeldState) {
         // Refresh static output without initializing PWM or briefly going dark
@@ -478,7 +473,7 @@ static void shutdownRadiosAndDeepSleep() {
     }
     batteryMonitor::loadChanged();          // camera/radios/storage now off: new load baseline
     batteryMonitor::tick(millis(), false);  // commit invalidation to RTC before reset
-    rgbLed::prepareForSleep(battery::sleepWhite(batteryMonitor::snapshot()));
+    rgbLed::prepareForSleep(false);  // LED dark in sleep, whatever the charge estimate
 #else
     usbMsc::prepareForSleep();
     capture::waitForIdle();  // never sleep mid SD write (Core-1 capture)

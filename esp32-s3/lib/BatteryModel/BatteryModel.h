@@ -62,4 +62,8 @@ const char* stateName(State state);
 bool formatToken(Snapshot snapshot, char* out, size_t capacity);
 bool formatJson(Snapshot snapshot, char* out, size_t capacity);
 bool sleepWhite(Snapshot snapshot);
+// RGB cue drawn as a brief pulse over the connection colour.
+enum class Cue : uint8_t { None, Charging, Low };
+constexpr int16_t kLowLevelPct = 15;
+Cue ledCue(Snapshot snapshot);
 }  // namespace battery

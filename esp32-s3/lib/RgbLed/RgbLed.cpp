@@ -1,5 +1,7 @@
 #include "RgbLed.h"
 
+#include <cmath>
+
 #include <Arduino.h>  // for millis()/delay() default time source + LEDC API
 #include <driver/gpio.h>
 
@@ -26,6 +28,8 @@ constexpr uint16_t kDutyMax = cfg::RGB_DUTY_MAX;
 
 // Non-blocking cadence constants (esp32_spec.md §4.4 / §6).
 constexpr uint32_t kCmdFlashMs = 100;       // single yellow command flash
+constexpr uint32_t kBatteryBreathPeriodMs = 4000;  // battery cue cadence
+constexpr uint32_t kBatteryBreathMs = 1500;        // smooth dip / rise duration
 constexpr uint32_t kAdvBlinkOnMs = 400;     // advertising blue blink on
 constexpr uint32_t kAdvBlinkOffMs = 400;    // ... and off (50% duty cycle)
 constexpr uint32_t kWifiBlinkOnMs = 400;    // Wi-Fi provisioning green blink on
@@ -50,7 +54,7 @@ uint8_t s_advPhase = 0;              // 0 = off-half, 1 = on-half (blink animati
 uint32_t s_stateMs = 0;              // millis() anchor for the current animation
 uint8_t s_prevR = 0, s_prevG = 0, s_prevB = 0;
 uint8_t s_requestedR = 0, s_requestedG = 0, s_requestedB = 0;
-battery::State s_batteryState = battery::State::Unknown;
+battery::Cue s_batteryCue = battery::Cue::None;
 uint32_t s_batteryStartMs = 0;
 bool s_advBlinkLogged = false;   // emit advertising blink log once per entry
 bool s_wifiBlinkLogged = false;  // emit Wi-Fi provisioning blink log once
@@ -76,10 +80,30 @@ void writeChannels(uint8_t r, uint8_t g, uint8_t b) {
     s_requestedR = r;
     s_requestedG = g;
     s_requestedB = b;
-    if (s_state != State::SelfTestFail) {
-        if (s_batteryState == battery::State::FullEstimated) r = g = b = 255;
-        if (s_batteryState == battery::State::Charging) {
-            r = g = b = ((now() - s_batteryStartMs) % 1000U < 500U) ? 255 : 0;
+    // Battery cue: a slow, soothing breath over the connection colour, never
+    // masking it. Charging dips the colour to dark (white rising from dark when
+    // no colour is shown); low battery leans towards red. Startup errors and
+    // the sleep fade keep the whole LED.
+    if (s_state != State::SelfTestFail && s_state != State::SleepFade &&
+        s_batteryCue != battery::Cue::None) {
+        const uint32_t phase = (now() - s_batteryStartMs) % kBatteryBreathPeriodMs;
+        if (phase < kBatteryBreathMs) {
+            const float depth = std::sin(static_cast<float>(M_PI) * static_cast<float>(phase) /
+                                         static_cast<float>(kBatteryBreathMs));
+            const auto mix = [depth](uint8_t from, uint8_t to) {
+                return static_cast<uint8_t>(std::lround(from + (to - from) * depth));
+            };
+            if (s_batteryCue == battery::Cue::Low) {
+                r = mix(r, 255);
+                g = mix(g, 0);
+                b = mix(b, 0);
+            } else if (s_state == State::Off) {
+                r = g = b = mix(0, 255);
+            } else {
+                r = mix(r, 0);
+                g = mix(g, 0);
+                b = mix(b, 0);
+            }
         }
     }
     ledcWrite(cfg::RgbLedcChannels::CH_RED, dutyFor(r));
@@ -128,7 +152,7 @@ void resetDefaultsForTest() {
     s_stateMs = 0;
     s_prevR = s_prevG = s_prevB = 0;
     s_requestedR = s_requestedG = s_requestedB = 0;
-    s_batteryState = battery::State::Unknown;
+    s_batteryCue = battery::Cue::None;
     s_batteryStartMs = 0;
     s_advBlinkLogged = false;
     s_wifiBlinkLogged = false;
@@ -334,9 +358,9 @@ void fadeToSleep() {
     setRGB(0, 0, 0);
 }
 
-void setBatteryState(battery::State state) {
-    if (s_batteryState == state) return;
-    s_batteryState = state;
+void setBatteryCue(battery::Cue cue) {
+    if (s_batteryCue == cue) return;
+    s_batteryCue = cue;
     s_batteryStartMs = now();
     writeChannels(s_requestedR, s_requestedG, s_requestedB);
 }

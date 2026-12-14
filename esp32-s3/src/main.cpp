@@ -29,7 +29,7 @@ static TaskHandle_t s_batteryPumpOwner = nullptr;
 static void pumpBatteryDuringWait() {
     if (xTaskGetCurrentTaskHandle() != s_batteryPumpOwner) return;
     batteryMonitor::tick(millis(), false);  // never notify/publish from inside teardown
-    rgbLed::setBatteryState(batteryMonitor::snapshot().state);
+    rgbLed::setBatteryCue(battery::ledCue(batteryMonitor::snapshot()));
     rgbLed::tick();
 }
 
@@ -64,7 +64,9 @@ void setup() {
     } else {
         (void)pocHardware::init();
         (void)pocHardware::ensureBatteryPower();
-        power::beginBatteryMonitoring(cause == ESP_SLEEP_WAKEUP_UNDEFINED);
+        // No sleep-time observations exist: the history spans an unobserved
+        // gap of unknown length, so every real wake starts a fresh estimate.
+        power::beginBatteryMonitoring(true);
     }
 #endif
     if (ext1Wake && wakePhase == buttonPress::PressPhase::Idle) {
@@ -312,7 +314,7 @@ void setup() {
 void loop() {
 #if !(defined(CAMERA_SENSOR) && CAMERA_SENSOR == WOKWI_SIMULATION)
     batteryMonitor::tick(millis(), true);
-    rgbLed::setBatteryState(batteryMonitor::snapshot().state);
+    rgbLed::setBatteryCue(battery::ledCue(batteryMonitor::snapshot()));
     rgbLed::tick();  // pump non-blocking animations (advertising blink /
                      // command-flash auto-revert) — esp32_spec.md §4.3 / §4.4
     power::handleButtonWhileAwake();
